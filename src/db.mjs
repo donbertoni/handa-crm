@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { commission, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
+import { canReview, commission, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -61,6 +61,10 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
   try {
     migrateUsers(db);
     migrateLeads(db);
+    const activityColumns = new Set(db.prepare('PRAGMA table_info(activity)').all().map(column => column.name));
+    for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
+      if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);
+    }
     if (!db.prepare('SELECT 1 FROM settings').get()) {
       db.exec("INSERT INTO settings VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'admin');");
       if (demo) seed(db);
@@ -83,6 +87,7 @@ function migrateUsers(db) {
     if (!existing.has(name)) db.exec('ALTER TABLE users ADD COLUMN ' + name + ' ' + definition);
   }
   db.exec(`
+    UPDATE users SET role = CASE role WHEN 'manager' THEN 'admin' ELSE 'partner' END WHERE role IN ('manager', 'rep');
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email);
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -103,7 +108,9 @@ function migrateLeads(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
   const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
-    commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT' };
+    commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT',
+    signing_status: 'TEXT', signing_requested_at: 'TEXT', signed_at: 'TEXT', approved_by: 'INTEGER REFERENCES users(id)',
+    signing_reason: 'TEXT' };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }
@@ -168,12 +175,12 @@ export async function getRecoveries(db, user) {
   const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference,
     COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
     FROM recoveries r JOIN leads l ON l.id = r.lead
-    ${user.role === 'admin' ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
-    .all(...(user.role === 'admin' ? [] : [user.id]));
+    ${canReview(user.role) ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
+    .all(...(canReview(user.role) ? [] : [user.id]));
   return rows.map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
 }
 
 export function viewRecovery({ follow_up_rep, ...row }, user) {
-  if (user.role === 'admin' || follow_up_rep === user.id) return row;
+  if (canReview(user.role) || follow_up_rep === user.id) return row;
   return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission };
 }

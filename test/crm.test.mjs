@@ -103,13 +103,14 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   await req(path, { user: 2, method: 'PATCH', data: { next_contact: '2026-03-01' }, status: 404 });
   await req(path, { user: 3, method: 'PATCH', data: { rep: 2 }, status: 403 });
   await req('recoveries', { method: 'POST', data: { lead: id, amount: 1000 }, status: 400 });
-  await req(path, { user: 3, method: 'PATCH', data: { stage: 'signed', artist: 'Nome de palco' } });
+  await req(path, { user: 3, method: 'PATCH', data: { stage: 'signed' }, status: 403 });
+  await req(path, { method: 'PATCH', data: { stage: 'signed', artist: 'Nome de palco' } });
   await req(path + '/activity', { user: 3, method: 'POST', data: { note: 'Contrato conferido.' }, status: 201 });
   const detail = await req(path);
   assert.equal(detail.lead.artist, 'Nome de palco');
   assert.deepEqual(detail.activity.map(a => a.body).slice(0, 2), ['Contrato conferido.', 'Prospecção → Contrato assinado']);
   await req(path, { user: 3, method: 'PATCH', data: { next_contact: '2026-02-30' }, status: 400 });
-  await req(path, { user: 3, method: 'PATCH', data: { stage: 'claim', ipi: '00123456789', society: 'UBC',
+  await req(path, { method: 'PATCH', data: { stage: 'claim', ipi: '00123456789', society: 'UBC',
     next_contact: '2026-03-01', contact_note: 'Confirmar os documentos' } });
   const updated = (await req(path)).lead;
   assert.equal(updated.stage, 'claim');
@@ -151,7 +152,7 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   const transferPath = 'leads/' + transferred;
   await req(transferPath, { method: 'PATCH', data: { rep: 3 } });
   assert.equal((await req(transferPath)).lead.commission_rep, null);
-  await req(transferPath, { user: 3, method: 'PATCH', data: { stage: 'signed' } });
+  await req(transferPath, { method: 'PATCH', data: { stage: 'signed' } });
   assert.equal((await req(transferPath)).lead.commission_rep, 3);
   const originalReceipt = { ...payout, lead: transferred, amount: 10000, status: 'paid', paid_on: '2024-03-01', payment_reference: 'Contrato 3' };
   await req('recoveries', { method: 'POST', data: originalReceipt, status: 201 });
@@ -194,8 +195,8 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.equal((await req('leads/' + reSigned)).lead.commission_rep, null);
   await req('leads/' + reSigned, { method: 'PATCH', data: { stage: 'claim' } });
   assert.equal((await req('leads/' + reSigned)).lead.commission_rep, 3);
-  await req(path, { user: 3, method: 'PATCH', data: { stage: 'prospecting' }, status: 409 });
-  await req(path, { user: 3, method: 'PATCH', data: { stage: 'artist_paid' } });
+  await req(path, { method: 'PATCH', data: { stage: 'prospecting' }, status: 409 });
+  await req(path, { method: 'PATCH', data: { stage: 'artist_paid' } });
   await req(path, { method: 'DELETE', status: 409 });
   const { id: disposable } = await req('leads', { method: 'POST', data: { name: 'Exemplo descartável', rep: 2 }, status: 201 });
   await req('leads/' + disposable, { user: 2, method: 'DELETE' });

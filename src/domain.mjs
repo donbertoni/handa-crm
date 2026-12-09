@@ -12,6 +12,8 @@ export const stages = [
 
 export const hasSignedContract = stage =>
   ['signed', 'claim', 'recovered', 'artist_paid', 'commission_paid'].includes(stage);
+export const canReview = role => role === 'admin' || role === 'gestor';
+export const currentRole = role => ({ manager: 'admin', rep: 'partner' })[role] ?? role;
 
 export const statuses = [['expected', 'Previsto'], ['pending', 'Pendente'], ['paid', 'Pago']];
 export const tiers = [['A', 'TIER A'], ['B', 'TIER B']];

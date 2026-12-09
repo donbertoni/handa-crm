@@ -125,7 +125,7 @@ export async function manageUsers(db, manager, method, path, input) {
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
     const email = normalizeEmail(input.email);
-    if (!['partner', 'admin'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!['partner', 'gestor', 'admin'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
     if (await db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     const password = temporary();
     const { id } = await db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)

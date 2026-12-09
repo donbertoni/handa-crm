@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
+import { canReview, hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -96,19 +96,26 @@ async function api(db, user, method, path, input, locale) {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
   };
-  const manager = user.role === 'manager';
+  const manager = user.role === 'admin';
+  const reviewer = canReview(user.role);
+  const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction)) {
+    throw new HttpError(403, 'Gestores só podem aprovar ou rejeitar assinaturas.');
+  }
   const getLead = async id => {
     const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-    if (!row || (!manager && row.rep !== user.id)) missing();
+    if (!row || (!reviewer && row.rep !== user.id)) missing();
     return row;
   };
   const getRep = async id => {
-    if (!Number.isSafeInteger(id) || !await db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) {
+    if (!Number.isSafeInteger(id) || !await db.prepare("SELECT 1 FROM users WHERE id = ? AND role IN ('admin', 'partner')").get(id)) {
       bad('Responsável inválido.');
     }
     return id;
   };
-  const log = (id, body) => db.prepare('INSERT INTO activity (lead, author, body) VALUES (?, ?, ?)').run(id, user.id, body);
+  const log = (id, body, event = null, from = null, to = null, partner = null, requested = null) =>
+    db.prepare('INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, user.id, body, event, from, to, partner, requested);
   const touch = id => db.prepare('UPDATE leads SET updated = ? WHERE id = ?').run(timestamp(), id);
   const rate = async () => (await db.prepare('SELECT rate FROM settings WHERE id = 1').get()).rate;
   const is = (verb, route) => method === verb && path === '/api/' + route;
@@ -119,14 +126,50 @@ async function api(db, user, method, path, input, locale) {
     for (const row of recoveries) commissionTotals[row.status] += row.commission;
     return {
       user,
-      reps: manager ? await db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
-      managers: manager ? await db.prepare("SELECT id, name FROM users WHERE role = 'manager' ORDER BY id").all() : [],
-      leads: (await (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
-        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id))).map(row => viewLead(row, manager)),
+      reps: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY id").all() : [],
+      managers: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'admin' ORDER BY id").all() : [],
+      leads: (await (reviewer ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
+        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id))).map(row => viewLead(row, reviewer)),
+      signedContracts: user.role === 'partner' ? await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at
+        FROM leads WHERE commission_rep = ? AND (stage = 'signed' OR signing_status = 'approved')
+        ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
       recoveries: recoveries.map(row => viewRecovery(row, user)),
       commissionTotals,
       rate: await rate(),
     };
+  }
+  if (signingAction && method === 'POST' && Number.isSafeInteger(Number(signingAction[1]))) {
+    return transaction(db, async () => {
+      const lead = viewLead(await getLead(Number(signingAction[1])));
+      if (input.decision === 'request') {
+        if (user.role !== 'partner') forbid();
+        if (lead.stage !== 'splits_confirmed' || lead.signing_status === 'pending') {
+          throw new HttpError(409, 'Confirme os splits antes de enviar para assinatura.');
+        }
+        await db.prepare("UPDATE leads SET signing_status = 'pending', signing_requested_at = ?, signing_reason = NULL, updated = ? WHERE id = ?")
+          .run(timestamp(), timestamp(), lead.id);
+        await log(lead.id, 'Contrato enviado para assinatura.', 'signing_requested', null, null, lead.rep);
+      } else {
+        if (!reviewer) forbid();
+        if (!['approve', 'reject'].includes(input.decision)) bad('Decisão de assinatura inválida.');
+        if (lead.signing_status !== 'pending' || lead.stage !== 'splits_confirmed') {
+          throw new HttpError(409, 'Não há assinatura pendente para este lead.');
+        }
+        if (input.decision === 'approve') {
+          await db.prepare(`UPDATE leads SET stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
+            signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, updated = ? WHERE id = ?`)
+            .run(timestamp(), user.id, lead.rep, timestamp(), lead.id);
+          await log(lead.id, 'Assinatura aprovada.', 'signing_approved', lead.stage, 'signed', lead.rep, lead.signing_requested_at);
+        } else {
+          const reason = str(input.reason ?? '', 'Motivo da rejeição', 500);
+          if (!reason) bad('Informe o motivo da rejeição.');
+          await db.prepare("UPDATE leads SET signing_status = 'rejected', signing_reason = ?, updated = ? WHERE id = ?")
+            .run(reason, timestamp(), lead.id);
+          await log(lead.id, 'Assinatura rejeitada: ' + reason, 'signing_rejected', null, null, lead.rep, lead.signing_requested_at);
+        }
+      }
+      return { id: lead.id };
+    });
   }
   if (is('PATCH', 'settings')) {
     if (!manager) forbid();
@@ -141,10 +184,11 @@ async function api(db, user, method, path, input, locale) {
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
-      lead: viewLead(stored, manager),
+      lead: viewLead(stored, reviewer),
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
       recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
-      can_delete: !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
+      can_delete: user.role !== 'gestor' && (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
+        !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
     };
   }
   if (old && match[2] === 'activity' && method === 'POST') {
@@ -165,6 +209,10 @@ async function api(db, user, method, path, input, locale) {
     next.rep = manager ? await getRep(next.rep) : user.id;
     next.stage = input.stage ?? old?.stage ?? 'prospecting';
     if (!stageName(next.stage)) bad('Etapa inválida.');
+    if (!manager && next.stage !== old?.stage && (hasSignedContract(next.stage) ||
+        hasSignedContract(old?.stage) || old?.signing_status === 'pending')) {
+      throw new HttpError(403, 'Somente gestores podem assinar contratos ou alterar uma etapa assinada.');
+    }
     const values = leadFields.map(field => {
       if (field === 'tracks' || field === 'estimate') {
         const value = field === 'estimate' ? dollars(next[field]) : next[field];
@@ -209,9 +257,17 @@ async function api(db, user, method, path, input, locale) {
       if (old) {
         await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
-        if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage));
+        if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
+          'stage', old.stage, next.stage, next.rep);
       } else {
-        await log(id, 'Lead cadastrado · ' + stageName(next.stage));
+        await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
+      }
+      if (hasSignedContract(next.stage) && !hasSignedContract(old?.stage)) {
+        await db.prepare("UPDATE leads SET signing_status = 'approved', signed_at = ?, approved_by = ?, signing_reason = NULL WHERE id = ?")
+          .run(timestamp(), user.id, id);
+        if (old?.signing_status === 'pending') await log(id, 'Assinatura aprovada.', 'signing_approved', null, null, next.rep, old.signing_requested_at);
+      } else if (stageChanged && !hasSignedContract(next.stage) && (hasSignedContract(old?.stage) || old?.signing_status)) {
+        await db.prepare('UPDATE leads SET signing_status = NULL, signing_requested_at = NULL, signed_at = NULL, approved_by = NULL, signing_reason = NULL WHERE id = ?').run(id);
       }
       const savedNotes = values[leadFields.indexOf('notes')];
       if (savedNotes && savedNotes !== old?.notes) await log(id, savedNotes);
@@ -223,6 +279,7 @@ async function api(db, user, method, path, input, locale) {
     });
   }
   if (old && !match[2] && method === 'DELETE') {
+    if (!manager && (hasSignedContract(old.stage) || old.signing_status === 'pending')) forbid();
     if (await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
       throw new HttpError(409, 'Este lead tem recebimentos e não pode ser excluído.');
     }
@@ -285,7 +342,8 @@ async function api(db, user, method, path, input, locale) {
       if (next !== stage) {
         await db.prepare('UPDATE leads SET stage = ?, workflow_stage = ?, updated = ? WHERE id = ?')
           .run(legacyStageFor(next), next, timestamp(), lead.id);
-        await log(lead.id, 'Etapa atualizada automaticamente: ' + stageName(stage) + ' → ' + stageName(next));
+        await log(lead.id, 'Etapa atualizada automaticamente: ' + stageName(stage) + ' → ' + stageName(next),
+          'stage', stage, next, lead.rep);
       } else {
         await touch(lead.id);
       }

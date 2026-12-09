@@ -69,6 +69,39 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('users', { cookie: rep.cookie, method: 'POST', data: {}, status: 403 });
   await req('settings', { cookie: rep.cookie, method: 'PATCH', data: { rate: 0 }, status: 403 });
   await req('recoveries/1', { cookie: rep.cookie, method: 'PATCH', data: {}, status: 403 });
+  const gestorAccount = await req('users', { cookie: manager.cookie, method: 'POST', status: 201,
+    data: { name: 'Gestor externo', email: 'gestor@example.test', role: 'gestor' } });
+  const gestorInitial = await login(gestorAccount.data.user.email, gestorAccount.data.temporaryPassword);
+  const gestor = await change(gestorInitial.cookie, 'senha pessoal do gestor');
+  assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.leads.length, 12);
+  assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.recoveries.length, 4);
+  await req('users', { cookie: gestor.cookie, status: 403 });
+  for (const [path, method] of [['leads', 'POST'], ['leads/10', 'PATCH'], ['leads/10', 'DELETE'],
+    ['leads/10/activity', 'POST'], ['settings', 'PATCH'], ['recoveries', 'POST']]) {
+    await req(path, { cookie: gestor.cookie, method, data: {}, status: 403 });
+  }
+  const newLead = await req('leads', { cookie: rep.cookie, method: 'POST', status: 201,
+    data: { name: 'Novo contrato', stage: 'splits_confirmed' } });
+  const signing = 'leads/' + newLead.data.id + '/signing';
+  const decide = (cookie, decision, status, reason) => req(signing, { cookie, method: 'POST', status, data: { decision, reason } });
+  await decide(rep.cookie, 'approve', 403);
+  await decide(rep.cookie, 'request', 201);
+  await decide(gestor.cookie, 'reject', 400);
+  await decide(gestor.cookie, 'reject', 201, 'Rever divisão');
+  const rejected = (await req('leads/' + newLead.data.id, { cookie: rep.cookie })).data.lead;
+  assert.equal(rejected.stage, 'splits_confirmed');
+  assert.equal(rejected.signing_reason, 'Rever divisão');
+  await decide(rep.cookie, 'request', 201);
+  await decide(gestor.cookie, 'approve', 201);
+  await decide(gestor.cookie, 'approve', 409);
+  const signed = (await req('leads/' + newLead.data.id, { cookie: manager.cookie })).data.lead;
+  assert.equal(signed.stage, 'signed');
+  assert.equal(signed.commission_rep, repId);
+  assert.equal(signed.approved_by, gestorAccount.data.user.id);
+  assert.ok(signed.signed_at);
+  await req('leads/' + signed.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 } });
+  assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.signedContracts[0].artist, 'Novo contrato');
+  await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });
 
   const userPath = 'users/' + repId;
   const reset = await req(userPath + '/reset-password', { cookie: manager.cookie, method: 'POST', data: {} });

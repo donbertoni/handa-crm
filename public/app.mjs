@@ -1,4 +1,4 @@
-import { formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { canReview, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -42,6 +42,7 @@ const paths = {
   wallet: '<path d="M20 8V6a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h14a1 1 0 0 1 1 1v6a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V7"/><path d="M21 13h-5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.7 2.5-2 .9-2.4-.7-2 3.5 1.9 1.7v2.2l-1.9 1.7 2 3.5 2.4-.7 2 .9L9 21h6l.7-2.5 2-.9 2.4.7 2-3.5-1.9-1.7v-2.2l1.9-1.7-2-3.5-2.4.7-2-.9L15 3z"/>',
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
+  approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -69,10 +70,13 @@ const empty = label => `<div class="empty">${e(label)}</div>`;
 const owners = () => [...state.data.managers, ...state.data.reps];
 const repName = id => id === state.data.user.id ? state.data.user.name : owners().find(rep => rep.id === id)?.name ?? '—';
 const repOptions = () => owners().map(({ id, name }) => [id, name]);
-const isManager = () => state.data.user.role === 'manager';
+const isAdmin = () => state.data.user.role === 'admin';
+const isManager = () => canReview(state.data.user.role);
+const canEdit = () => state.data.user.role !== 'gestor';
+const roleLabel = role => t({ admin: 'Gerente (Admin)', gestor: 'Gestor', partner: 'Partner' }[role]);
 const title = (tag, name, description, action = '') => `<section class="page-heading"><div><p class="eyebrow"><i></i> ${tag}</p><h1>${name}</h1><p class="subtitle">${description}</p></div>${action}</section>`;
 const stat = (label, value, caption, glyph) => `<article class="metric"><div class="metric-top"><span>${label}</span><i>${icon(glyph)}</i></div><strong>${value}</strong><small>${caption}</small></article>`;
-const addLead = () => `<button class="primary" data-action="new">${icon('plus')} ${t("Cadastrar artista")}</button>`;
+const addLead = () => canEdit() ? `<button class="primary" data-action="new">${icon('plus')} ${t("Cadastrar artista")}</button>` : '';
 const artistCount = count => t(count === 1 ? '{count} artista' : '{count} artistas', { count: number.format(count) });
 
 async function api(path, method = 'GET', body) {
@@ -94,7 +98,8 @@ async function api(path, method = 'GET', body) {
 
 function pages() {
   return isManager() ? [
-    ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")], ['settings', t("Configurações")], ['users', t("Usuários")],
+    ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
+    ['approvals', t("Aprovações")], ...(isAdmin() ? [['settings', t("Configurações")], ['users', t("Usuários")]] : []),
   ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
 }
 
@@ -111,9 +116,9 @@ function render() {
   q('breadcrumb').textContent = Object.fromEntries(tabs)[state.page];
   q('avatar').textContent = initials(state.data.user.name);
   q('account-name').textContent = state.data.user.name;
-  q('account-role').textContent = state.data.user.role === 'manager' ? t("Gerente") : t("Representante");
+  q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, settings, users })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, settings, users })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -201,22 +206,33 @@ function funnel() {
     (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="${t("Etapas do funil")}">${boardResults()}</div>`;
 }
 
+const canMove = lead => canEdit() && (isAdmin() || (!hasSignedContract(lead.stage) && lead.signing_status !== 'pending'));
+const stageOptions = lead => translated(stages.filter(([key]) => isAdmin() || !hasSignedContract(key) || key === lead.stage));
+const signedLabel = partner => e(t("Assinado, trazido por {name}", { name: partner }));
+const signingBadge = lead => lead.commission_rep && hasSignedContract(lead.stage)
+  ? `<span class="pill stage-signed">${signedLabel(repName(lead.commission_rep))}</span>`
+  : lead.signing_status === 'pending' ? `<span class="pill stage-verified">${t("Aguardando assinatura")}</span>` : '';
+const signingButton = lead => state.data.user.role === 'partner' && lead.stage === 'splits_confirmed' && lead.signing_status !== 'pending'
+  ? `<button class="secondary" data-action="request-signing" data-id="${lead.id}">${t("Enviar para assinatura")}</button>` : '';
+
 function boardResults() {
   const rows = matching(true);
   return stages.map(([stage, label]) => {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
       ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}
-        ${rankLabel(l)}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
-        <select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...translated(stages.filter(([id]) => id !== stage))], '')}</select></article>`).join('') || empty(t("Sem leads"))}
+        ${rankLabel(l)}${signingBadge(l)}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
+        ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
+        ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
     </section>`;
   }).join('');
 }
 
 function wallet() {
   const manager = isManager();
+  const admin = isAdmin();
   const { recoveries, leads, rate, commissionTotals } = state.data;
-  const recoveryHint = manager && !leads.some(lead => hasSignedContract(lead.stage))
+  const recoveryHint = admin && !leads.some(lead => hasSignedContract(lead.stage))
     ? t("Disponível quando um lead chegar a Contrato assinado.") : '';
   const sum = status => commissionTotals[status];
   const today = localCalendarDay();
@@ -233,7 +249,7 @@ function wallet() {
   const rateNote = rate === 1000 ? '' : ' ' + t("O percentual atual para novos recebimentos é de {rate}%.", { rate: number.format(rate / 100) });
   const commissionNote = t("A comissão padrão é de 10% do valor que a Handa recupera para o artista. A comissão aparece assim que um recebimento é registrado no CRM, não na assinatura do contrato.") + rateNote;
   const columns = [t("Artista"), ...(manager ? [t("Comissão de")] : []), t("Valor recuperado / previsto"), t("Comissão"),
-    t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(manager ? [t("Ações")] : [])];
+    t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(admin ? [t("Ações")] : [])];
   const rowCells = row => row.limited ? [
     `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b>`, '—', '—', '—', '—',
   ] : [
@@ -242,17 +258,20 @@ function wallet() {
     date(row.recovered), date(row.due), statusBadge(row.status),
     row.status === 'paid' ? (row.paid_on ? date(row.paid_on) : t("Data não registrada")) +
       (row.payment_reference ? `<small>${t("Ref.:")} ${e(row.payment_reference)}</small>` : '') : '—',
-    ...(manager ? [`<button class="text-button" data-action="recovery" data-id="${row.id}">${t("Editar")}</button>`] : []),
+    ...(admin ? [`<button class="text-button" data-action="recovery" data-id="${row.id}">${t("Editar")}</button>`] : []),
   ];
   const rows = [...groups.values()].map(group => group.map(row =>
     `<tr class="earnings-row">${rowCells(row).map((value, i) => `<td><span class="mobile-heading" aria-hidden="true">${columns[i]}</span><span>${value}</span></td>`).join('')}</tr>`).join('')).join('');
   const dueList = (items, fallback) => items.length ? `<ul class="due-list">${items.map(row =>
     `<li>${icon('calendar')} <span><strong>${e(row.artist || row.name)}</strong><small>${date(row.due)}</small></span><b>${money(row.commission)}</b></li>`).join('')}</ul>` : empty(fallback);
   return title(t("Royalties mecânicos"), manager ? t("Recebimentos") : t("Meus ganhos"),
-    manager ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
-    manager ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
+    admin ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : manager ? t("Acompanhe os recebimentos e repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
+    admin ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
       ${recoveryHint ? `<p id="recovery-entry-hint">${e(recoveryHint)}</p>` : ''}</div>` : '') +
     (manager ? '' : `<aside class="commission-note">${icon('wallet')} <p><strong>${t("Como sua comissão funciona")}</strong>${commissionNote}</p></aside>`) +
+    (state.data.signedContracts?.length ? `<section class="panel signed-contracts"><div class="panel-heading"><h2>${t("Contratos assinados")}</h2></div>
+      <ul class="due-list">${state.data.signedContracts.map(contract => `<li><span><strong>${e(contract.artist)}</strong><small>${signedLabel(state.data.user.name)}</small></span>
+      ${contract.signed_at ? `<time>${date(contract.signed_at.slice(0, 10))}</time>` : ''}</li>`).join('')}</ul></section>` : '') +
     `<div class="grid metrics three">
       ${stat(t("Previsto"), money(sum('expected')), t("Comissão estimada, ainda não recebida"), 'calendar')}
       ${stat(t("A receber"), money(sum('pending')), manager ? t("A Handa recebeu; a comissão ainda não foi paga") : t("A Handa recebeu; sua comissão ainda não foi paga"), 'wallet')}
@@ -268,6 +287,19 @@ function wallet() {
       <h3 class="due-heading">${t("Previsto · estimativa")}</h3>
       ${dueList(expected, t("Nenhuma estimativa com data prevista."))}
     </section></div>`;
+}
+
+function approvals() {
+  const rows = state.data.leads.filter(lead => lead.signing_status === 'pending');
+  return title(t("Relacionamento"), t("Aprovações"), t("Revise os contratos enviados para assinatura.")) +
+    `<section class="panel"><div class="table-wrap"><table><thead><tr>${[
+      "Artista", "Partner", "Estimativa", "Solicitado em", "Ações",
+    ].map(label => `<th>${t(label)}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map(lead => `<tr><td><button class="text-button" data-action="detail" data-id="${lead.id}">${e(lead.artist || lead.name)}</button></td>
+      <td>${e(repName(lead.rep))}</td><td>${money(lead.estimate)}</td><td>${at(lead.signing_requested_at)}</td>
+      <td><div class="user-actions"><button class="primary" data-action="approve-signing" data-id="${lead.id}">${t("Aprovar assinatura")}</button>
+      <button class="secondary" data-action="reject-signing" data-id="${lead.id}">${t("Rejeitar")}</button></div></td></tr>`).join('')}
+    </tbody></table></div>${rows.length ? '' : empty(t("Nenhuma assinatura pendente."))}</section>`;
 }
 
 function settings() {
@@ -313,7 +345,7 @@ async function loadUsers() {
 function users() {
   return title(t("Administração"), t("Usuários"), t("Crie contas, desative acessos e gere senhas temporárias."), `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>`) +
     `<section class="panel"><div class="table-wrap"><table class="users-table" role="table"><thead><tr><th>${t("Nome")}</th><th>${t("E-mail")}</th><th>${t("Perfil")}</th><th>${t("Acesso")}</th><th>${t("Ações")}</th></tr></thead>
-    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${user.role === 'manager' ? t("Gerente") : t("Representante")}</td>
+    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}</td>
     <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>${user.id === state.data.user.id ? t("Sua conta") :
       `<div class="user-actions"><button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
         ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">${t("Desativar")}</button>` : ''}</div>`}</td></tr>`).join('')}</tbody></table></div></section>`;
@@ -324,7 +356,7 @@ function userForm(user) {
     <div class="form-content"><div class="form-grid">
     ${user ? '' : field('name', t("Nome completo *"), '', 'text', 'maxlength="250"')}
     ${field('email', t("E-mail da conta *"), user?.email, 'email', 'maxlength="254"')}
-    ${user ? '' : select('role', t("Perfil"), [['rep', t("Representante")], ['manager', t("Gerente")]], 'rep')}
+    ${user ? '' : select('role', t("Perfil"), ['partner', 'gestor', 'admin'].map(role => [role, roleLabel(role)]), 'partner')}
     </div></div>${actions(user ? t("Gerar senha") : t("Criar usuário"))}</form>`);
 }
 
@@ -368,7 +400,7 @@ function leadForm(lead = {}) {
     ${field('tracks', t("Número de faixas no catálogo"), lead.tracks, 'number', 'min="0" max="1000000" step="1"')}
     ${amountField('estimate', t("Estimativa da Handa (US$)"), lead.estimate)}
     ${field('source', t("Origem do lead"), lead.source, 'text', 'maxlength="250"')}
-    ${select('stage', t("Etapa"), translated(stages), lead.stage || 'prospecting')}
+    ${canMove(lead) ? select('stage', t("Etapa"), stageOptions(lead), lead.stage || 'prospecting') : ''}
     ${select('tier', t("Tier"), [['', t("Não classificado")], ...tiers], lead.tier ?? '')}
     ${dateField('next_contact', t("Próximo contato"), lead.next_contact)}
     ${textarea('contact_note', t("Nota do próximo contato"), lead.contact_note, 5000)}
@@ -417,13 +449,15 @@ async function showDetail(id) {
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
-    ${stageBadge(lead.stage)} <button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>
-    ${isManager() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
+    ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
+    ${signingButton(lead)}
+    ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
-  </div><dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
-  <section class="history"><h3>${t("Histórico de atividades")}</h3><form data-form="note" data-id="${id}">
+  </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: lead.signing_reason }))}</p>` : ''}
+  <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
+  <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
-  </form><ul>${activity.map(item => `<li><b>${e(item.authorName)}</b><small>${at(item.at)}</small><p>${e(item.body)}</p></li>`).join('')}</ul></section>`);
+  </form>` : ''}<ul>${activity.map(item => `<li><b>${e(item.authorName)}</b><small>${at(item.at)}</small><p>${e(t(item.body))}</p></li>`).join('')}</ul></section>`);
 }
 
 let toastTimer;
@@ -532,6 +566,18 @@ document.addEventListener('click', async event => {
     if (action === 'close') dialog.close();
     if (action === 'new') leadForm();
     if (action === 'detail') await showDetail(id);
+    if (action === 'request-signing' || action === 'approve-signing') {
+      button.disabled = true;
+      try {
+        await api('leads/' + id + '/signing', 'POST', { decision: action === 'request-signing' ? 'request' : 'approve' });
+        await refresh();
+        if (dialog.open) await showDetail(id);
+      } finally { button.disabled = false; }
+    }
+    if (action === 'reject-signing') {
+      showDialog(t("Rejeitar assinatura"), `<form class="dialog-form" data-form="reject-signing" data-id="${id}">
+        <div class="form-content">${textarea('reason', t("Motivo da rejeição"), '', 500)}</div>${actions(t("Rejeitar"))}</form>`);
+    }
     if (action === 'edit') leadForm(state.data.leads.find(l => l.id === Number(id)));
     if (action === 'recovery') recoveryForm(state.data.recoveries.find(r => r.id === Number(id)), Number(lead));
     if (action === 'delete' && confirm(t("Excluir este lead e o histórico de atividades?"))) {
@@ -589,6 +635,10 @@ document.addEventListener('submit', async event => {
       await api('leads/' + id + '/activity', 'POST', data);
       await showDetail(id);
     }
+    if (key === 'reject-signing') {
+      await api('leads/' + id + '/signing', 'POST', { decision: 'reject', reason: data.reason });
+      dialog.close();
+    }
     if (key === 'recovery') {
       if ('lead' in data) data.lead = Number(data.lead);
       data.amount = parseUSD(data.amount, locale);
@@ -610,7 +660,8 @@ document.addEventListener('submit', async event => {
       await api('settings', 'PATCH', { rate: Math.round(Number(data.rate) * 100) });
     }
     await refresh();
-    toast(({ lead: t("Lead salvo."), note: t("Nota adicionada."), recovery: t("Recebimento salvo."), settings: t("Configuração salva.") })[key]);
+    toast(({ lead: t("Lead salvo."), note: t("Nota adicionada."), recovery: t("Recebimento salvo."), settings: t("Configuração salva."),
+      'reject-signing': t("Assinatura rejeitada.") })[key]);
   } catch (error) {
     if (errorBox.isConnected && (!dialog.contains(form) || dialog.open)) errorBox.textContent = t(error.message);
     else toast(t(error.message));
