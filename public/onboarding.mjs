@@ -24,7 +24,11 @@ function viewer(doc, label) {
   return `<section><h2>${t(label)}</h2><iframe title="${t(label)}" src="${url}"></iframe>
     <a href="${url}" download="handa-${doc.kind}.pdf">${t("Baixar PDF")}</a></section>`;
 }
-function render() {
+function render(preserve = false) {
+  const previous = preserve ? root.querySelector('form') : null;
+  const previousCanvas = previous?.querySelector('canvas');
+  const previousFile = previous?.elements.pdf;
+  const wasSigned = signed;
   for (const url of urls) URL.revokeObjectURL(url);
   urls = [];
   document.documentElement.lang = locale;
@@ -39,6 +43,23 @@ function render() {
       ${documents.agreement && documents.playbook ? viewer(documents.agreement, "Contrato do Partner") + signatureForm()
         : `<p role="status">${t("Contrato do Partner em preparação")}</p>`}`}
     <p class="form-error" role="alert"></p>`;
+  const form = root.querySelector('form');
+  if (previous && form?.id === previous.id) {
+    for (const input of previous.elements) {
+      const next = input.name && form.elements.namedItem(input.name);
+      if (!next || input.type === 'file') continue;
+      if (input.type === 'checkbox') next.checked = input.checked;
+      else next.value = input.value;
+    }
+    if (previousFile) form.elements.pdf.replaceWith(previousFile);
+    if (previousCanvas) {
+      const canvas = form.querySelector('canvas');
+      previousCanvas.setAttribute('aria-label', canvas.getAttribute('aria-label'));
+      canvas.replaceWith(previousCanvas);
+      signed = wasSigned;
+      showMethod(form.elements.method.value);
+    }
+  }
   if (documents?.agreement && documents.playbook && !finished) wireCanvas();
 }
 function signatureForm() {
@@ -84,16 +105,18 @@ function info(form) {
   const { name, cpf, email, phone, method } = Object.fromEntries(new FormData(form));
   return { code, name, cpf, email, phone, method, agreement: documents.agreement.id, playbook: documents.playbook.id };
 }
+function showMethod(method) {
+  root.querySelector('#native-signature').hidden = method !== 'native';
+  root.querySelector('#gov-signature').hidden = method !== 'gov';
+}
 root.addEventListener('change', event => {
   if (event.target.id === 'onboarding-locale') {
     locale = event.target.value;
     localStorage.setItem('handa-locale', locale);
-    render();
+    render(true);
+    root.querySelector('#onboarding-locale').focus();
   }
-  if (event.target.name === 'method') {
-    root.querySelector('#native-signature').hidden = event.target.value !== 'native';
-    root.querySelector('#gov-signature').hidden = event.target.value !== 'gov';
-  }
+  if (event.target.name === 'method') showMethod(event.target.value);
 });
 root.addEventListener('click', async event => {
   if (event.target.id !== 'prepare-pdf') return;
