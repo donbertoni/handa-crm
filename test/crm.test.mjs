@@ -102,6 +102,8 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   await req('recoveries', { method: 'POST', data: { ...payout, due: '2026-02-30' }, status: 400 });
   await req('recoveries', { method: 'POST', data: { ...payout, recovered: '2099-07-12', due: null, status: 'paid' }, status: 400 });
   await req('recoveries', { method: 'POST', data: { ...payout, due: '2024-01-31' }, status: 400 });
+  assert.match((await req('recoveries', { method: 'POST', data: { ...payout, status: 'expected' }, status: 400 })).error,
+    /Use Pendente ou Pago/);
   const { id: recovery } = await req('recoveries', { method: 'POST', data: payout, status: 201 });
   await req('settings', { method: 'PATCH', data: { rate: 1250 } });
   const paid = { ...payout, status: 'paid' };

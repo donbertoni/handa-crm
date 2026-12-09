@@ -217,6 +217,7 @@ function api(db, user, method, path, input) {
     const parts = Object.fromEntries(brazilDay.formatToParts(new Date()).map(({ type, value }) => [type, value]));
     const today = [parts.year, parts.month, parts.day].join('-');
     if (recovered && recovered > today) bad('A data em que a Handa recebeu não pode ser futura.');
+    if (recovered && input.status === 'expected') bad('Use Pendente ou Pago quando a Handa já recebeu o valor.');
     if (due && recovered && due < recovered) bad('A previsão de pagamento não pode ser anterior à data do recebimento.');
     if (input.status === 'paid') {
       if (!paidOn) bad('Informe a data do pagamento da comissão.');

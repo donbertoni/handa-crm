@@ -394,6 +394,11 @@ function refreshResults() {
 document.addEventListener('input', event => {
   if (event.target.hasAttribute('data-date')) {
     event.target.value = formatDateEntry(event.target.value);
+    const form = event.target.form;
+    if (event.target.name === 'recovered' && event.target.value.length === 10 &&
+      form?.dataset.form === 'recovery' && form.elements.status.value === 'expected') {
+      form.elements.status.value = 'pending';
+    }
     return;
   }
   if (event.target.id !== 'search') return;
