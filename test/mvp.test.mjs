@@ -116,6 +116,10 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   await request('leads', second, 409, { name: 'MC   X', country: 'BR' });
   const normalized = await request('bdr/ingest', admin, 201, [{ name: 'MC X', country: 'BR' }]);
   assert.equal(normalized.duplicate, 1);
+  await request('leads', first, 201, { name: '?!', country: 'BR' });
+  await request('leads', second, 409, { name: ' ?! ', country: 'BR' });
+  const punctuation = await request('bdr/ingest', admin, 201, [{ name: '?!', country: 'BR' }, { name: '!!!', country: 'BR' }]);
+  assert.deepEqual([punctuation.duplicate, punctuation.queued], [1, 1]);
 });
 
 test('Performance isolates Partner identities and filters period and market', async t => {

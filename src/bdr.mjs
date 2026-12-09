@@ -73,7 +73,8 @@ export function bdrCandidate(raw, markets) {
 
 const bdrIdentity = candidate => ({ id: candidate.id, name: candidate.name, artist: candidate.artist ?? candidate.name,
   email: candidate.business_email ?? candidate.public_email ?? '' });
-const leadName = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
+const leadName = (value = '') => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim()
+  || (value ?? '').trim().toLowerCase();
 export const leadIdentity = ({ name, artist, email }) => ({
   name: leadName(name), artist: leadName(artist), email: normalizeSearch(email ?? ''),
 });
