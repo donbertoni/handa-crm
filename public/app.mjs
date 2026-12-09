@@ -91,10 +91,10 @@ const stat = (label, value, caption, glyph) => `<article class="metric"><div cla
 const addLead = () => canEdit() ? `<button class="primary" data-action="new">${icon('plus')} ${t("Cadastrar artista")}</button>` : '';
 const artistCount = count => t(count === 1 ? '{count} artista' : '{count} artistas', { count: number.format(count) });
 
-async function api(path, method = 'GET', body) {
+async function api(path, method = 'GET', body, contentType = 'application/json') {
   const response = await fetch('/api/' + path, {
-    method, headers: { 'Accept-Language': locale, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+    method, headers: { 'Accept-Language': locale, ...(body != null ? { 'Content-Type': contentType } : {}) },
+    ...(body != null ? { body: contentType === 'application/json' ? JSON.stringify(body) : body } : {}),
   });
   const data = await response.json();
   if (!response.ok) {
@@ -1304,10 +1304,11 @@ document.addEventListener('submit', async event => {
     if (key === 'bdr-ingest') {
       if (data.file.size > 1024 * 1024) throw new Error(t("O tamanho da solicitação excede o limite permitido."));
       const text = await data.file.text();
+      const csv = /\.csv$/i.test(data.file.name);
       let payload;
-      try { payload = /\.csv$/i.test(data.file.name) ? { csv: text } : JSON.parse(text); }
+      try { payload = csv ? text : JSON.parse(text); }
       catch { throw new Error(t("Dados inválidos.")); }
-      state.bdrSummary = await api('bdr/ingest', 'POST', payload);
+      state.bdrSummary = await api('bdr/ingest', 'POST', payload, csv ? 'text/csv' : 'application/json');
       await loadBdr();
       render();
       return;

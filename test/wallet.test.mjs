@@ -110,7 +110,13 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       [Symbol.iterator]() { return Object.entries(this.form.values)[Symbol.iterator](); }
       getAll(key) { return this.form.values[key]; }
     };
-    globalThis.fetch = async (path, { method }) => {
+    globalThis.fetch = async (path, { method, headers, body }) => {
+      if (path === '/api/bdr/ingest') {
+        assert.equal(method, 'POST');
+        assert.equal(headers['Content-Type'], 'text/csv');
+        assert.equal(body, 'name,country\n"CSV artist",BR');
+        return { ok: true, json: async () => ({ queued: 1, duplicate: 0, invalid: 0, runId: 'csv-fixture', items: [] }) };
+      }
       if (path === '/api/users' && method === 'POST') {
         reps.push(rep);
         return { ok: true, json: async () => ({ user: rep, temporaryPassword: 'senha temporária de teste' }) };
@@ -129,6 +135,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
           { id: 10, name: 'Artista recém-enviado', created: '2026-03-10 01:00:00', next_contact: '2026-03-10' },
         ] },
+        '/api/bdr?country=': [],
         '/api/users': [user, ...reps],
       })[path] };
     };
@@ -211,6 +218,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     const performanceCsv = await (await originalFetch(download.url)).text();
     assert.match(performanceCsv, /"Nova representante"[\s\S]*"Selecionado"/);
     assert.doesNotMatch(performanceCsv, /Não selecionado/);
+    await click({ page: 'prospecting' });
+    const upload = { querySelector: () => ({}), dataset: { form: 'bdr-ingest' },
+      values: { file: new File(['name,country\n"CSV artist",BR'], 'bdr.csv') } };
+    await listeners.get('submit')({ target: { closest: () => upload }, preventDefault() {} });
+    assert.match(node('main').innerHTML, /Importadas: 1 · Duplicadas: 0 · Inválidas: 0[\s\S]*csv-fixture/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;
