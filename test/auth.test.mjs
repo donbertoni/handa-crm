@@ -97,6 +97,12 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.deepEqual(imported.data.totals, { imported: 1, updated: 1, skipped: 0, failed: 1 });
   const saved = db.prepare("SELECT tier, workflow_stage, rep, source FROM leads WHERE email = 'water@example.test'").get();
   assert.deepEqual({ ...saved }, { tier: 'A', workflow_stage: 'prospecting', rep: manager.data.user.id, source: 'leads.csv' });
+  db.prepare("UPDATE leads SET rep = ?, phone = '123456' WHERE email = 'water@example.test'").run(repId);
+  const updateFile = Buffer.from('E-mail;Notas;Telefone;Tier;Partner\nwater@example.test;Nova nota;;;').toString('base64');
+  const updatedImport = await upload(manager.cookie, { filename: 'update.csv', file: updateFile, commit: true, policy: 'update', rep: manager.data.user.id, tier: 'B' });
+  assert.equal(updatedImport.data.totals.updated, 1);
+  assert.deepEqual({ ...db.prepare("SELECT tier, rep, phone, notes, source FROM leads WHERE email = 'water@example.test'").get() },
+    { tier: 'A', rep: repId, phone: '123456', notes: 'Nova nota', source: 'leads.csv' });
   for (const [path, method] of [['leads', 'POST'], ['leads/10', 'PATCH'], ['leads/10', 'DELETE'],
     ['leads/10/activity', 'POST'], ['recoveries', 'POST']]) {
     await req(path, { cookie: gestor.cookie, method, data: {}, status: 403 });

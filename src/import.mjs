@@ -175,10 +175,13 @@ export function importPayload(row, mapping, defaults, owners, locale) {
     return [[key, text]];
   }));
   const assigned = fields.rep ?? defaults.rep;
-  const ownerMatches = owners.filter(owner => String(owner.id) === String(assigned) ||
-    (typeof assigned === 'string' && [owner.name, owner.email].some(value => value && normalizeSearch(value) === normalizeSearch(assigned))));
-  fields.rep = ownerMatches.length === 1 ? ownerMatches[0].id : null;
-  fields.tier = String(fields.tier ?? defaults.tier ?? '').trim().toUpperCase().replace(/^(TIER|NIVEL|NÍVEL)\s+/, '') || null;
+  if (assigned != null) {
+    const ownerMatches = owners.filter(owner => String(owner.id) === String(assigned) ||
+      (typeof assigned === 'string' && [owner.name, owner.email].some(value => value && normalizeSearch(value) === normalizeSearch(assigned))));
+    fields.rep = ownerMatches.length === 1 ? ownerMatches[0].id : null;
+  }
+  const tier = fields.tier ?? defaults.tier;
+  if (tier != null) fields.tier = String(tier).trim().toUpperCase().replace(/^(TIER|NIVEL|NÍVEL)\s+/, '') || null;
   return fields;
 }
 

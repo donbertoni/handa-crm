@@ -177,8 +177,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const results = [];
       const totals = { imported: 0, updated: 0, skipped: 0, failed: 0 };
       for (const row of rows) {
-        const fields = importPayload(row.values, mapping, defaults, owners, locale);
-        const candidate = { ...fields, name: fields.name ?? fields.artist };
+        const mapped = importPayload(row.values, mapping, {}, owners, locale);
+        const candidate = { ...mapped, name: mapped.name ?? mapped.artist };
         let status, error, id;
         try {
           const matches = duplicateIds(existing, candidate);
@@ -186,12 +186,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             status = 'skipped';
           } else {
             if (matches.length > 1) bad('Os dados correspondem a mais de um lead.');
-            if (!matches.length) fields.name = candidate.name;
             const target = matches[0];
+            const fields = target ? mapped : { ...importPayload(row.values, mapping, defaults, owners, locale), name: candidate.name };
             const match = existing.find(lead => lead.id === target);
             if (match && target < 0) fields.name ??= match.name;
             ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
-              { ...fields, source: name, force: true }, locale, { validateOnly: !commit }));
+              { ...fields, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit }));
             status = target ? 'updated' : 'imported';
             if (match) Object.assign(match, fields);
             else existing.push({ ...candidate, id: id ?? -row.line });
