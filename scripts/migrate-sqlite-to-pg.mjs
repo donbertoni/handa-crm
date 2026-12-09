@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { openPostgres } from '../src/postgres.mjs';
+import { spreadsheetRankFromNotes } from '../src/domain.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
@@ -25,15 +26,30 @@ export async function snapshot(db, { hasLocale = true, hasSpreadsheetRank = true
   return data;
 }
 
+function snapshotValue(row, column) {
+  if (column === 'spreadsheet_rank') return row[column]?.trim() || spreadsheetRankFromNotes(row.notes);
+  if (column === 'locale') return row[column] ?? null;
+  return row[column];
+}
+
+const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const snapshotFingerprint = data => 'v2:' + hash(Object.entries(tables).map(([table, columns]) =>
+  data[table].map(row => columns.map(column => snapshotValue(row, column)))));
+
 export async function importSnapshot(store, data, { requireClean = true } = {}) {
   if (!data.users.some(user => user.role === 'manager' && user.active && user.password_hash) ||
     (requireClean && data.leads.some(lead => lead.is_demo || !['A', 'B'].includes(lead.tier)))) {
     throw new Error('Use um banco com gerente ativo e leads reais classificados.');
   }
-  const fingerprint = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  const fingerprint = snapshotFingerprint(data);
   return store.withConnection(async (db, client) => {
     const imported = await db.prepare("SELECT fingerprint FROM imports WHERE name = 'initial-snapshot'").get();
     if (imported?.fingerprint === fingerprint) return { alreadyImported: true };
+    if (imported && !imported.fingerprint.startsWith('v2:') &&
+        (imported.fingerprint === hash(data) || snapshotFingerprint(await snapshot(db)) === fingerprint)) {
+      await db.prepare("UPDATE imports SET fingerprint = ? WHERE name = 'initial-snapshot'").run(fingerprint);
+      return { alreadyImported: true };
+    }
     for (const table of Object.keys(tables)) {
       if (await db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get()) {
         throw new Error('O banco PostgreSQL de destino não está vazio.');
@@ -41,8 +57,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     }
     for (const [table, columns] of Object.entries(tables)) {
       const insert = db.prepare('INSERT INTO ' + table + ' (' + columns.join(', ') + ') VALUES (' + columns.map(() => '?').join(', ') + ')');
-      for (const row of data[table]) await insert.run(...columns.map(column =>
-        ['locale', 'spreadsheet_rank'].includes(column) ? row[column] ?? null : row[column]));
+      for (const row of data[table]) await insert.run(...columns.map(column => snapshotValue(row, column)));
       if (table !== 'settings') {
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }

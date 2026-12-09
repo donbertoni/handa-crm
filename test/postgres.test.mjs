@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
@@ -70,11 +71,17 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   db.prepare('UPDATE users SET email = ?, password_hash = ?, active = 1 WHERE id = 1').run('move@example.test', hashPassword('senha da migração'));
   db.exec("INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, tier) VALUES (109, 'Artista migrado', '', '', '', '', '', '', '', '', '', 1, '', 'new', 'B')");
   const data = await snapshot(db);
-  data.leads[0].spreadsheet_rank = 'G3';
+  data.leads[0].notes = 'Grupo / nicho: G3';
+  const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
   assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
-  assert.equal(JSON.stringify(restored), JSON.stringify(data));
+  assert.equal(JSON.stringify(restored), JSON.stringify(derived));
+  assert.deepEqual(await importSnapshot(store, derived), { alreadyImported: true });
+  const legacy = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  await store.withConnection(conn => conn.prepare("UPDATE imports SET fingerprint = ? WHERE name = 'initial-snapshot'").run(legacy), true);
+  assert.deepEqual(await importSnapshot(store, derived), { alreadyImported: true });
+  await assert.rejects(importSnapshot(store, { ...derived, leads: [{ ...derived.leads[0], spreadsheet_rank: 'G4' }] }), /não está vazio/);
   await store.withConnection(conn => conn.prepare("UPDATE leads SET notes = ?, spreadsheet_rank = '' WHERE id = 109")
     .run('Outra nota\nGrupo / nicho: G2 · MPB'), true);
   const reopened = await openPostgres(localFixture(migrationUrl));
