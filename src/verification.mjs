@@ -267,9 +267,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
           metrics = await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
-        if (subject && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
-            (subject.segment === 'b2b' && !metrics.length ||
-              job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
+        if (subject && !metrics.length && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
+            (subject.segment === 'b2b' || job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
           metrics = await adapter.rightsLookup(subject, spend);
           if (metrics.length) status = 'verified';
         }

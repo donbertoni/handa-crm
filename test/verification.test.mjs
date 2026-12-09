@@ -200,11 +200,15 @@ test('publisher verification fills and refreshes the scoring field but leaves a 
       VALUES ('lead', ?, 'musicbrainz', 'queued', ?)`).run(String(id), new Date(clock).toISOString());
   }
   const changes = [];
+  let fallbackLookups = 0;
   const agent = createVerification({ now: () => clock, read: fn => fn(db), write: fn => fn(db),
     currentWeights: () => ({ version: 1, weights: initialWeights }), afterChange: job => changes.push(Number(job.target)),
     adapters: { musicbrainz: { available: true, async publisherEvidence(identity) {
       assert.equal(identity.id, mbid);
       return [{ field: 'publisher_work_count', value: workCount, url: link, method: 'measured' }];
+    }, async rightsLookup() {
+      fallbackLookups++;
+      return [];
     } } },
   });
   const lead = name => db.prepare('SELECT * FROM leads WHERE name = ?').get(name);
@@ -212,6 +216,7 @@ test('publisher verification fills and refreshes the scoring field but leaves a 
   await agent.tick();
   const first = lead('Verified Publisher');
   assert.equal(first.publisher_work_count, 120);
+  assert.equal(fallbackLookups, 0);
   assert.equal(first.icp_score, scoringResult(scoringSignal(first), initialWeights).score);
   assert.equal(lead('Manual Publisher').publisher_work_count, 250);
   assert.deepEqual(changes, [first.id]);
