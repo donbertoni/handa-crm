@@ -12,7 +12,7 @@ test('Partners can combine genre and segment on Funnel and Leads without spreads
   const user = { role: 'partner', name: 'Partner Fixture', locale: 'pt-BR' };
   const leads = [
     { name: 'Indie Fixture', genre: 'Rock', segment: 'b2c' },
-    { name: 'Label Fixture', genre: ' Rock ', segment: 'b2b' },
+    { name: 'Label Fixture', genre: ' rock ', segment: 'b2b' },
     { name: 'Jazz Fixture', genre: 'Jazz', segment: 'b2b' },
     { name: 'Unspecified Fixture', genre: ' ', segment: 'b2c' },
   ].map((lead, id) => ({ ...lead, id, stage: 'prospecting', updated: '2026-01-01', spreadsheet_rank: 'G4' }));
@@ -47,13 +47,15 @@ test('Partners can combine genre and segment on Funnel and Leads without spreads
     await page(view);
     const html = node('main').innerHTML;
     assert.match(html, /Todos os gêneros/);
-    assert.deepEqual([...html.match(/<select id="genre-filter".*?<\/select>/s)[0].matchAll(/<option value="([^"]*)"/g)]
-      .map(match => match[1]), ['', 'Jazz', 'Rock']);
+    assert.deepEqual([...html.match(/<select id="genre-filter".*?<\/select>/s)[0].matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)]
+      .map(match => match.slice(1)), [['', 'Todos os gêneros'], ['jazz', 'Jazz'], ['rock', 'Rock']]);
     assert.match(html, /B2C \(individuais\)/);
     assert.match(html, /B2B \(corporativos\)/);
     assert.doesNotMatch(html, /rank-filter|segment-filter|Classificação na planilha|G4/);
 
-    await genre('Rock');
+    await genre('rock');
+    assert.match(node('results').innerHTML, /Indie Fixture/);
+    assert.match(node('results').innerHTML, /Label Fixture/);
     await click(buttons[2]);
     assert.deepEqual(buttons.map(button => button['aria-pressed']), ['false', 'false', 'true']);
     assert.match(node('results').innerHTML, /Label Fixture/);

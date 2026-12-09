@@ -183,16 +183,22 @@ function segmentSwitch() {
   </div>`;
 }
 
+const genreKey = genre => genre?.trim().toLocaleLowerCase(locale) ?? '';
+
 function filters(board = false) {
-  const genres = [...new Set(state.data.leads.map(lead => lead.genre?.trim()).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, locale));
-  if (state.genre && !genres.includes(state.genre)) state.genre = '';
+  const genres = new Map();
+  for (const { genre } of state.data.leads) {
+    const key = genreKey(genre);
+    if (key && !genres.has(key)) genres.set(key, genre.trim());
+  }
+  const genreChoices = [...genres].sort((a, b) => a[1].localeCompare(b[1], locale));
+  if (state.genre && !genres.has(state.genre)) state.genre = '';
   return `<div class="filters">
     <label class="search">${icon('search')}<input id="search" type="search" value="${e(state.search)}" placeholder="${t("Buscar por artista, IPI, sociedade ou contato")}" aria-label="${t("Buscar leads")}"></label>
     ${board ? '' : `<select id="stage-filter" aria-label="${t("Filtrar por etapa")}">${options([['', t("Todas as etapas")], ...translated(stages)], state.stage)}</select>`}
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
     <select id="country-filter" aria-label="${t("Filtrar por país")}">${options([['', t("Todos os países")], ...countries()], state.country)}</select>
-    <select id="genre-filter" aria-label="${t("Gênero")}">${options([['', t("Todos os gêneros")], ...genres.map(genre => [genre, genre])], state.genre)}</select>
+    <select id="genre-filter" aria-label="${t("Gênero")}">${options([['', t("Todos os gêneros")], ...genreChoices], state.genre)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
     <select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
       ...Object.entries(icpBands).map(([key, label]) => [key, t(label) + (icpRanges[key] ? ' · ' + icpRanges[key] : '')])], state.icpFilter)}</select>
@@ -216,7 +222,7 @@ function matching(board = false) {
   const query = normalizeSearch(state.search);
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, countryName(l.country), l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
-    (!state.tier || l.tier === state.tier) && (!state.genre || l.genre?.trim() === state.genre) &&
+    (!state.tier || l.tier === state.tier) && (!state.genre || genreKey(l.genre) === state.genre) &&
     (!state.country || marketCode(l.country) === state.country) && (!state.segment || (l.segment ?? 'b2c') === state.segment) &&
     (!state.icpFilter || icpBand(l) === state.icpFilter) &&
     (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
