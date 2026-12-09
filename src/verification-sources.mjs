@@ -32,7 +32,7 @@ function youtubeArtist({ channelTitle = '', title = '' }) {
   const distributor = /\b(?:records?|music|musica|label|entertainment|producoes|producciones|distribuidora)\b/i.test(normalized(name)) ||
     /VEVO$/i.test(channelTitle);
   if (matches) return name;
-  if (!distributor && (topic || official.test(channelTitle)) && titleArtist.length === 1) return name;
+  if (!distributor && (topic || (official.test(channelTitle) && titleArtist.length === 1))) return name;
   return null;
 }
 

@@ -225,10 +225,12 @@ test('MusicBrainz-only discoveries study linked channels in order and keep the m
 test('YouTube discovery only returns the artist’s own plausible channel', async () => {
   const rows = [
     ['topic', 'Ana Luz - Topic', 'Song title'],
+    ['live-topic', 'Clara Luz - Topic', 'Canção - Ao Vivo'],
     ['official', 'Banda Lua (Official)', 'Another track'],
     ['name', 'Mar Azul', 'Mar Azul — Canción'],
     ['vevo', 'LuaVEVO', 'Lua - Video'],
     ['label', 'Som Records', 'Mar Azul - Canción'],
+    ['label-topic', 'Som Records - Topic', 'Mar Azul - Canción'],
     ['production', 'Som Produções', 'Mar Azul - Canción'],
     ['aggregator', 'Various Artists VEVO', 'Lua - Video'],
     ['unsigned-match', 'Som TV', 'Artista - Canción'],
@@ -239,6 +241,7 @@ test('YouTube discovery only returns the artist’s own plausible channel', asyn
   const artists = await youtube.discover({ country: 'BR', market: 'Brasil' }, () => true);
   assert.deepEqual(artists.map(({ name, url }) => [name, url]), [
     ['Ana Luz', 'https://www.youtube.com/channel/topic'],
+    ['Clara Luz', 'https://www.youtube.com/channel/live-topic'],
     ['Banda Lua', 'https://www.youtube.com/channel/official'],
     ['Mar Azul', 'https://www.youtube.com/channel/name'],
     ['Lua', 'https://www.youtube.com/channel/vevo'],
