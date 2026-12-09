@@ -10,7 +10,7 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
-import { createVerification, verificationQuotaColumns } from '../src/verification.mjs';
+import { createVerification, getVerification, verificationQuotaColumns } from '../src/verification.mjs';
 
 test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
   const dir = mkdtempSync(join(tmpdir(), 'handa-agent-migrate-'));
@@ -144,6 +144,65 @@ test('public adapters account for quota and do not substitute for missing ICP me
   assert.deepEqual((await adapters.bandsintown.fetch(identity, spend)).map(item => [item.field, item.value, item.method]),
     [['us_events', 1, 'measured'], ['us_potential', 'medium', 'estimated']]);
   await assert.rejects(adapters.youtube.search('Artist', async () => false), /budget/);
+});
+
+test('MusicBrainz artist work relations and label profiles provide budgeted rights evidence', async t => {
+  const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da', label = '46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const artistUrl = 'https://musicbrainz.org/artist/' + artist;
+  const labelUrl = 'https://musicbrainz.org/label/' + label;
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep,
+    notes, stage, segment, business_type, ipi, icp_score)
+    VALUES (1, 'Label Fixture', '', '', '', 'BR', '', '', '', '', '', 1, '', 'new', 'b2b', 'label', '00000000099', 74)`);
+  let clock = Date.UTC(2026, 0, 1);
+  const requestPaths = [];
+  const labelProfile = { ipis: ['00000000005'], isnis: ['0000000107280584'],
+    relations: [{ url: { resource: 'https://www.youtube.com/@label' } }] };
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'HandaTest/1.0' },
+    now: () => clock, wait: async ms => { clock += ms; },
+    request: async input => {
+      const url = new URL(input);
+      requestPaths.push(url.pathname);
+      assert.equal(url.hostname, 'musicbrainz.org');
+      if (url.pathname.endsWith('/label')) {
+        assert.equal(url.searchParams.get('query'), 'label:"Label Fixture" AND country:BR');
+        return Response.json({ labels: [{ id: label, name: 'Label Fixture', country: 'BR' }] });
+      }
+      if (url.pathname.endsWith('/' + label)) return Response.json(labelProfile);
+      if (url.pathname.endsWith('/release')) return Response.json({ 'release-count': 20 });
+      if (url.pathname.endsWith('/release-group')) return Response.json({ 'release-group-count': 0 });
+      assert.match(url.searchParams.get('inc'), /work-rels/);
+      return Response.json({ ipis: ['00000000002', '00000000001', '00000000002'], isnis: ['0000000123486830'],
+        relations: [
+          { type: 'composer', work: { id: 'empty', iswcs: [] } },
+          { type: 'writer', work: { id: 'empty', iswcs: [] } },
+          { type: 'lyricist', work: { id: 'known', iswcs: ['T-101.690.320-9'] } },
+          { type: 'writer', work: { id: 'unknown' } },
+        ],
+      });
+    },
+  });
+  const agent = createVerification({ adapters, read: fn => fn(db), write: fn => fn(db), now: () => clock });
+  const profile = await adapters.musicbrainz.artistProfile({ id: artist }, agent.spend);
+  const items = await adapters.musicbrainz.fetch({ id: artist, url: artistUrl }, agent.spend, profile);
+  assert.deepEqual(items.find(item => item.field === 'musicbrainz_rights'), {
+    field: 'musicbrainz_rights', value: { ipis: ['00000000001', '00000000002'],
+      isnis: ['0000000123486830'], worksWithoutIswc: 1 }, url: artistUrl, method: 'listed',
+  });
+  assert.deepEqual(requestPaths, ['/ws/2/artist/' + artist, '/ws/2/release-group']);
+  const company = await adapters.musicbrainz.companyEvidence({ id: 'label', name: 'Label Fixture' }, 'BR',
+    { linked: async ({ youtube_url }) => youtube_url ? { id: 'label' } : null }, agent.spend);
+  assert.equal(company.find(item => item.field === 'musicbrainz_rights').url, labelUrl);
+  assert.equal(await agent.tick(), true);
+  assert.deepEqual({ ...db.prepare('SELECT ipi, icp_score FROM leads WHERE id = 1').get() }, { ipi: '00000000099', icp_score: 74 });
+  const { evidence } = await getVerification(db, 'lead', 1);
+  assert.deepEqual(evidence, [{ field: 'musicbrainz_rights', source: 'musicbrainz', value: {
+    ipis: ['00000000005'], isnis: ['0000000107280584'], worksWithoutIswc: 0,
+  }, url: labelUrl, method: 'listed', verified_at: new Date(clock).toISOString() }]);
+  assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 7);
+  assert.equal(await agent.backfillLeadRights(1), true);
+  assert.equal((await getVerification(db, 'lead', 1, true)).evidence.length, 1);
 });
 
 test('only ICP falls back from Gemini to the configured OpenRouter model', async () => {

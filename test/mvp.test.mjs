@@ -11,6 +11,7 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
 import { createPublicContactCollector } from '../src/public-contacts.mjs';
+import { addVerificationEvidence } from '../src/verification.mjs';
 
 async function setup(t, options = {}) {
   const db = openDb(':memory:');
@@ -129,6 +130,9 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.equal(pending.run_id, imported.runId);
   assert.equal(pending.evaluation.formulaVersion, 2);
   assert.notEqual(pending.evaluation.score, 100);
+  const rights = { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'], isnis: [], worksWithoutIswc: 1 },
+    url: 'https://musicbrainz.org/artist/fixture', method: 'listed', verified_at: '2026-01-01T00:00:00.000Z' };
+  await addVerificationEvidence(db, 'bdr', pending.id, [rights]);
   for (let i = 0; i < 25 && !requests.some(row => row.signal.country === 'BR'); i++) await setTimeout(10);
   assert.ok(requests.some(row => row.signal.country === 'BR' && row.signal.spotifyMonthlyListeners === 360000));
   await request('bdr/' + pending.id + '/approve', first, 403, {});
@@ -139,6 +143,7 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.equal(saved.origin, 'handa');
   assert.equal(saved.country, 'BR');
   assert.ok(saved.enrichment_sources.includes(item.name_source_url));
+  assert.deepEqual((await request('leads/' + approved.id, admin, 200)).verification.evidence, [rights]);
   assert.equal((await request('bootstrap', admin, 200)).handa_supplied_pct, 800);
   const csv = await request('bdr/ingest', admin, 201, 'name,country,tracks\nDeclined,MX,40', 'POST', 'text/csv');
   await request('bdr/' + csv.items[0].id + '/dismiss', gestor, 201, { reason: 'Fixture reason' });

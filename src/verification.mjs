@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS verification_evidence (
   field TEXT NOT NULL, value TEXT NOT NULL, url TEXT NOT NULL, verified_at TEXT NOT NULL, method TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS verification_target ON verification_evidence (kind, target, verified_at);
+CREATE INDEX IF NOT EXISTS verification_musicbrainz_rights ON verification_evidence (kind, target)
+  WHERE source = 'musicbrainz' AND field = 'musicbrainz_rights';
 CREATE TABLE IF NOT EXISTS bdr_chats (
   owner BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   transcript TEXT NOT NULL
@@ -258,6 +260,12 @@ export function createVerification({ read, write, adapters, currentWeights, with
           metrics = await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
+        if (subject && !profile && job.source === 'musicbrainz' && adapter.rightsLookup &&
+            (subject.segment === 'b2b' && !metrics.length ||
+              job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
+          metrics = await adapter.rightsLookup(subject, spend);
+          if (metrics.length) status = 'verified';
+        }
       } catch (failure) {
         error = limitedError(failure);
         status = error === 'budget' ? 'deferred' : 'error';
@@ -276,6 +284,22 @@ export function createVerification({ read, write, adapters, currentWeights, with
       return true;
     } finally { running = false; }
   }
+  async function backfillLeadRights(id) {
+    const job = { kind: 'lead', target: String(id), source: 'musicbrainz' };
+    const adapter = adapters.musicbrainz;
+    if (!adapter?.available || !adapter.rightsLookup) throw new Error('MusicBrainz não configurado.');
+    const lead = await read(db => findTarget(db, job));
+    if (!lead) return false;
+    const evidence = await adapter.rightsLookup(lead, spend);
+    if (!evidence.length) return false;
+    return write(async db => {
+      const current = await findTarget(db, job);
+      if (!current || ['name', 'artist', 'country', 'segment', 'business_type', 'links', 'enrichment_sources']
+        .some(field => lead[field] !== current[field])) return false;
+      await persist(db, job, evidence, iso(now()));
+      return true;
+    });
+  }
   return { spend, spendPersonal, spendDiscovery: (source, units, detailUnits) => spend(source, units, null, detailUnits, true),
-    settings, configure, activeSources, enqueueLead, tick };
+    settings, configure, activeSources, enqueueLead, tick, backfillLeadRights };
 }
