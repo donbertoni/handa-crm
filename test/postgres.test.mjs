@@ -51,7 +51,7 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   const first = await call('login', { body: { email, password: initial } });
   await call('bootstrap', { cookie: first.cookie, status: 403 });
   const { cookie } = await call('change-password', { cookie: first.cookie, body: { password: 'senha definitiva da fixture' } });
-  const { result: user } = await call('users', { cookie, body: { role: 'rep', name: 'Rep teste', email: 'rep@example.test' }, status: 201 });
+  const { result: user } = await call('users', { cookie, body: { role: 'partner', name: 'Rep teste', email: 'rep@example.test' }, status: 201 });
   const { result: lead } = await call('leads', { cookie, body: { name: 'Artista Postgres', rep: user.user.id, stage: 'signed', tier: 'A' }, status: 201 });
   const body = { lead: lead.id, amount: 999999999999, status: 'pending', recovered: '2024-02-01' };
   await call('recoveries', { cookie, body, status: 201 });
@@ -90,7 +90,7 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   } finally {
     await reopened.close();
   }
-  const userId = await store.withConnection(async conn => (await conn.prepare("INSERT INTO users (name, role) VALUES ('Outro usuário', 'rep') RETURNING id").get()).id, true);
+  const userId = await store.withConnection(async conn => (await conn.prepare("INSERT INTO users (name, role) VALUES ('Outro usuário', 'partner') RETURNING id").get()).id, true);
   assert.equal(userId, 2);
   await assert.rejects(importSnapshot(store, { ...data, leads: [] }), /não está vazio/);
 });

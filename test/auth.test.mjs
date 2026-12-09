@@ -18,7 +18,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const account = readFileSync(file, 'utf8').split('\n');
   const email = account[0].slice('E-mail: '.length);
   const temporary = account[1].slice('Senha temporária: '.length);
-  assert.equal(db.prepare("SELECT count(*) AS total FROM users WHERE role = 'rep' AND active = 0").get().total, 3);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM users WHERE role = 'partner' AND active = 0").get().total, 3);
   assert.ok(!db.prepare('SELECT password_hash FROM users WHERE id = 1').get().password_hash.includes(temporary));
   const server = createApp(db, { trustProxy: true }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -50,11 +50,11 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('users', { cookie: initial.cookie, status: 403 });
   const manager = await change(initial.cookie, 'senha pessoal do gerente');
   await req('session', { cookie: initial.cookie, status: 401 });
-  assert.equal((await req('bootstrap', { cookie: manager.cookie })).data.user.role, 'manager');
+  assert.equal((await req('bootstrap', { cookie: manager.cookie })).data.user.role, 'admin');
   assert.equal((await req('users', { cookie: manager.cookie })).data.length, 4);
 
   const created = await req('users', { cookie: manager.cookie, method: 'POST', status: 201,
-    data: { name: 'Representante de teste', email: 'nova@example.com', role: 'rep' } });
+    data: { name: 'Representante de teste', email: 'nova@example.com', role: 'partner' } });
   const repEmail = created.data.user.email;
   const repId = created.data.user.id;
   const repInitial = await login(repEmail, created.data.temporaryPassword);

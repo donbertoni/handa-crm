@@ -11,7 +11,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
   const originalFetch = globalThis.fetch;
   const elements = new Map();
   const listeners = new Map();
-  const user = { id: 1, name: 'João Bertoni', role: 'manager' };
+  const user = { id: 1, name: 'João Bertoni', role: 'admin' };
   const leads = [];
   const recoveries = [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
     due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' },
@@ -85,9 +85,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const originalFormData = globalThis.FormData;
   const elements = new Map();
   const listeners = new Map();
-  const user = { id: 1, name: 'João Bertoni', role: 'manager' };
-  const manager = { id: 6, name: 'Outra gerente', role: 'manager' };
-  const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'rep', active: 1 };
+  const user = { id: 1, name: 'João Bertoni', role: 'admin' };
+  const manager = { id: 6, name: 'Outra gerente', role: 'admin' };
+  const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'partner', active: 1 };
   const reps = [];
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },

@@ -62,7 +62,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     migrateUsers(db);
     migrateLeads(db);
     if (!db.prepare('SELECT 1 FROM settings').get()) {
-      db.exec("INSERT INTO settings VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'manager');");
+      db.exec("INSERT INTO settings VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'admin');");
       if (demo) seed(db);
     }
     migrateRecoveries(db);
@@ -129,8 +129,8 @@ function migrateLeads(db) {
 function seed(db) {
   db.exec(`
     INSERT INTO users (id, name, role) VALUES
-      (2, 'Camila Torres', 'rep'),
-      (3, 'Rafael Costa', 'rep'), (4, 'Valentina Rojas', 'rep');
+      (2, 'Camila Torres', 'partner'),
+      (3, 'Rafael Costa', 'partner'), (4, 'Valentina Rojas', 'partner');
   `);
   const leads = [
     ['Mariana Alves', 'Maré Alta', 'Brasil', 'MPB / Indie', 'Tratore', 42, 14800, 2, 'new'],
@@ -168,12 +168,12 @@ export async function getRecoveries(db, user) {
   const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference,
     COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
     FROM recoveries r JOIN leads l ON l.id = r.lead
-    ${user.role === 'manager' ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
-    .all(...(user.role === 'manager' ? [] : [user.id]));
+    ${user.role === 'admin' ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
+    .all(...(user.role === 'admin' ? [] : [user.id]));
   return rows.map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
 }
 
 export function viewRecovery({ follow_up_rep, ...row }, user) {
-  if (user.role === 'manager' || follow_up_rep === user.id) return row;
+  if (user.role === 'admin' || follow_up_rep === user.id) return row;
   return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission };
 }

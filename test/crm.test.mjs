@@ -299,7 +299,7 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   assert.deepEqual(result.leads.map(row => ({ ...row })), [
     { tier: 'A', stage: 'prospecting', total: 1 }, { tier: 'B', stage: 'prospecting', total: 1 },
   ]);
-  assert.deepEqual(result.users.map(row => ({ ...row })), [{ role: 'manager', total: 1 }, { role: 'rep', total: 1 }]);
+  assert.deepEqual(result.users.map(row => ({ ...row })), [{ role: 'admin', total: 1 }, { role: 'partner', total: 1 }]);
   assert.deepEqual(db.prepare('SELECT spreadsheet_rank FROM leads ORDER BY tier').all().map(row => row.spreadsheet_rank), ['Tier 1', null]);
   assert.deepEqual(result.retainedDemoUsers, ['Camila Torres']);
   assert.equal(result.recoveries, 0);

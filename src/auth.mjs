@@ -117,7 +117,7 @@ export async function changeInitialPassword(db, req, user, { password }, trustPr
 }
 
 export async function manageUsers(db, manager, method, path, input) {
-  if (manager.role !== 'manager') throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+  if (manager.role !== 'admin') throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
   if (path === '/api/users' && method === 'GET') {
     return db.prepare('SELECT ' + publicFields + ' FROM users ORDER BY name').all();
   }
@@ -125,7 +125,7 @@ export async function manageUsers(db, manager, method, path, input) {
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
     const email = normalizeEmail(input.email);
-    if (!['rep', 'manager'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!['partner', 'admin'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
     if (await db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     const password = temporary();
     const { id } = await db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)
@@ -158,7 +158,7 @@ export function bootstrapManager(db, path, requestedEmail = 'joao@handa.local') 
   db.exec('BEGIN IMMEDIATE');
   let written;
   try {
-    const manager = db.prepare("SELECT id, password_hash FROM users WHERE role = 'manager' AND name = ?").get('João Bertoni');
+    const manager = db.prepare("SELECT id, password_hash FROM users WHERE role = 'admin' AND name = ?").get('João Bertoni');
     if (!manager) throw new Error('Conta inicial do gerente não encontrada.');
     if (!manager.password_hash) {
       const email = normalizeEmail(requestedEmail);

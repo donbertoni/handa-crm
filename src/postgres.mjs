@@ -105,7 +105,7 @@ export async function bootstrapPostgres(store, email, password) {
     if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
       throw new Error('Em um PostgreSQL vazio, configure INITIAL_MANAGER_EMAIL e INITIAL_MANAGER_PASSWORD (12–128 caracteres), ou importe o SQLite primeiro.');
     }
-    await db.prepare("INSERT INTO users (name, role, email, password_hash, active, must_change) VALUES ('João Bertoni', 'manager', ?, ?, 1, 1)")
+    await db.prepare("INSERT INTO users (name, role, email, password_hash, active, must_change) VALUES ('João Bertoni', 'admin', ?, ?, 1, 1)")
       .run(normalizeEmail(email), hashPassword(password));
     await db.prepare('INSERT INTO settings (id, rate) VALUES (1, 1000) ON CONFLICT (id) DO NOTHING').run();
   }, true);
