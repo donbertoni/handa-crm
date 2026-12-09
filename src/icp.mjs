@@ -10,6 +10,13 @@ export const icpLeadTypes = {
   icp_pending_revision: 'TEXT', icp_evidence: 'TEXT', icp_formula_version: 'INTEGER',
 };
 export const legacyIcpScore = lead => lead.icp_reasons != null && lead.icp_formula_version !== icpFormulaVersion;
+export function normalizeIcpWeights(weights) {
+  if ('tier' in weights) return weights;
+  const entries = Object.entries(weights).map(([key, value]) => [key, Math.round(value * 0.9)]);
+  const largest = entries.reduce((a, b) => a[1] >= b[1] ? a : b);
+  largest[1] += 90 - entries.reduce((sum, [, value]) => sum + value, 0);
+  return { ...Object.fromEntries(entries), tier: 10 };
+}
 const exact = (value, ...accepted) => accepted.includes(value) ? value : null;
 const textKey = value => normalizeSearch(typeof value === 'string' ? value : '');
 const safeNumber = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;

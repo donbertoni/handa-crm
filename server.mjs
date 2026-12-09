@@ -10,7 +10,7 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, normali
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
-import { assessment, createGemini, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, scoringResult, scoringSignal } from './src/icp.mjs';
+import { assessment, createGemini, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -503,15 +503,7 @@ export function createApp(store, {
   }
   const currentWeights = async db => {
     const row = await db.prepare("SELECT id, weights FROM icp_proposals WHERE status = 'approved' ORDER BY id DESC LIMIT 1").get();
-    if (!row) return { version: 0, weights: initialWeights };
-    const weights = JSON.parse(row.weights);
-    if (!('tier' in weights)) {
-      const entries = Object.entries(weights).map(([key, value]) => [key, Math.round(value * 0.9)]);
-      const largest = entries.reduce((a, b) => a[1] >= b[1] ? a : b);
-      largest[1] += 90 - entries.reduce((sum, [, value]) => sum + value, 0);
-      return { version: row.id, weights: { ...Object.fromEntries(entries), tier: 10 } };
-    }
-    return { version: row.id, weights };
+    return row ? { version: row.id, weights: normalizeIcpWeights(JSON.parse(row.weights)) } : { version: 0, weights: initialWeights };
   };
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
@@ -579,7 +571,8 @@ export function createApp(store, {
     if (method === 'GET' && path === '/api/icp') {
       return [200, await withDatabase(async db => ({
         ...await currentWeights(db), available: Boolean(gemini), queued: queuedScores(), failed: failedScores,
-        proposals: (await db.prepare('SELECT * FROM icp_proposals ORDER BY id DESC').all()).map(row => ({ ...row, weights: JSON.parse(row.weights) })),
+        proposals: (await db.prepare('SELECT * FROM icp_proposals ORDER BY id DESC').all())
+          .map(row => ({ ...row, weights: normalizeIcpWeights(JSON.parse(row.weights)) })),
       }))];
     }
     if (method === 'POST' && path === '/api/icp/score') {
@@ -617,7 +610,7 @@ export function createApp(store, {
           }
           return db.prepare(`INSERT INTO icp_proposals
             (base_version, weights, rationale, model, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
-            .get(data.version, JSON.stringify(proposal.weights), proposal.rationale, gemini.model, user.id, timestamp());
+            .get(data.version, JSON.stringify(normalizeIcpWeights(proposal.weights)), proposal.rationale, gemini.model, user.id, timestamp());
         }, true);
         return [201, { id }];
       } finally { proposing = false; }

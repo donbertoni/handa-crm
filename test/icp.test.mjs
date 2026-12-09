@@ -138,6 +138,7 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   const approved = (await req('icp', 'GET', admin)).data;
   assert.equal(approved.version, second);
   assert.deepEqual(approved.weights, changed);
+  assert.deepEqual(approved.proposals[0].weights, approved.weights);
   assert.deepEqual(approved.proposals.map(row => row.status), ['approved', 'rejected']);
   const sparse = await req('icp/assess', 'POST', partner, { tier: 'A', name: 'secret@example.test' });
   assert.equal(sparse.data.score, null);
@@ -155,6 +156,16 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   assert.deepEqual(explanation.evidence, expected(30).evidence);
   db.prepare('UPDATE leads SET rep = 1 WHERE id = ?').run(created.id);
   await req('icp/explain/' + created.id, 'GET', partner, null, 404);
+  const legacyWeights = { usAudience: 30, streaming: 25, catalog: 20, ownership: 15, growth: 10 };
+  const { id: legacyId } = db.prepare(`INSERT INTO icp_proposals (base_version, weights, rationale, model, requested_by, requested_at)
+    VALUES (?, ?, 'Legacy', 'mock', 1, '2026-01-01') RETURNING id`).get(second, JSON.stringify(legacyWeights));
+  const legacyPreview = (await req('icp', 'GET', admin)).data.proposals.find(proposal => proposal.id === legacyId).weights;
+  assert.equal(legacyPreview.tier, 10);
+  assert.equal(Object.values(legacyPreview).reduce((sum, weight) => sum + weight, 0), 100);
+  await req('icp/proposals/' + legacyId, 'PATCH', gestor, { decision: 'approve' });
+  const legacyApproved = (await req('icp', 'GET', admin)).data;
+  assert.deepEqual(legacyApproved.weights, legacyPreview);
+  assert.deepEqual(legacyApproved.proposals[0].weights, legacyPreview);
 });
 
 test('server startup queues old formula scores and excludes them from current ranking while pending', async t => {
