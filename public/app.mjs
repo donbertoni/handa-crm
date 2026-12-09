@@ -481,7 +481,8 @@ function icpEvidenceText(evidence) {
 
 function icpBadge(lead) {
   const band = icpBand(lead);
-  const score = lead.icp_pending_revision && !insufficientIcp(lead) ? lead.icp_score : currentIcpScore(lead);
+  const score = lead.icp_pending_revision && lead.icp_pending_revision !== 'formula' && !insufficientIcp(lead)
+    ? lead.icp_score : currentIcpScore(lead);
   const text = lead.icp_pending_revision ? (score != null ? `${score}/100` : t("Sem nota"))
     : (score != null ? `${score}/100 · ` : '') + t(icpBands[band]);
   const tooltip = [icpReasonText(lead), ...icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'))].filter(Boolean).join(' · ');

@@ -10,7 +10,7 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, normali
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
-import { assessment, createGemini, initialWeights, learningSummary, scoringResult, scoringSignal } from './src/icp.mjs';
+import { assessment, createGemini, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, scoringResult, scoringSignal } from './src/icp.mjs';
 import { documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -541,8 +541,10 @@ export function createApp(store, {
           if (!data) continue;
           const result = await evaluate(data.signals, data.weights);
           await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
-            icp_scored_at = ?, icp_evidence = ?, icp_pending_revision = NULL WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
-            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), JSON.stringify(result.evidence), id, data.revision), true);
+            icp_scored_at = ?, icp_evidence = ?, icp_formula_version = ?, icp_pending_revision = NULL
+            WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
+            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(),
+              JSON.stringify(result.evidence), icpFormulaVersion, id, data.revision), true);
         } catch {
           failedScores++;
         } finally { activeScore = null; }
@@ -557,7 +559,7 @@ export function createApp(store, {
       if (!lead || (!canReview(user.role) && lead.rep !== user.id)) missing();
       if (!lead.icp_reasons) return [200, { unscored: true }];
       return [200, { ...assessment({ score: lead.icp_score, reasons: JSON.parse(lead.icp_reasons), evidence: JSON.parse(lead.icp_evidence ?? 'null') }),
-        version: lead.icp_version, stale: Boolean(lead.icp_pending_revision) }];
+        version: lead.icp_version, stale: Boolean(lead.icp_pending_revision) || legacyIcpScore(lead) }];
     }
     if (method === 'POST' && path === '/api/icp/assess') {
       if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
@@ -640,7 +642,7 @@ export function createApp(store, {
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     let locale = preferredLocale(req.headers['accept-language']);
     let operation;
     for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
@@ -764,6 +766,13 @@ export function createApp(store, {
       send(error.status ?? 500, { error: translate(locale, key, values), code: errorCode(key), ...error.details });
     }
   });
+  if (gemini) server.once('listening', () => {
+    withDatabase(db => db.prepare(`SELECT id FROM leads WHERE is_demo = 0 AND icp_reasons IS NOT NULL
+      AND icp_formula_version IS DISTINCT FROM ? ORDER BY id`).all(icpFormulaVersion))
+      .then(rows => queueScores(new Set(rows.map(row => row.id))))
+      .catch(error => console.error('Falha interna: ICP formula upgrade:', error.code ?? error.name));
+  });
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { audienceFields, canReview, commission, enrichmentFields, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
-import { icpLeadTypes } from './icp.mjs';
+import { icpLeadTypes, legacyIcpScore } from './icp.mjs';
 import { onboardingSchema } from './onboarding.mjs';
 
 const legacyLabels = {
@@ -14,6 +14,7 @@ export function viewLead({ stage, workflow_stage, commission_rep, ...lead }, man
   const workflow = workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting');
   return {
     ...lead,
+    ...(legacyIcpScore(lead) && !lead.icp_pending_revision ? { icp_pending_revision: 'formula' } : {}),
     ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null } : {}),
     stage: workflow,
     legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,

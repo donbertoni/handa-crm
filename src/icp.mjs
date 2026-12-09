@@ -3,11 +3,13 @@ import { hasSignedContract, normalizeSearch, spreadsheetRanks, stages } from './
 export const initialWeights = { usAudience: 30, streaming: 30, catalog: 15, ownership: 10, growth: 5, tier: 10 };
 export const icpFeatures = Object.keys(initialWeights);
 export const icpReasons = [...icpFeatures, 'insufficient'];
+export const icpFormulaVersion = 2;
 export const icpLeadTypes = {
   catalog_start_year: 'INTEGER', publishing_ownership: 'TEXT', audience_growth: 'TEXT',
   icp_score: 'INTEGER', icp_reasons: 'TEXT', icp_model: 'TEXT', icp_version: 'INTEGER', icp_scored_at: 'TEXT',
-  icp_pending_revision: 'TEXT', icp_evidence: 'TEXT',
+  icp_pending_revision: 'TEXT', icp_evidence: 'TEXT', icp_formula_version: 'INTEGER',
 };
+export const legacyIcpScore = lead => lead.icp_reasons != null && lead.icp_formula_version !== icpFormulaVersion;
 const exact = (value, ...accepted) => accepted.includes(value) ? value : null;
 const textKey = value => normalizeSearch(typeof value === 'string' ? value : '');
 const safeNumber = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
