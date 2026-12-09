@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { HttpError } from './auth.mjs';
+import { marketCode, publicUrl } from './domain.mjs';
+import { duplicateIds, parseCsv } from './import.mjs';
+import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
+
+export const bdrSchema = `CREATE TABLE IF NOT EXISTS bdr_candidates (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL, country TEXT NOT NULL, payload TEXT NOT NULL, evaluation TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', decision_reason TEXT, decided_by BIGINT REFERENCES users(id),
+  lead BIGINT, model TEXT, created TEXT NOT NULL
+);`;
+
+const invalid = message => { throw new HttpError(400, message); };
+const numeric = ['spotify_monthly_listeners', 'youtube_views', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
+const choices = {
+  us_potential: ['low', 'medium', 'high'],
+  publishing_ownership: ['self', 'independent', 'major'],
+  audience_growth: ['declining', 'stable', 'growing'],
+};
+const textFields = ['name', 'artist', 'genre', 'label_distributor', 'publishing_situation', 'city', 'state',
+  'booking_phone', 'public_email', 'business_email', 'us_audience_signal', 'international_audience_signal',
+  'audience_growth_detail', 'verification_notes'];
+const urls = ['spotify_url', 'youtube_url', 'instagram_url', 'website_url'];
+
+export function bdrRecords(input) {
+  let records = input.items;
+  if (typeof input.csv === 'string') {
+    try {
+      const [header, ...rows] = parseCsv(Buffer.from(input.csv));
+      if (!header?.includes('name') || new Set(header).size !== header.length) throw new Error();
+      records = rows.filter(row => row.some(Boolean)).map(row => Object.fromEntries(header.map((key, i) => [key, row[i] || null])));
+    } catch { invalid('CSV BDR inválido.'); }
+  }
+  if (!Array.isArray(records) || !records.length || records.length > 100) invalid('Envie de 1 a 100 sugestões.');
+  return records;
+}
+
+export function bdrCandidate(raw, markets) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid('Sugestão BDR inválida.');
+  const country = marketCode(raw.country);
+  if (!country || !markets.includes(country)) invalid('Mercado inválido ou desativado.');
+  const result = { country };
+  for (const key of textFields) {
+    if (raw[key] == null || raw[key] === '') continue;
+    const max = ['genre', 'booking_phone', 'name', 'artist', 'label_distributor', 'publishing_situation'].includes(key) ? 250 : 5000;
+    if (typeof raw[key] !== 'string' || raw[key].length > max) invalid('Sugestão BDR inválida.');
+    result[key] = raw[key].trim();
+  }
+  if (!result.name) invalid('Sugestão BDR inválida.');
+  for (const key of ['public_email', 'business_email']) {
+    if (result[key] && (result[key].length > 250 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result[key]))) invalid('Sugestão BDR inválida.');
+  }
+  for (const key of numeric) {
+    const rawValue = raw[key] ?? (key === 'youtube_views' ? raw.youtube_total_views : null);
+    if (rawValue == null || rawValue === '') continue;
+    const value = /^\d+$/.test(String(rawValue)) ? Number(rawValue) : NaN;
+    const max = { us_share_bps: 10000, tracks: 1000000, catalog_start_year: new Date().getUTCFullYear() }[key] ?? Number.MAX_SAFE_INTEGER;
+    if (!Number.isSafeInteger(value) || value > max || value < (key === 'catalog_start_year' ? 1900 : 0)) invalid('Sugestão BDR inválida.');
+    result[key] = value;
+  }
+  for (const [key, accepted] of Object.entries(choices)) {
+    if (raw[key] == null || raw[key] === '') continue;
+    if (!accepted.includes(raw[key])) invalid('Sugestão BDR inválida.');
+    result[key] = raw[key];
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if ((!urls.includes(key) && !/^[a-z_]+_source_url$/.test(key)) || !value) continue;
+    if (typeof value !== 'string' || value.length > 2000 || !publicUrl(value)) invalid('URL de fonte inválida.');
+    result[key] = value;
+  }
+  return result;
+}
+
+export const bdrIdentity = candidate => ({ id: candidate.id, name: candidate.name, artist: candidate.artist ?? candidate.name,
+  email: candidate.business_email ?? candidate.public_email ?? '' });
+const bdrDuplicate = (list, candidate) => duplicateIds(list, bdrIdentity(candidate)).length > 0;
+
+export async function ingestBdr(db, input, markets, { version, weights }) {
+  const records = bdrRecords(input);
+  const runId = randomUUID();
+  const identities = await db.prepare('SELECT id, name, artist, email FROM leads').all();
+  for (const row of await db.prepare('SELECT id, payload FROM bdr_candidates').all()) {
+    identities.push(bdrIdentity({ ...JSON.parse(row.payload), id: row.id }));
+  }
+  const items = [];
+  for (const [index, raw] of records.entries()) {
+    let candidate;
+    try { candidate = bdrCandidate(raw, markets); }
+    catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      items.push({ row: index + 1, status: 'invalid', reason: error.message });
+      continue;
+    }
+    if (bdrDuplicate(identities, candidate)) {
+      items.push({ row: index + 1, status: 'duplicate' });
+      continue;
+    }
+    const id = randomUUID(), at = new Date().toISOString();
+    const evaluation = { ...assessment(scoringResult(scoringSignal(candidate), weights)), version, formulaVersion: icpFormulaVersion, weights, at };
+    await db.prepare('INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, runId, candidate.country, JSON.stringify(candidate), JSON.stringify(evaluation), at);
+    identities.push(bdrIdentity({ ...candidate, id }));
+    items.push({ row: index + 1, status: 'queued', id });
+  }
+  return { runId, items, ...Object.fromEntries(['queued', 'duplicate', 'invalid'].map(status => [status, items.filter(item => item.status === status).length])) };
+}
+
+export const bdrLeadFields = candidate => ({
+  ...Object.fromEntries(numeric.map(key => [key, candidate[key]])),
+  ...Object.fromEntries(Object.keys(choices).map(key => [key, candidate[key]])),
+  ...Object.fromEntries(urls.map(key => [key, candidate[key]])),
+  name: candidate.name, artist: candidate.artist ?? candidate.name, country: candidate.country, genre: candidate.genre,
+  distributor: candidate.label_distributor, publisher: candidate.publishing_situation, phone: candidate.booking_phone,
+  email: candidate.business_email ?? candidate.public_email, source: 'BDR',
+  notes: candidate.verification_notes?.slice(0, 5000),
+  enrichment_sources: [...new Set(Object.entries(candidate).flatMap(([key, value]) => key.endsWith('_url') ? [value] : []))].join('\n'),
+});

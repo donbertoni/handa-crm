@@ -115,6 +115,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/session': { user },
         '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
         '/api/leads/10': { lead: leadDetail, activity: [] },
+        '/api/alerts': [{ lead: 10, artist: 'Artista recém-enviado', created: '2026-03-10T12:00:00.000Z',
+          flags: [{ 'pt-BR': 'Revisar promessas' }] }],
+        '/api/performance?': { partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] }] },
+        '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
+          analysis: { summary: { 'pt-BR': 'Resumo de teste' }, critiques: {}, suggestions: {}, flags: [] } }],
         '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
           { id: 10, name: 'Artista recém-enviado', created: '2026-03-10 01:00:00', next_contact: '2026-03-10' },
         ] },
@@ -180,6 +185,14 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     assert.equal(download.filename, 'handa-leads.csv');
     const csv = await (await originalFetch(download.url)).text();
     assert.match(csv, /;"10\/03\/2026";"";"09\/03\/2026"\r?$/m);
+    await click({ page: 'alerts' });
+    assert.match(node('main').innerHTML, /Revisar promessas/);
+    await click({ action: 'meetings', id: '10' });
+    assert.match(node('dialog').innerHTML, /Resumo de teste/);
+    assert.match(node('dialog').innerHTML, /Informei o artista que a reunião foi gravada/);
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /US\$\s123,45/);
+    assert.doesNotMatch(node('main').innerHTML, /&lt;span/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;

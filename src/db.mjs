@@ -2,8 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { audienceFields, canReview, commission, enrichmentFields, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
-import { icpLeadTypes, legacyIcpScore } from './icp.mjs';
+import { assessmentSchema, icpLeadTypes, legacyIcpScore } from './icp.mjs';
 import { onboardingSchema } from './onboarding.mjs';
+import { bdrSchema } from './bdr.mjs';
+import { meetingSchema } from './meetings.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -68,6 +70,9 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(onboardingSchema('INTEGER'));
+    db.exec(assessmentSchema);
+    db.exec(bdrSchema);
+    db.exec(meetingSchema);
     if (!db.prepare('PRAGMA table_info(document_versions)').all().some(column => column.name === 'activated_at')) {
       db.exec('ALTER TABLE document_versions ADD COLUMN activated_at TEXT');
     }
@@ -79,6 +84,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     const settingsColumns = new Set(db.prepare('PRAGMA table_info(settings)').all().map(column => column.name));
     if (!settingsColumns.has('handa_fee_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_fee_pct INTEGER NOT NULL DEFAULT 2000');
     if (!settingsColumns.has('handa_supplied_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_supplied_pct INTEGER NOT NULL DEFAULT 800');
+    if (!settingsColumns.has('enabled_markets')) db.exec('ALTER TABLE settings ADD COLUMN enabled_markets TEXT');
     const activityColumns = new Set(db.prepare('PRAGMA table_info(activity)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
       if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);
@@ -125,6 +131,7 @@ function migrateRecoveries(db) {
 }
 
 function migrateLeads(db) {
+  db.exec("UPDATE leads SET country = 'BR' WHERE LOWER(TRIM(country)) IN ('brasil', 'brazil')");
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
   const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
