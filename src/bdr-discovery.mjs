@@ -215,7 +215,11 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       try {
         const instruction = await read(db => latestInstruction(db, 'icp'));
         explanation = await evaluate(signals, weights.weights, instruction.instruction);
-      } catch { counts.issues++; }
+      } catch (error) {
+        counts.issues++;
+        const status = error?.message?.match(/^(?:Gemini|OpenRouter) HTTP \d{3}$/)?.[0];
+        console.warn('Discovery ICP explanation unavailable:', status ?? 'evaluation failed');
+      }
     }
     const status = explanation?.model && explanation.reasons?.length
       ? await promote(run, candidate, evidence, weights, explanation) : 'explanation_pending';

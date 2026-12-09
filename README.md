@@ -30,7 +30,10 @@ Bearer token; the in-app worker also runs while Render is awake. Admins can
 disable sources and lower per-source daily unit budgets in **Configurações**.
 Public sources do not supply every ICP field: unsupported metrics remain
 unknown and never substitute for publishing ownership or measured U.S. listeners.
-OpenRouter is used for ICP only; meeting audits continue to use Gemini and still
+ICP explanations fall back from Gemini 3.5 Flash Lite to Gemini 3.1 Flash Lite
+on quota or transient HTTP errors, then to OpenRouter if configured. Daily
+Gemini quota errors respect the provider's reset delay without blocking the
+fallback. Meeting audits continue to use the primary Gemini model and still
 require the existing Fireflies encryption setting for Fireflies imports.
 
 **Daily BDR discovery.** The app checks for unrun markets on startup and every
