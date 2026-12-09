@@ -62,6 +62,17 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   assert.equal(overview.commissionTotals.pending, 80000000000);
   const { result: detail } = await call('leads/' + lead.id, { cookie });
   assert.equal(detail.activity[0].authorName, 'João Bertoni');
+  for (const field of ['partner_sourced_pct', 'handa_supplied_pct']) {
+    const { result } = await call('settings', { cookie, method: 'PATCH', body: { [field]: 2100 }, status: 400 });
+    assert.equal(result.code, 'commission_above_fee');
+  }
+  await store.withConnection(db => db.prepare('UPDATE settings SET rate = 2500, handa_supplied_pct = 2400 WHERE id = 1').run(), true);
+  for (const origin of ['partner', 'handa']) {
+    const { result: signed } = await call('leads', { cookie, body: { name: 'Legacy rate ' + origin, rep: user.user.id, stage: 'signed', tier: 'A', origin }, status: 201 });
+    const { result: receipt } = await call('recoveries', { cookie, body: { ...body, lead: signed.id }, status: 201 });
+    assert.deepEqual(await store.withConnection(db => db.prepare('SELECT rate, fee_pct FROM recoveries WHERE id = ?').get(receipt.id)),
+      { rate: 2000, fee_pct: 2000 });
+  }
 });
 
 test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequências', { skip: !migrationUrl }, async t => {

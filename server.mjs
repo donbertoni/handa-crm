@@ -441,7 +441,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const currentRates = existing ? null : await rates();
       const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
         .get(lead.id, commission_rep, amount, recovered, due, input.status,
-          lead.origin === 'partner' ? currentRates.partner_sourced_pct : currentRates.handa_supplied_pct,
+          Math.min(currentRates.handa_fee_pct, lead.origin === 'partner' ? currentRates.partner_sourced_pct : currentRates.handa_supplied_pct),
           currentRates.handa_fee_pct, ...payment, timestamp())).id;
       if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
