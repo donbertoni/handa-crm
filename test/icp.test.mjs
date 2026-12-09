@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb, viewLead } from '../src/db.mjs';
-import { createGemini, icpFormulaVersion, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { assessment, createGemini, icpFormulaVersion, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 
 test('Gemini sees only allowlisted ICP signals, never identifiable data', async () => {
   const pii = 'private-name@example.test';
@@ -45,6 +45,11 @@ test('ICP normalizes over measured factors and exposes coverage and missing evid
   const weakCatalog = scoringResult(scoringSignal({ ...topLead, tracks: 1 }));
   assert.ok(weakCatalog.score < top.score);
   assert.equal(weakCatalog.evidence.coverage, 85);
+});
+
+test('assessment keeps legacy insufficient evidence distinct from a measured zero', () => {
+  assert.deepEqual(assessment({ score: 0, reasons: ['insufficient'] }), { score: null, reasons: ['insufficient'], verdict: 'insufficient' });
+  assert.equal(assessment({ score: 0, reasons: ['streaming'] }).verdict, 'low');
 });
 
 test('scoring is nonblocking and reviewers alone can propose, reject and approve weights', async t => {

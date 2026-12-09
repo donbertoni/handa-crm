@@ -81,6 +81,7 @@ export function scoringResult(signals, weights = initialWeights, modelReasons = 
   return { score: Math.round(100 * available.reduce((sum, key) => sum + contribution(key), 0) / denominator), reasons, evidence };
 }
 export function assessment(result) {
+  if (result.reasons.includes('insufficient')) return { ...result, score: null, verdict: 'insufficient' };
   return { ...result, verdict: result.score == null ? 'insufficient' : result.score >= 70 ? 'high' : result.score >= 40 ? 'medium' : 'low' };
 }
 
