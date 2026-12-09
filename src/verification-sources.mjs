@@ -1,0 +1,172 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { normalizeSearch } from './domain.mjs';
+
+export const verificationSources = {
+  youtube: 9500, spotify: 1000, musicbrainz: 1500, lastfm: 500, bandsintown: 500,
+};
+export const youtubeDetailUnits = 1;
+const normalized = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
+const metric = (field, value, url, method = 'measured') => {
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 || typeof value === 'string' && value.length > 0
+    ? [{ field, value, url, method }] : [];
+};
+const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
+  ? metric(field, Number(value), url) : [];
+function inputUrl(input, hosts) {
+  try {
+    const url = new URL(input);
+    return ['https:', 'http:'].includes(url.protocol) && hosts.includes(url.hostname) ? url : null;
+  } catch { return null; }
+}
+const candidate = (source, id, name, url, detail = '') => typeof id === 'string' && id && typeof name === 'string' && name
+  ? [{ source, id, name, url, detail: String(detail).slice(0, 160) }] : [];
+
+export function createVerificationSources({ env = process.env, request = fetch, wait = delay, now = Date.now } = {}) {
+  let mbLast = 0, mbQueue = Promise.resolve(), spotifyToken, tokenUntil = 0;
+  const read = async (source, url, spend, units = 1, options = {}) => {
+    const run = async () => {
+      if (!await spend(source, units)) throw new Error('budget');
+      if (source === 'musicbrainz') {
+        const pause = mbLast + 1100 - now();
+        if (pause > 0) await wait(pause);
+        mbLast = now();
+      }
+      const response = await request(url, { ...options, signal: AbortSignal.timeout(12000) });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    };
+    if (source !== 'musicbrainz') return run();
+    const pending = mbQueue.then(run);
+    mbQueue = pending.catch(() => {});
+    return pending;
+  };
+  const api = (source, base, params, spend, units, options) => read(source, base + '?' + new URLSearchParams(params), spend, units, options);
+  const youtube = (path, params, spend, units) => api('youtube', 'https://www.googleapis.com/youtube/v3/' + path, { ...params, key: env.YOUTUBE_API_KEY }, spend, units);
+  const ytLink = id => 'https://www.youtube.com/channel/' + encodeURIComponent(id);
+  const spLink = id => 'https://open.spotify.com/artist/' + encodeURIComponent(id);
+  const mbLink = id => 'https://musicbrainz.org/artist/' + encodeURIComponent(id);
+  const lastLink = name => 'https://www.last.fm/music/' + encodeURIComponent(name);
+  const bandsLink = name => 'https://www.bandsintown.com/a/' + encodeURIComponent(name);
+  const spotify = async (path, params, spend) => {
+    if (tokenUntil <= now()) {
+      const token = await read('spotify', 'https://accounts.spotify.com/api/token', spend, 1, {
+        method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from(env.SPOTIFY_CLIENT_ID + ':' + env.SPOTIFY_CLIENT_SECRET).toString('base64'),
+          'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials',
+      });
+      if (typeof token.access_token !== 'string' || !token.access_token) throw new Error('token');
+      spotifyToken = token.access_token;
+      tokenUntil = now() + Math.max(0, Number(token.expires_in ?? 3600) - 30) * 1000;
+    }
+    return api('spotify', 'https://api.spotify.com/v1/' + path, params, spend, 1, { headers: { Authorization: 'Bearer ' + spotifyToken } });
+  };
+  const musicbrainz = (path, params, spend) => api('musicbrainz', 'https://musicbrainz.org/ws/2/' + path, { ...params, fmt: 'json' }, spend, 1, {
+    headers: { 'User-Agent': env.MUSICBRAINZ_USER_AGENT },
+  });
+  const lastfm = (params, spend) => api('lastfm', 'https://ws.audioscrobbler.com/2.0/', { ...params, api_key: env.LASTFM_API_KEY, format: 'json' }, spend);
+  const bands = (artist, path, params, spend) => api('bandsintown', 'https://rest.bandsintown.com/artists/' + encodeURIComponent(artist) + path,
+    { ...params, app_id: env.BANDSINTOWN_APP_ID }, spend);
+  const adapters = {
+    youtube: {
+      available: Boolean(env.YOUTUBE_API_KEY),
+      async search(name, spend) {
+        const result = await youtube('search', { part: 'snippet', type: 'channel', maxResults: 5, q: name }, spend, 100);
+        return (result.items ?? []).flatMap(row => candidate('youtube', row.id?.channelId, row.snippet?.title, ytLink(row.id?.channelId)));
+      },
+      async linked(subject, spend) {
+        const url = inputUrl(subject.youtube_url, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
+        const id = url?.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];
+        if (id) return candidate('youtube', id, subject.artist || subject.name, ytLink(id))[0];
+        const handle = url?.pathname.match(/^\/(@[^/]+)(?:\/|$)/)?.[1];
+        if (!handle) return null;
+        const result = await youtube('channels', { part: 'snippet', forHandle: handle }, spend);
+        const item = result.items?.[0];
+        return item && candidate('youtube', item.id, item.snippet?.title, ytLink(item.id))[0];
+      },
+      async fetch(identity, spend) {
+        const result = await youtube('channels', { part: 'statistics', id: identity.id }, spend, youtubeDetailUnits);
+        const stats = result.items?.[0]?.statistics;
+        if (!stats) return [];
+        return [...numberMetric('youtube_views', stats.viewCount, identity.url),
+          ...(stats.hiddenSubscriberCount ? [] : numberMetric('youtube_subscribers', stats.subscriberCount, identity.url))];
+      },
+    },
+    spotify: {
+      available: Boolean(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET),
+      async search(name, spend) {
+        const result = await spotify('search', { q: name, type: 'artist', limit: 5 }, spend);
+        return (result.artists?.items ?? []).flatMap(row => candidate('spotify', row.id, row.name, spLink(row.id), row.genres?.slice(0, 2).join(', ')));
+      },
+      linked(subject) {
+        const url = inputUrl(subject.spotify_url, ['open.spotify.com']);
+        const id = url?.pathname.match(/\/(?:intl-[a-z]+\/)?artist\/([A-Za-z0-9]{22})(?:\/|$)/)?.[1];
+        return id && candidate('spotify', id, subject.artist || subject.name, spLink(id))[0];
+      },
+      async fetch(identity, spend) {
+        const result = await spotify('artists/' + encodeURIComponent(identity.id), {}, spend);
+        const genres = result.genres?.filter(value => typeof value === 'string').slice(0, 5).join(', ');
+        return [...numberMetric('spotify_followers', result.followers?.total, identity.url),
+          ...numberMetric('spotify_popularity', result.popularity, identity.url), ...metric('spotify_genres', genres, identity.url)];
+      },
+    },
+    musicbrainz: {
+      available: Boolean(env.MUSICBRAINZ_USER_AGENT),
+      async search(name, spend) {
+        const result = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '"', limit: 6 }, spend);
+        return (result.artists ?? []).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id), [row.country, row.disambiguation].filter(Boolean).join(' · ')));
+      },
+      async fetch(identity, spend) {
+        const first = await musicbrainz('release-group', { artist: identity.id, limit: 100 }, spend);
+        const count = first['release-group-count'];
+        const groups = [...(first['release-groups'] ?? [])];
+        for (let offset = 100; offset < Math.min(count, 300); offset += 100) {
+          const page = await musicbrainz('release-group', { artist: identity.id, limit: 100, offset }, spend);
+          groups.push(...(page['release-groups'] ?? []));
+        }
+        const years = groups.map(row => Number(row['first-release-date']?.slice(0, 4))).filter(year => year >= 1900 && year <= new Date(now()).getUTCFullYear());
+        const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels' }, spend);
+        const credits = new Set((artist.relations ?? []).filter(row => ['composer', 'lyricist', 'writer'].includes(row.type) && row.work?.id).map(row => row.work.id));
+        return [...numberMetric('musicbrainz_releases', count, identity.url),
+          ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
+          ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url)];
+      },
+    },
+    lastfm: {
+      available: Boolean(env.LASTFM_API_KEY),
+      async search(name, spend) {
+        const result = await lastfm({ method: 'artist.search', artist: name, limit: 5 }, spend);
+        return (result.results?.artistmatches?.artist ?? []).flatMap(row => candidate('lastfm', row.name, row.name, lastLink(row.name)));
+      },
+      async fetch(identity, spend) {
+        const result = await lastfm({ method: 'artist.getinfo', artist: identity.id, autocorrect: 0 }, spend);
+        if (result.error) throw new Error('provider');
+        return numberMetric('lastfm_listeners', result.artist?.stats?.listeners, identity.url);
+      },
+    },
+    bandsintown: {
+      available: Boolean(env.BANDSINTOWN_APP_ID),
+      async search(name, spend) {
+        const result = await bands(name, '', {}, spend);
+        return candidate('bandsintown', result.name, result.name, bandsLink(result.name));
+      },
+      async fetch(identity, spend) {
+        const result = await bands(identity.id, '/events', { date: 'upcoming' }, spend);
+        if (!Array.isArray(result)) throw new Error('provider');
+        const events = result.filter(row => ['united states', 'united states of america', 'us', 'usa'].includes(normalized(row.venue?.country)));
+        return [...numberMetric('us_events', events.length, identity.url),
+          { field: 'us_potential', value: events.length ? (events.length >= 3 ? 'high' : 'medium') : null,
+            url: identity.url, method: 'estimated' }];
+      },
+    },
+  };
+  return adapters;
+}
+
+export async function resolveVerification(adapter, subject, spend) {
+  const linked = await adapter.linked?.(subject, spend);
+  if (linked) return { identity: linked };
+  const name = subject.artist || subject.name;
+  if (!name) return { status: 'unavailable' };
+  const exact = (await adapter.search(name, spend)).filter(row => normalized(row.name) === normalized(name));
+  return exact.length === 1 ? { identity: exact[0] } : { status: exact.length ? 'ambiguous' : 'unavailable' };
+}

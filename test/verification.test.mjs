@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
+import { createApp } from '../server.mjs';
+import { hashPassword } from '../src/auth.mjs';
+import { openDb } from '../src/db.mjs';
+import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { createVerificationSources } from '../src/verification-sources.mjs';
+import { createVerification, verificationQuotaColumns } from '../src/verification.mjs';
+
+test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'handa-agent-migrate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'legacy.sqlite');
+  const old = openDb(path);
+  for (const [table, column] of verificationQuotaColumns) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  old.exec(`INSERT INTO agent_sources (source, budget, day, used) VALUES ('youtube', 500, '2026-01-01', 110);
+    INSERT INTO bdr_chats (owner, transcript) VALUES (1, '{}')`);
+  old.close();
+  for (let i = 0; i < 2; i++) {
+    const db = openDb(path);
+    assert.deepEqual({ ...db.prepare('SELECT used, chat_used FROM agent_sources').get() }, { used: 110, chat_used: 0 });
+    assert.deepEqual({ ...db.prepare('SELECT transcript, quota_day, quota_used FROM bdr_chats').get() }, { transcript: '{}', quota_day: null, quota_used: 0 });
+    db.close();
+  }
+});
+
+test('verification only refreshes agent-owned values, even when manual values matched earlier evidence', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, youtube_views)
+    VALUES (1, 'One', 'One', '', '', '', '', '', '', '', '', 1, '', 'new', 100),
+           (2, 'Two', 'Two', '', '', '', '', '', '', '', '', 1, '', 'new', NULL)`);
+  let now = Date.UTC(2026, 0, 1), views = 100;
+  const agent = createVerification({ read: fn => fn(db), write: fn => fn(db), now: () => now,
+    currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {},
+    adapters: { youtube: { available: true, linked: () => ({ id: 'channel' }), fetch: async () =>
+      [{ field: 'youtube_views', value: views, url: 'https://www.youtube.com/@artist', method: 'measured' }] } },
+  });
+  const values = () => db.prepare('SELECT youtube_views, verification_owners FROM leads ORDER BY id').all().map(row => ({ ...row }));
+  await agent.tick();
+  await agent.tick();
+  const agentOwned = '{"youtube_views":"youtube"}';
+  assert.deepEqual(values(), [{ youtube_views: 100, verification_owners: null }, { youtube_views: 100, verification_owners: agentOwned }]);
+  now += 8 * 86400000;
+  views = 200;
+  await agent.tick();
+  await agent.tick();
+  assert.deepEqual(values(), [{ youtube_views: 100, verification_owners: null }, { youtube_views: 200, verification_owners: agentOwned }]);
+});
+
+test('chat usage is per account and cannot spend the worker half of a provider budget', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.prepare("INSERT INTO users (id, name, role) VALUES (2, 'Partner', 'partner')").run();
+  let now = Date.UTC(2026, 0, 1);
+  const agent = createVerification({ write: fn => fn(db), now: () => now });
+  const partner = { id: 2, role: 'partner' }, staff = { id: 1, role: 'admin' };
+  await agent.configure('youtube', true, 1000);
+  assert.equal(await agent.spend('youtube', 300, partner), true);
+  assert.equal(await agent.spend('spotify', 1, partner), false);
+  assert.equal(await agent.spend('youtube', 200, staff), true);
+  assert.equal(await agent.spend('youtube', 1, staff), false);
+  assert.equal(await agent.spend('youtube', 500), true);
+  assert.equal(await agent.spend('youtube', 1), false);
+  now += 86400000;
+  assert.equal(await agent.spend('youtube', 500, staff), true);
+  assert.equal(await agent.spend('youtube', 200, partner, 1), false);
+  assert.equal(await agent.spend('spotify', 200, partner), true);
+  await agent.configure('youtube', true, 1500);
+  assert.equal(await agent.spend('youtube', 100, partner, 1), false);
+  assert.equal(await agent.spend('youtube', 99, partner, 1), true);
+  assert.equal(await agent.spend('youtube', 1, partner), true);
+});
+
+test('no upcoming US shows clears an agent estimate and removes it from ICP without clearing manual values', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, us_potential)
+    VALUES (1, 'One', 'One', '', '', '', '', '', '', '', '', 1, '', 'new', 'medium'),
+           (2, 'Two', 'Two', '', '', '', '', '', '', '', '', 1, '', 'new', NULL)`);
+  let now = Date.UTC(2026, 0, 1), events = [{ venue: { country: 'United States' } }];
+  const adapters = createVerificationSources({ env: { BANDSINTOWN_APP_ID: 'test' }, request: async url =>
+    Response.json(new URL(url).pathname.endsWith('/events') ? events : { name: new URL(url).pathname.split('/').at(-1) }) });
+  const agent = createVerification({ read: fn => fn(db), write: fn => fn(db), now: () => now,
+    currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {}, adapters });
+  const lead = id => db.prepare('SELECT us_potential, icp_score FROM leads WHERE id = ?').get(id);
+  await agent.tick();
+  await agent.tick();
+  assert.equal(lead(2).us_potential, 'medium');
+  assert.ok(lead(2).icp_score > 0);
+  now += 8 * 86400000;
+  events = [];
+  await agent.tick();
+  await agent.tick();
+  assert.equal(lead(1).us_potential, 'medium');
+  assert.equal(lead(2).us_potential, null);
+  assert.equal(lead(2).icp_score, null);
+  assert.equal(db.prepare("SELECT value FROM verification_evidence WHERE target = '2' AND field = 'us_potential' ORDER BY verified_at DESC LIMIT 1").get().value, 'null');
+});
+
+test('public adapters account for quota and do not substitute for missing ICP metrics', async () => {
+  assert.ok(Object.values(createVerificationSources({ env: {} })).every(adapter => !adapter.available));
+  let clock = Date.UTC(2026, 0, 1);
+  const mbCalls = [], spending = [];
+  const adapters = createVerificationSources({
+    env: { YOUTUBE_API_KEY: 'test', SPOTIFY_CLIENT_ID: 'test', SPOTIFY_CLIENT_SECRET: 'test',
+      MUSICBRAINZ_USER_AGENT: 'HandaTest/1.0 (ops@example.test)', LASTFM_API_KEY: 'test', BANDSINTOWN_APP_ID: 'test' },
+    now: () => clock, wait: async ms => { clock += ms; },
+    request: async (input, options) => {
+      const url = new URL(input);
+      if (url.hostname === 'www.googleapis.com') return Response.json(url.pathname.endsWith('/search') ?
+        { items: [{ id: { channelId: 'channel' }, snippet: { title: 'Artist' } }] } :
+        { items: [{ statistics: { viewCount: '5200', subscriberCount: '50' } }] });
+      if (url.hostname === 'accounts.spotify.com') return Response.json({ access_token: 'test' });
+      if (url.hostname === 'api.spotify.com') return Response.json({ followers: { total: 42 }, popularity: 54, genres: ['mpb'] });
+      if (url.hostname === 'musicbrainz.org') {
+        assert.equal(options.headers['User-Agent'], 'HandaTest/1.0 (ops@example.test)');
+        mbCalls.push(clock);
+        return Response.json(url.pathname.endsWith('release-group') ?
+          { 'release-group-count': 2, 'release-groups': [{ 'first-release-date': '2013' }, { 'first-release-date': '2015-01' }] } :
+          { relations: [{ type: 'composer', work: { id: 'work' } }] });
+      }
+      if (url.hostname === 'ws.audioscrobbler.com') return Response.json({ artist: { stats: { listeners: '20' } } });
+      assert.equal(url.searchParams.get('date'), 'upcoming');
+      return Response.json([{ venue: { country: 'United States' } }, { venue: { country: 'Brasil' } }]);
+    },
+  });
+  const spend = async (name, units) => { spending.push([name, units]); return true; };
+  const [youtube] = await adapters.youtube.search('Artist', spend);
+  assert.deepEqual((await adapters.youtube.fetch(youtube, spend)).map(item => item.value), [5200, 50]);
+  assert.deepEqual(spending.slice(0, 2), [['youtube', 100], ['youtube', 1]]);
+  const identity = { id: 'artist', url: 'https://example.test/artist' };
+  assert.deepEqual((await adapters.spotify.fetch(identity, spend)).map(item => item.field),
+    ['spotify_followers', 'spotify_popularity', 'spotify_genres']);
+  assert.deepEqual((await adapters.musicbrainz.fetch(identity, spend)).map(item => item.value), [2, 2013, 1]);
+  assert.equal(mbCalls[1] - mbCalls[0], 1100);
+  assert.equal((await adapters.lastfm.fetch(identity, spend))[0].value, 20);
+  assert.deepEqual((await adapters.bandsintown.fetch(identity, spend)).map(item => [item.field, item.value, item.method]),
+    [['us_events', 1, 'measured'], ['us_potential', 'medium', 'estimated']]);
+  await assert.rejects(adapters.youtube.search('Artist', async () => false), /budget/);
+});
+
+test('only ICP falls back from Gemini to the configured OpenRouter model', async () => {
+  const signals = scoringSignal({ youtube_views: 10000, notes: 'private detail' });
+  const llm = createLlm({ gemini: { key: 'test', wait: async () => {}, request: async () => new Response(null, { status: 403 }) },
+    openRouter: { key: 'test', model: 'test/hermes', request: async (url, options) => {
+      assert.match(url, /openrouter/);
+      const body = JSON.parse(options.body);
+      assert.equal(body.model, 'test/hermes');
+      assert.deepEqual(JSON.parse(body.messages[1].content), { signals, weights: initialWeights });
+      return Response.json({ choices: [{ message: { content: '{"score":90,"reasons":["streaming"]}' } }] });
+    } } });
+  assert.deepEqual(await llm.score(signals, initialWeights), { score: 90, reasons: ['streaming'], model: 'test/hermes' });
+  await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini HTTP 403/);
+});
+
+test('scheduler authorization, source controls, Partner chat isolation and evidence handoff', async t => {
+  const db = openDb(':memory:');
+  const password = 'local test password';
+  const hash = hashPassword(password);
+  db.prepare("UPDATE users SET email = 'admin@example.test', password_hash = ?, active = 1, must_change = 0 WHERE id = 1").run(hash);
+  const insert = db.prepare("INSERT INTO users(name, email, password_hash, role, active, must_change) VALUES (?, ?, ?, 'partner', 1, 0)");
+  insert.run('A', 'a@example.test', hash);
+  insert.run('B', 'b@example.test', hash);
+  const url = 'https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv';
+  const catalogUrl = 'https://musicbrainz.org/artist/catalog';
+  const verificationAdapters = {
+    youtube: { available: true,
+      async search(name, spend) {
+        if (!await spend('youtube', 100)) throw new Error('budget');
+        return [{ source: 'youtube', id: 'artist', name, url }, { source: 'youtube', id: 'other', name, url: url + '2' }];
+      },
+      async linked(subject) { return subject.youtube_url === url ? { url } : null; },
+      async fetch(identity, spend) {
+        if (!await spend('youtube', 1)) throw new Error('budget');
+        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' }];
+      },
+    },
+    musicbrainz: { available: true,
+      search: async name => [{ source: 'musicbrainz', id: 'catalog', name, url: catalogUrl }],
+      fetch: async () => [{ field: 'catalog_start_year', value: 2005, url: catalogUrl, method: 'measured' }],
+    },
+  };
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 0, 100)").run();
+  const modelCalls = [];
+  const server = createApp(db, { verificationInterval: 0, verificationAdapters, agentToken: 'fixture-token',
+    gemini: { model: 'mock', score: async signals => { modelCalls.push(signals); return { reasons: ['streaming'] }; } },
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  async function call(path, { data, method = data ? 'POST' : 'GET', cookie, authorization, status = 200 } = {}) {
+    const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...(authorization ? { authorization } : {}) },
+      body: data && JSON.stringify(data),
+    });
+    const result = await res.json();
+    assert.equal(res.status, status, path + ': ' + JSON.stringify(result));
+    return { result, cookie: res.headers.get('set-cookie')?.split(';')[0] };
+  }
+  const login = async name => (await call('login', { data: { email: name + '@example.test', password } })).cookie;
+  const a = await login('a'), b = await login('b'), admin = await login('admin');
+  await call('bdr/chat', { status: 401 });
+  await call('agent/settings', { cookie: a, status: 403 });
+  await call('bdr', { cookie: a, status: 403 });
+  await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'private@example.test', country: 'BR' }, status: 400 });
+  const { result: search } = await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'Public Artist', country: 'BR' } });
+  assert.equal(search.candidates.length, 2);
+  assert.equal(search.result, null);
+  assert.deepEqual((await call('bdr/chat', { cookie: b })).result.turns, []);
+  await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0, 1] }, status: 400 });
+  const { result: { result } } = await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0], notes: 'private detail' } });
+  assert.equal(result.evaluation.score, scoringResult(scoringSignal(result.draft)).score);
+  assert.ok(!JSON.stringify(modelCalls).includes('private detail'));
+  assert.ok(!JSON.stringify(modelCalls).includes('Public Artist'));
+  await call('bdr/chat', { cookie: a, data: { action: 'suggest' } });
+  const { result: items } = await call('bdr', { cookie: admin });
+  assert.equal(items[0].verification.evidence[0].value, 1500000);
+  const { result: created } = await call('leads', { cookie: a, data: { ...result.draft, evaluationId: result.evaluationId }, status: 201 });
+  const detail = (await call('leads/' + created.id, { cookie: a })).result;
+  assert.equal(detail.lead.origin, 'partner');
+  assert.equal(detail.verification.evidence[0].value, 1500000);
+  assert.equal((await call('bdr/chat', { cookie: a })).result.result.created, true);
+  await call('leads/' + created.id, { cookie: b, status: 404 });
+  const { result: lead } = await call('leads', { cookie: a, data: { name: 'Other legal name', artist: 'Other Artist', youtube_url: url }, status: 201 });
+  await call('agent/tick', { method: 'POST', status: 401 });
+  await call('agent/tick', { method: 'POST', authorization: 'fixture-token', status: 401 });
+  await call('agent/tick', { method: 'POST', authorization: 'Bearer wrong-token', status: 401 });
+  for (let i = 0; i < 3; i++) {
+    await call('agent/tick', { method: 'POST', authorization: 'Bearer fixture-token', status: 202 });
+    for (let wait = 0; wait < 100 && db.prepare("SELECT COUNT(*) AS n FROM verification_jobs WHERE last_run IS NOT NULL").get().n <= i; wait++) await setTimeout(5);
+  }
+  const verified = (await call('leads/' + lead.id, { cookie: a })).result;
+  assert.equal(verified.lead.youtube_views, 1500000);
+  assert.equal(verified.verification.jobs[0].status, 'verified');
+  assert.equal(verified.lead.icp_score, result.evaluation.score);
+  await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Different Artist', country: 'BR' } });
+  const { result: { result: changed } } = await call('bdr/chat', { cookie: b, data: { action: 'select', indices: [0] } });
+  const { result: changedLead } = await call('leads', { cookie: b, data: {
+    ...changed.draft, youtube_url: 'https://www.youtube.com/@different', evaluationId: changed.evaluationId,
+  }, status: 201 });
+  const changedDetail = (await call('leads/' + changedLead.id, { cookie: b })).result;
+  assert.equal(changedDetail.lead.youtube_views, null);
+  assert.equal(changedDetail.lead.icp_snapshot, null);
+  assert.deepEqual(changedDetail.verification.evidence, []);
+  assert.equal(changedDetail.verification.jobs[0].status, 'queued');
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'musicbrainz', enabled: true, budget: 100 } });
+  await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Mixed Sources', country: 'BR' } });
+  const { result: { result: mixed } } = await call('bdr/chat', { cookie: b, data: { action: 'select', indices: [0, 2] } });
+  assert.equal(mixed.draft.enrichment_sources, catalogUrl);
+  const { result: mixedLead } = await call('leads', { cookie: b, data: {
+    ...mixed.draft, enrichment_sources: 'https://musicbrainz.org/artist/other', evaluationId: mixed.evaluationId,
+  }, status: 201 });
+  const mixedDetail = (await call('leads/' + mixedLead.id, { cookie: b })).result;
+  assert.equal(mixedDetail.lead.youtube_url, url);
+  assert.equal(mixedDetail.lead.catalog_start_year, null);
+  assert.equal(mixedDetail.lead.icp_snapshot, null);
+  assert.deepEqual(mixedDetail.verification.evidence, []);
+  assert.deepEqual(mixedDetail.verification.jobs.map(job => [job.source, job.status]), [['musicbrainz', 'queued'], ['youtube', 'queued']]);
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'musicbrainz', enabled: false, budget: 100 } });
+  const { result: settings } = await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: false, budget: 300 } });
+  assert.equal(settings.sources.find(row => row.source === 'youtube').enabled, false);
+  await call('leads/' + lead.id, { cookie: a, method: 'DELETE' });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM verification_evidence WHERE kind = 'lead' AND target = ?").get(String(lead.id)).n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM verification_jobs WHERE kind = 'lead' AND target = ?").get(String(lead.id)).n, 0);
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: true, budget: 200 } });
+  db.prepare("UPDATE agent_sources SET used = 0, chat_used = 0 WHERE source = 'youtube'").run();
+  const { result: quotaError } = await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Quota Artist', country: 'BR' }, status: 429 });
+  assert.equal(quotaError.error, 'Cota diária esgotada.');
+  assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'youtube'").get().used, 0);
+});

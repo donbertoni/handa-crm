@@ -4,6 +4,35 @@ Protótipo em português para acompanhar leads de direitos musicais na América 
 
 ## BDR Discovery and meeting imports
 
+### Verification agent and BDR chat
+
+In **Prospecção inicial**, search by public stage name, then select up to one
+matching profile per provider for that artist. Only your account sees your chat.
+You can add the assessment to the pipeline or send it to the staff review queue.
+The agent does not contact artists or send outreach.
+
+Render environment variables (configure only the providers you want to use):
+
+| Variable | Purpose |
+| --- | --- |
+| `YOUTUBE_API_KEY` | YouTube Data API v3 channel views and subscribers |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Spotify followers, popularity and genres; not monthly listeners |
+| `MUSICBRAINZ_USER_AGENT` | MusicBrainz application/version and operator contact, e.g. `HandaCRM/1.0 (ops@example.com)` |
+| `LASTFM_API_KEY` | Optional Last.fm listener count |
+| `BANDSINTOWN_APP_ID` | Optional upcoming U.S. shows; a proxy, not measured U.S. audience |
+| `GEMINI_API_KEY` | Primary ICP provider and required meeting-audit provider |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Optional ICP fallback; choose a model that supports JSON responses |
+| `HANDA_AGENT_TOKEN` | Shared secret for scheduler requests; also set as a GitHub Actions repository secret |
+
+Set the optional GitHub Actions repository variable `APP_URL` if targeting a
+different deployment. The hourly workflow invokes `POST /api/agent/tick` using a
+Bearer token; the in-app worker also runs while Render is awake. Admins can
+disable sources and lower per-source daily unit budgets in **Configurações**.
+Public sources do not supply every ICP field: unsupported metrics remain
+unknown and never substitute for publishing ownership or measured U.S. listeners.
+OpenRouter is used for ICP only; meeting audits continue to use Gemini and still
+require the existing Fireflies encryption setting for Fireflies imports.
+
 **BDR batch ingest (Admin only).** Sign in with an Admin session, then send
 `POST /api/bdr/ingest` or use **Prospecção inicial → Sugestões BDR → Importar sugestões**.
 Send a JSON array (or an object with an `items` array), a raw UTF-8 CSV with

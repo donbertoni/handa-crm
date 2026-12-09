@@ -1,0 +1,24 @@
+name: Handa verification tick
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Wake the verification queue
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://handa-crm.onrender.com' }}
+          HANDA_AGENT_TOKEN: ${{ secrets.HANDA_AGENT_TOKEN }}
+        run: |
+          if [ -z "$HANDA_AGENT_TOKEN" ]; then
+            echo "Verification tick secret not configured; skipping."
+            exit 0
+          fi
+          curl -fsS --max-time 45 --request POST --header "Authorization: Bearer $HANDA_AGENT_TOKEN" -- "${APP_URL%/}/api/agent/tick"

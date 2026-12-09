@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { importSnapshot, snapshot } from '../scripts/migrate-sqlite-to-pg.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { bootstrapPostgres, openPostgres } from '../src/postgres.mjs';
+import { verificationQuotaColumns } from '../src/verification.mjs';
 
 const url = process.env.HANDA_TEST_DATABASE_URL;
 const migrationUrl = process.env.HANDA_TEST_MIGRATION_URL;
@@ -19,7 +21,11 @@ function localFixture(value) {
 
 test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip: !url }, async t => {
   const store = await openPostgres(localFixture(url));
-  const server = createApp(store).listen(0, '127.0.0.1');
+  const server = createApp(store, { verificationInterval: 0, agentToken: 'fixture-token', verificationAdapters: {
+    youtube: { available: true, search: async () => [], linked: subject => subject.youtube_url && { url: subject.youtube_url },
+      fetch: async (identity, spend) => await spend('youtube', 1) ?
+        [{ field: 'youtube_views', value: 100, url: identity.url, method: 'measured' }] : [] },
+  } }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await store.close(); });
   assert.equal(await store.withConnection(db => db.prepare('SELECT 1 FROM users LIMIT 1').get()), undefined);
@@ -78,6 +84,20 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
     assert.deepEqual(await store.withConnection(db => db.prepare('SELECT rate, fee_pct FROM recoveries WHERE id = ?').get(receipt.id)),
       { rate: 2000, fee_pct: 2000 });
   }
+  await call('leads/' + lead.id, { cookie, method: 'PATCH', body: { youtube_url: 'https://www.youtube.com/@artista' } });
+  await call('bdr/chat', { cookie, body: { action: 'search', name: 'Artist', country: 'BR' } });
+  assert.equal((await call('bdr/chat', { cookie })).result.turns.length, 1);
+  assert.equal((await fetch(base + '/api/agent/tick', { method: 'POST', headers: { Authorization: 'Bearer fixture-token' } })).status, 202);
+  for (let i = 0; i < 100; i++) {
+    const { result } = await call('leads/' + lead.id, { cookie });
+    if (result.verification.evidence.length) {
+      assert.equal(result.verification.evidence[0].value, 100);
+      assert.equal(result.lead.youtube_views, 100);
+      return;
+    }
+    await setTimeout(20);
+  }
+  assert.fail('verification queue did not persist the evidence');
 });
 
 test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequências', { skip: !migrationUrl }, async t => {
@@ -90,11 +110,17 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
     VALUES (8, 0, '{}', 'Rationale', 'flash', 'approved', 1, '2026-01-01 00:00:00', 1, '2026-01-02 00:00:00'),
            (9, 8, '{}', 'Next proposal', 'flash', 'pending', 1, '2026-01-03 00:00:00', NULL, NULL);
     UPDATE leads SET icp_version = 8 WHERE id = 109`);
+  db.exec(`INSERT INTO agent_sources (source, budget, used, chat_used) VALUES ('youtube', 800, 101, 100);
+    INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('lead', '109', 'youtube', '2026-01-01', 'queued');
+    INSERT INTO verification_evidence (id, kind, target, source, field, value, url, verified_at, method)
+      VALUES ('evidence', 'lead', '109', 'youtube', 'youtube_views', '100', 'https://www.youtube.com/@artist', '2026-01-01', 'measured');
+    INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (1, '{}', '2026-01-01', 100)`);
   const data = await snapshot(db);
   data.leads[0].notes = 'Grupo / nicho: G3';
   const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
   assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2,
-    document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0 });
+    document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0,
+    agent_sources: 1, verification_jobs: 1, verification_evidence: 1, bdr_chats: 1 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(derived));
@@ -105,12 +131,26 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   await assert.rejects(importSnapshot(store, { ...derived, leads: [{ ...derived.leads[0], spreadsheet_rank: 'G4' }] }), /não está vazio/);
   await store.withConnection(conn => conn.prepare("UPDATE leads SET notes = ?, spreadsheet_rank = '' WHERE id = 109")
     .run('Outra nota\nGrupo / nicho: G2 · MPB'), true);
+  await store.withConnection(async (_, client) => {
+    for (const [table, column] of verificationQuotaColumns) await client.query(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  }, true);
   const reopened = await openPostgres(localFixture(migrationUrl));
   try {
-    assert.equal((await reopened.withConnection(snapshot)).leads[0].spreadsheet_rank, 'G2');
+    const migrated = await reopened.withConnection(snapshot);
+    assert.equal(migrated.leads[0].spreadsheet_rank, 'G2');
+    assert.equal(migrated.agent_sources[0].used, 101);
+    assert.equal(migrated.agent_sources[0].chat_used, 0);
+    assert.equal(migrated.bdr_chats[0].transcript, '{}');
+    assert.equal(migrated.bdr_chats[0].quota_used, 0);
   } finally {
     await reopened.close();
   }
+  await store.withConnection(async db => {
+    await db.prepare('SELECT source FROM agent_sources').all();
+    await db.prepare('SELECT owner FROM bdr_chats').all();
+    const concurrent = await openPostgres(localFixture(migrationUrl));
+    await concurrent.close();
+  });
   const userId = await store.withConnection(async conn => (await conn.prepare("INSERT INTO users (name, role) VALUES ('Outro usuário', 'partner') RETURNING id").get()).id, true);
   assert.equal(userId, 2);
   await assert.rejects(importSnapshot(store, { ...data, leads: [] }), /não está vazio/);
