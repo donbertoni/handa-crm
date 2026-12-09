@@ -277,8 +277,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (input.country && !country) bad('Mercado inválido.');
     if (performance) {
       const markets = await enabledMarkets(db);
-      if (country && !markets.includes(country)) bad('Mercado desativado.');
-      country ??= markets.includes('BR') ? 'BR' : markets[0];
+      if (!markets.includes(country)) country = markets.includes('BR') ? 'BR' : markets[0];
       if (!country) return { country: null, partners: [] };
     }
     const analytics = {

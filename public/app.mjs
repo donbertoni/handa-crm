@@ -430,6 +430,12 @@ function performanceColumns() {
   const comparison = state.performanceComparison ?? partners.slice(0, 4).map(row => row.id);
   return { comparison, selected: partners.filter(row => comparison.includes(row.id)) };
 }
+function applyPerformance(result, filters = {}) {
+  if (result.country !== state.performance?.country) state.performanceComparison = null;
+  state.performance = result;
+  const { from, to } = filters;
+  state.performanceFilters = Object.fromEntries(Object.entries({ from, to, country: result.country }).filter(([, value]) => value));
+}
 function performance() {
   const { country, partners } = state.performance;
   const f = state.performanceFilters ?? {};
@@ -1150,7 +1156,7 @@ document.addEventListener('click', async event => {
       if (report) state.report = report;
       if (icp) state.icp = icp;
       if (docs) state.documents = docs;
-      if (perf) state.performance = perf;
+      if (perf) applyPerformance(perf, state.performanceFilters);
       if (alertData) state.alerts = alertData;
       if (fireflies) state.fireflies = fireflies;
       if (instructions) state.instructions = instructions;
@@ -1395,10 +1401,7 @@ document.addEventListener('submit', async event => {
     if (key === 'performance-filters') {
       const { from, to, country } = data;
       const filters = Object.fromEntries(Object.entries({ from: parseDate(from), to: parseDate(to), country }).filter(([, value]) => value));
-      const next = await api('performance?' + new URLSearchParams(filters));
-      if (next.country !== state.performance.country) state.performanceComparison = null;
-      state.performance = next;
-      state.performanceFilters = filters;
+      applyPerformance(await api('performance?' + new URLSearchParams(filters)), filters);
       render();
       return;
     }

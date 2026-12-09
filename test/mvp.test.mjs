@@ -148,10 +148,11 @@ test('Performance is staff-only and compares Partners in one enabled market', as
   assert.deepEqual((await request('performance?from=2000-01-01&to=2001-01-01', gestor, 200)).partners
     .map(row => [row.name, row.leads]), [['first', 0], ['second', 0], ['third', 0]]);
   await request('markets', admin, 200, { markets: ['MX', 'AR'] }, 'PATCH');
-  await request('performance?country=BR', gestor, 400);
+  assert.deepEqual(await request('performance?country=BR', gestor, 200), mexico);
   assert.deepEqual(await request('performance', gestor, 200), mexico);
   await request('markets', admin, 200, { markets: [] }, 'PATCH');
   assert.deepEqual(await request('performance', gestor, 200), { country: null, partners: [] });
+  assert.deepEqual(await request('performance?country=MX', gestor, 200), { country: null, partners: [] });
 });
 
 test('Fireflies cleanup only runs after the local meeting and audit commit; failures are retried', async t => {
