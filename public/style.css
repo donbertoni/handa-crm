@@ -136,7 +136,7 @@ tbody tr:hover { background: #fafbf9; }
 .earnings-table { table-layout: fixed; position: relative; }
 .earnings-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding: 10px; }
 .earnings-manager th:nth-child(2) { width: 13%; }
-.earnings-manager th:nth-child(3) { width: 17%; }
+.earnings-manager th:nth-child(3) { width: max(17%, 130px); }
 .earnings-manager th:nth-child(4) { width: 15%; }
 .earnings-table .money { font-size: 11px; letter-spacing: -.02em; }
 .earnings-manager th:nth-child(7) { width: 8%; }
