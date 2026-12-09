@@ -53,6 +53,24 @@ the next run without using a suggestion slot. Admins can lower the overall cap (
 discovery) and view market run history in **Configurações**. Admin/Gestor must
 still approve each suggestion.
 
+**B2B ICP (provisional).** B2C keeps its existing ICP v2 formula. B2B uses
+fixed weights: roster size **25%** (50 artists), catalogue **25%** (500 tracks,
+or 200 documented releases when track count is unknown), distribution reach
+**20%** (10 markets), Latin American market **15%**, and U.S. presence **15%**
+(100,000 U.S. listeners, 25% U.S. audience share, or the recorded U.S.
+potential signal). Numeric factors use logarithmic scaling to those targets.
+Missing signals are excluded from the score, not scored as zero. Confidence is
+high from 65% evidence coverage, medium from 35%, and low below that; a market
+alone cannot produce a score. The Alta threshold stays at **70**. A label-like
+YouTube channel is only a discovery signal: automatic promotion also requires
+a MusicBrainz label in that market which links to the same channel, a measured
+catalogue release count, and model-generated reasons.
+
+For a B2B deal, Admin/Gestor can approve a custom Handa fee or Partner
+commission. Blank values use the standard rates; the Partner rate cannot exceed
+the effective Handa fee. Approval is recorded, and only new receipts use the
+new terms. Existing receipts retain their recorded rates.
+
 **BDR batch ingest (Admin only).** Sign in with an Admin session, then send
 `POST /api/bdr/ingest` or use **Prospecção inicial → Sugestões BDR → Importar sugestões**.
 Send a JSON array (or an object with an `items` array), a raw UTF-8 CSV with

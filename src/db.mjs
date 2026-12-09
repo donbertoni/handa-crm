@@ -7,18 +7,21 @@ import { onboardingSchema } from './onboarding.mjs';
 import { bdrSchema } from './bdr.mjs';
 import { meetingSchema } from './meetings.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
+import { segmentFields, splitFields } from './segments.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
   proposal: 'Proposta enviada', negotiation: 'Negociação',
 };
 
-export function viewLead({ stage, workflow_stage, commission_rep, ...lead }, manager = true) {
+export function viewLead({ stage, workflow_stage, commission_rep, deal_fee_pct, deal_partner_pct,
+  split_approved_by, split_approved_at, ...lead }, manager = true) {
   const workflow = workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting');
   return {
     ...lead,
     ...(legacyIcpScore(lead) && !lead.icp_pending_revision ? { icp_pending_revision: 'formula' } : {}),
-    ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null } : {}),
+    ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null,
+      deal_fee_pct, deal_partner_pct, split_approved_by, split_approved_at } : {}),
     stage: workflow,
     legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,
   };
@@ -144,7 +147,8 @@ function migrateLeads(db) {
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
     commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT',
     signing_status: 'TEXT', signing_requested_at: 'TEXT', signed_at: 'TEXT', approved_by: 'INTEGER REFERENCES users(id)',
-    signing_reason: 'TEXT', origin: "TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'))" };
+    signing_reason: 'TEXT', origin: "TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'))",
+    ...segmentFields, ...splitFields };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }
@@ -213,14 +217,16 @@ function seed(db) {
 
 export async function getRecoveries(db, user) {
   const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.fee_pct, r.paid_on, r.payment_reference, r.created,
-    COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
+    COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist, l.segment
     FROM recoveries r JOIN leads l ON l.id = r.lead
     ${canReview(user.role) ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
     .all(...(canReview(user.role) ? [] : [user.id]));
   return rows.map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
 }
 
-export function viewRecovery({ follow_up_rep, ...row }, user) {
-  if (canReview(user.role) || follow_up_rep === user.id) return row;
+export function viewRecovery({ follow_up_rep, segment, fee_pct, ...row }, user) {
+  if (canReview(user.role) || follow_up_rep === user.id) {
+    return !canReview(user.role) && segment === 'b2b' ? row : { ...row, fee_pct };
+  }
   return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission, rate: row.rate };
 }

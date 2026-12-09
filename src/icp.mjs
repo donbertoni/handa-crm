@@ -1,9 +1,10 @@
-import { hasSignedContract, marketCode, normalizeSearch, spreadsheetRanks, stages } from './domain.mjs';
+import { hasSignedContract, latamMarkets, marketCode, normalizeSearch, spreadsheetRanks, stages } from './domain.mjs';
 
 export const initialWeights = { usAudience: 30, streaming: 30, catalog: 15, ownership: 10, growth: 5, tier: 10 };
 export const icpFeatures = Object.keys(initialWeights);
 export const icpReasons = [...icpFeatures, 'insufficient'];
 export const icpFormulaVersion = 2;
+export const businessWeights = { roster: 25, catalog: 25, distribution: 20, latam: 15, usAudience: 15 };
 export const icpLeadTypes = {
   catalog_start_year: 'INTEGER', publishing_ownership: 'TEXT', audience_growth: 'TEXT',
   icp_score: 'INTEGER', icp_reasons: 'TEXT', icp_model: 'TEXT', icp_version: 'INTEGER', icp_scored_at: 'TEXT',
@@ -34,6 +35,14 @@ const genres = ['pop', 'mpb', 'rock', 'funk', 'rap', 'hip hop', 'trap', 'samba',
 
 export function scoringSignal(lead, year = new Date().getUTCFullYear()) {
   const start = safeNumber(lead.catalog_start_year, year);
+  if (lead.segment === 'b2b') return {
+    segment: 'b2b', rosterSize: safeNumber(lead.roster_size, 1000000), catalogTracks: safeNumber(lead.tracks, 1000000),
+    catalogReleases: safeNumber(lead.catalog_release_count, 1000000),
+    distributionMarkets: safeNumber(lead.distribution_markets, 250), country: marketCode(lead.country) ??
+      (Object.hasOwn(countries, textKey(lead.country)) ? countries[textKey(lead.country)] : null),
+    usListeners: safeNumber(lead.us_listeners), usShareBps: safeNumber(lead.us_share_bps, 10000),
+    usPotential: exact(lead.us_potential, 'low', 'medium', 'high'),
+  };
   return {
     tier: exact(lead.tier, 'A', 'B'),
     spreadsheetRank: exact(lead.spreadsheet_rank, ...spreadsheetRanks),
@@ -67,6 +76,7 @@ const tierPrior = ({ tier, spreadsheetRank }) => {
   return (tier === 'A' || (!tier && spreadsheetRank?.startsWith('Tier')) ? 0.95 : 0.65) - (rank - 1) * 0.05;
 };
 export function scoringResult(signals, weights = initialWeights, modelReasons = []) {
+  if (signals.segment === 'b2b') return businessResult(signals, modelReasons);
   const usMeasured = combine(scale(signals.usListeners, 100_000), scale(signals.usShareBps, 2500));
   const factors = {
     usAudience: usMeasured ?? ({ low: 0.25, medium: 0.6, high: 0.9 })[signals.usPotential] ?? null,
@@ -89,6 +99,24 @@ export function scoringResult(signals, weights = initialWeights, modelReasons = 
   const reasons = [...new Set([...modelReasons.filter(key => ranked.includes(key)), ...ranked])].slice(0, 3);
   return { score: Math.round(100 * available.reduce((sum, key) => sum + contribution(key), 0) / measured), reasons, evidence };
 }
+function businessResult(signals, modelReasons) {
+  const factors = {
+    roster: scale(signals.rosterSize, 50), catalog: scale(signals.catalogTracks, 500) ?? scale(signals.catalogReleases, 200),
+    distribution: scale(signals.distributionMarkets, 10),
+    latam: signals.country == null ? null : latamMarkets.includes(signals.country) ? 0.95 : 0,
+    usAudience: combine(scale(signals.usListeners, 100_000), scale(signals.usShareBps, 2500)) ??
+      ({ low: 0.25, medium: 0.6, high: 0.9 })[signals.usPotential] ?? null,
+  };
+  const available = Object.keys(businessWeights).filter(key => factors[key] != null);
+  const coverage = available.reduce((sum, key) => sum + businessWeights[key], 0);
+  const evidence = { coverage, confidence: coverage >= 65 ? 'high' : coverage >= 35 ? 'medium' : 'low',
+    missing: Object.keys(businessWeights).filter(key => !available.includes(key)) };
+  if (!available.some(key => key !== 'latam')) return { score: null, reasons: ['insufficient'], evidence };
+  const contribution = key => businessWeights[key] * factors[key];
+  const ranked = available.sort((a, b) => contribution(b) - contribution(a));
+  return { score: Math.round(100 * ranked.reduce((sum, key) => sum + contribution(key), 0) / coverage),
+    reasons: [...new Set([...modelReasons.filter(key => ranked.includes(key)), ...ranked])].slice(0, 3), evidence };
+}
 export function assessment(result) {
   if (result.reasons.includes('insufficient')) return { ...result, score: null, verdict: 'insufficient' };
   return { ...result, verdict: result.score == null ? 'insufficient' : result.score >= 70 ? 'high' : result.score >= 40 ? 'medium' : 'low' };
@@ -104,6 +132,7 @@ export function learningSummary(leads) {
     tier: s => s.tier === 'A',
   };
   const outcomes = leads.flatMap(lead => {
+    if (lead.segment === 'b2b') return [];
     const signals = scoringSignal(lead);
     if (signals.stage === 'lost') return [{ signals, won: false, recovered: 0 }];
     if (hasSignedContract(signals.stage)) return [{ signals, won: true, recovered: safeNumber(lead.recovered) ?? 0 }];
@@ -129,6 +158,8 @@ const scoreSchema = {
     reasons: { type: 'ARRAY', items: { type: 'STRING', enum: icpReasons }, minItems: 1, maxItems: 3 },
   },
 };
+const businessScoreSchema = { ...scoreSchema, properties: { ...scoreSchema.properties,
+  reasons: { ...scoreSchema.properties.reasons, items: { type: 'STRING', enum: [...Object.keys(businessWeights), 'insufficient'] } } } };
 const weightsSchema = {
   type: 'OBJECT', required: ['weights', 'rationale'],
   properties: {
@@ -158,7 +189,7 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', fallbackMod
   const scoreCooldowns = new Map();
   const call = (instruction, data, responseSchema) => {
     const run = previous.then(async () => {
-      const scoring = responseSchema === scoreSchema;
+      const scoring = responseSchema === scoreSchema || responseSchema === businessScoreSchema;
       const models = scoring && fallbackModel && fallbackModel !== model ? [model, fallbackModel] : [model];
       let error;
       for (const target of models) {
@@ -205,9 +236,15 @@ function createIcpProvider(model, call) {
   return {
     model,
     async score(signals, weights, instructions = '') {
-      const result = await call('Assess mechanical royalty recovery using only the supplied signals and weights. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.' + (instructions ? '\nStaff guidance: ' + instructions : ''), { signals, weights }, scoreSchema);
+      const business = signals.segment === 'b2b';
+      const prompt = business
+        ? 'Assess the music company using only these public signals. The app calculates the final score independently. Explain up to three evidenced roster, catalogue, distribution, Latin American market or US presence factors. Never assume missing data or infer distribution rights from audience reach.'
+        : 'Assess mechanical royalty recovery using only the supplied signals and weights. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.';
+      const schema = business ? businessScoreSchema : scoreSchema;
+      const result = await call(prompt + (instructions ? '\nStaff guidance: ' + instructions : ''),
+        { signals, weights: business ? businessWeights : weights }, schema);
       if (safeNumber(result.score, 100) == null || !Array.isArray(result.reasons) || !result.reasons.length ||
-        result.reasons.length > 3 || result.reasons.some(reason => !icpReasons.includes(reason))) throw new Error('Invalid Gemini score');
+        result.reasons.length > 3 || result.reasons.some(reason => !schema.properties.reasons.items.enum.includes(reason))) throw new Error('Invalid Gemini score');
       return { score: result.score, reasons: [...new Set(result.reasons)],
         ...(result[geminiModelUsed] && { model: result[geminiModelUsed] }) };
     },

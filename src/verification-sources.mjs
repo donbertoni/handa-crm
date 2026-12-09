@@ -22,6 +22,9 @@ function inputUrl(input, hosts) {
 const candidate = (source, id, name, url, detail = '') => typeof id === 'string' && id && typeof name === 'string' && name
   ? [{ source, id, name, url, detail: String(detail).slice(0, 160) }] : [];
 
+const labelChannel = /\b(?:records?|music|musica|label|entertainment|producoes|producciones|distribuidora)\b/i;
+const isBusinessChannel = title => labelChannel.test(normalized(title)) || /VEVO$/i.test(title);
+
 function youtubeArtist({ channelTitle = '', title = '' }) {
   const topic = /\s+-\s+Topic$/i.test(channelTitle);
   const official = /\s+(?:[-–]\s*)?\(?(?:Official(?: Artist Channel)?|Oficial)\)?$/i;
@@ -29,8 +32,7 @@ function youtubeArtist({ channelTitle = '', title = '' }) {
   if (!name) return null;
   const titleArtist = title.split(/\s+[-–—]\s+/, 2);
   const matches = titleArtist.length === 2 && normalized(titleArtist[0]) === normalized(name);
-  const distributor = /\b(?:records?|music|musica|label|entertainment|producoes|producciones|distribuidora)\b/i.test(normalized(name)) ||
-    /VEVO$/i.test(channelTitle);
+  const distributor = isBusinessChannel(name) || /VEVO$/i.test(channelTitle);
   if (matches) return name;
   if (!distributor && (topic || (official.test(channelTitle) && titleArtist.length === 1))) return name;
   return null;
@@ -83,11 +85,20 @@ export function createVerificationSources({ env = process.env, request = fetch, 
   const adapters = {
     youtube: {
       available: Boolean(env.YOUTUBE_API_KEY),
-      async discover({ country, term, market }, spend) {
+      async discover({ country, term, market, includeBusinesses }, spend) {
         const result = await youtube('search', { part: 'snippet', type: 'video', videoCategoryId: '10', maxResults: 10,
           q: [term || (country === 'BR' ? 'música independente' : 'música independiente'), market].join(' '), regionCode: country }, spend, 100);
-        return (result.items ?? []).flatMap(({ snippet }) => snippet ? candidate('youtube', snippet.channelId,
-          youtubeArtist(snippet), ytLink(snippet.channelId)) : []);
+        return (result.items ?? []).flatMap(({ snippet }) => {
+          if (!snippet) return [];
+          const artist = youtubeArtist(snippet);
+          if (artist || !includeBusinesses || !isBusinessChannel(snippet.channelTitle ?? '')) {
+            return candidate('youtube', snippet.channelId, artist, ytLink(snippet.channelId));
+          }
+          const name = snippet.channelTitle.replace(/\s+-\s+Topic$/i, '').trim();
+          return candidate('youtube', snippet.channelId, name, ytLink(snippet.channelId)).map(profile => ({
+            ...profile, segment: 'b2b', business_type: /\bdistribuidora\b/i.test(name) ? 'distributor' : 'label',
+          }));
+        });
       },
       async search(name, spend) {
         const result = await youtube('search', { part: 'snippet', type: 'channel', maxResults: 5, q: name }, spend, 100);
@@ -155,6 +166,22 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           const url = inputUrl(row.url?.resource, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
           return url ? [url.href] : [];
         }) };
+      },
+      async companyEvidence(channel, country, youtubeAdapter, spend) {
+        const name = channel.name.replace(/["\\]/g, ' ');
+        const found = await musicbrainz('label', { query: 'label:"' + name + '" AND country:' + country, limit: 5 }, spend);
+        for (const company of (found.labels ?? []).filter(row => row.country === country && normalized(row.name) === normalized(channel.name))) {
+          if (!/^[a-f\d-]{36}$/i.test(company.id)) continue;
+          const label = await musicbrainz('label/' + company.id, { inc: 'url-rels' }, spend);
+          for (const relation of label.relations ?? []) {
+            const linked = await youtubeAdapter.linked({ name: company.name, youtube_url: relation.url?.resource }, spend);
+            if (linked?.id !== channel.id) continue;
+            const url = 'https://musicbrainz.org/label/' + company.id;
+            const catalogue = await musicbrainz('release', { label: company.id, limit: 1 }, spend);
+            return [...metric('company_country', country, url), ...numberMetric('catalog_release_count', catalogue['release-count'], url)];
+          }
+        }
+        return [];
       },
       async fetch(identity, spend, profile) {
         const first = await musicbrainz('release-group', { artist: identity.id, limit: 100 }, spend);

@@ -17,6 +17,11 @@ export const importFields = {
   tracks: ['Faixas', 'Pistas', 'Tracks'],
   estimate: ['Estimativa', 'Estimación', 'Estimate'],
   tier: ['Tier', 'Nivel', 'Nível'],
+  segment: ['Segmento', 'Segment'],
+  business_type: ['Tipo de empresa', 'Tipo de negocio', 'Business type'],
+  roster_size: ['Artistas no catálogo', 'Artistas en el catálogo', 'Roster size'],
+  distribution_markets: ['Mercados de distribuição', 'Mercados de distribución', 'Distribution markets'],
+  catalog_release_count: ['Lançamentos no catálogo', 'Lanzamientos en el catálogo', 'Catalog releases'],
   rep: ['Partner', 'Responsável', 'Responsable', 'Assigned to'],
   ipi: ['IPI'],
   society: ['Sociedade de gestão coletiva', 'Sociedad de gestión colectiva', 'Collecting society'],
@@ -204,6 +209,18 @@ export function importPayload(row, mapping, defaults, owners, locale) {
   }
   const tier = fields.tier ?? defaults.tier;
   if (tier != null) fields.tier = String(tier).trim().toUpperCase().replace(/^(TIER|NIVEL|NÍVEL)\s+/, '') || null;
+  if (fields.segment) fields.segment = fields.segment.toLowerCase();
+  if (fields.business_type) {
+    const aliases = {
+      gravadora: 'label', 'sello discografico': 'label', 'record label': 'label',
+      distribuidora: 'distributor', distribuidor: 'distributor',
+      'titular de catalogo / editora': 'catalog_owner', 'titular de catalogo / editorial': 'catalog_owner',
+      'catalog owner / publisher': 'catalog_owner', 'fundo musical': 'music_fund', 'fondo musical': 'music_fund',
+      'music fund': 'music_fund',
+    };
+    const type = normalizeSearch(fields.business_type);
+    fields.business_type = Object.hasOwn(aliases, type) ? aliases[type] : type;
+  }
   return fields;
 }
 

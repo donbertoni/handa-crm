@@ -234,7 +234,13 @@ export function createVerification({ read, write, adapters, currentWeights, with
       let status = 'unavailable', error = null, metrics = [];
       try {
         const adapter = adapters[job.source];
-        const resolved = !subject ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
+        if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
+            adapter.companyEvidence && adapters.youtube?.available && await sameYouTubeChannel(subject, profile)) {
+          const channel = await adapters.youtube.linked(profile, spend);
+          if (channel) metrics = await adapter.companyEvidence(channel, subject.country, adapters.youtube, spend);
+          status = metrics.length ? 'verified' : 'unavailable';
+        }
+        const resolved = !subject || subject.segment === 'b2b' ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
           musicbrainz_artist_source_url: job.source === 'musicbrainz' && profile.musicbrainz_artist_source_url &&
             await sameYouTubeChannel(subject, profile) ? profile.musicbrainz_artist_source_url : null,
         }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);

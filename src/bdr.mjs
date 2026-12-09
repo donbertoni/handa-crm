@@ -3,6 +3,7 @@ import { HttpError } from './auth.mjs';
 import { marketCode, normalizeSearch, publicUrl } from './domain.mjs';
 import { parseCsv } from './import.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
+import { leadSegment } from './segments.mjs';
 
 export const bdrSchema = `CREATE TABLE IF NOT EXISTS bdr_candidates (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL, country TEXT NOT NULL, payload TEXT NOT NULL, evaluation TEXT NOT NULL,
@@ -39,7 +40,7 @@ export function bdrCandidate(raw, markets) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid('Sugestão BDR inválida.');
   const country = marketCode(raw.country);
   if (!country || !markets.includes(country)) invalid('Mercado inválido ou desativado.');
-  const result = { country };
+  const result = { country, ...leadSegment(raw) };
   for (const key of textFields) {
     if (raw[key] == null || raw[key] === '') continue;
     const max = ['genre', 'booking_phone', 'name', 'artist', 'label_distributor', 'publishing_situation'].includes(key) ? 250 : 5000;
@@ -122,6 +123,7 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
 }
 
 export const bdrLeadFields = candidate => ({
+  ...leadSegment(candidate),
   ...Object.fromEntries(numeric.map(key => [key, candidate[key]])),
   ...Object.fromEntries(Object.keys(choices).map(key => [key, candidate[key]])),
   ...Object.fromEntries(urls.map(key => [key, candidate[key]])),
