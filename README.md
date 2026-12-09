@@ -39,7 +39,8 @@ five minutes while awake. The same Actions workflow also calls
 Runs are scoped to one attempt per enabled market per UTC day. The agent rotates
 search seeds from high-scoring leads' genres, searches YouTube Music-category
 videos and MusicBrainz artists, deduplicates against leads and suggestions,
-and studies matched artist profiles across the enabled sources. Market labels
+and studies matched artist profiles across the enabled sources. YouTube and
+MusicBrainz evidence is combined only when MusicBrainz links to that channel. Market labels
 come from source profile data, not merely from the search region.
 Discovery uses at most a quarter of each daily source budget, and discovery
 plus chat together can use at most half, reserving the rest for verification.

@@ -26,18 +26,48 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
   }));
   const spend = (source, units) => verification.spendDiscovery(source, units, source === 'youtube' && units > youtubeDetailUnits ? youtubeDetailUnits : 0);
 
+  async function publicProfiles(draft, profiles, sources, counts) {
+    const channels = profiles.filter(row => row.source === 'youtube');
+    const catalogs = profiles.filter(row => row.source === 'musicbrainz');
+    let youtube = channels.length === 1 ? channels[0] : null;
+    let musicbrainz, catalogProfile;
+    if (sources.includes('musicbrainz') && catalogs.length <= 1) {
+      const adapter = adapters.musicbrainz;
+      try {
+        const artist = catalogs[0] ?? (await resolveVerification(adapter, draft, spend)).identity;
+        if (artist && (!artist.country || artist.country === draft.country) && publicUrl(artist.url)) {
+          catalogProfile = await adapter.artistProfile(artist, spend);
+          const links = new Map();
+          if (sources.includes('youtube')) {
+            for (const youtube_url of catalogProfile.youtube) {
+              const channel = await adapters.youtube.linked({ ...draft, youtube_url }, spend);
+              if (channel) links.set(channel.id, channel);
+            }
+          }
+          if (channels.length === 0 && links.size === 1) youtube = links.values().next().value;
+          if (channels.length > 1) {
+            const matched = channels.filter(channel => links.has(channel.id));
+            if (matched.length === 1) youtube = matched[0];
+          }
+          if ((!youtube && catalogs.length) || (youtube && links.has(youtube.id))) musicbrainz = artist;
+        }
+      } catch { counts.issues++; }
+    }
+    return { youtube, musicbrainz, catalogProfile };
+  }
+
   async function study(country, profiles, sources, counts) {
     const name = profiles[0].name.trim();
     const draft = { name, artist: name, country };
     const evidence = [];
+    const identities = await publicProfiles(draft, profiles, sources, counts);
     for (const source of sources) {
       const adapter = adapters[source];
       try {
-        const matches = profiles.filter(row => row.source === source);
-        if (matches.length > 1) continue;
-        const identity = matches[0] ?? (await resolveVerification(adapter, draft, spend)).identity;
+        const identity = ['youtube', 'musicbrainz'].includes(source) ? identities[source] :
+          (await resolveVerification(adapter, draft, spend)).identity;
         if (!identity || !publicUrl(identity.url)) continue;
-        const metrics = await adapter.fetch(identity, spend);
+        const metrics = await adapter.fetch(identity, spend, source === 'musicbrainz' ? identities.catalogProfile : undefined);
         const statedCountry = identity.country ?? metrics.find(item => item.field === 'artist_country')?.value;
         if (statedCountry && statedCountry !== country) continue;
         if (identity.country && !metrics.some(item => item.field === 'artist_country')) {
@@ -45,6 +75,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         }
         if (source === 'youtube' && metrics.length) draft.youtube_url = identity.url;
         if (source === 'spotify' && metrics.length) draft.spotify_url = identity.url;
+        if (source === 'musicbrainz' && metrics.length) draft.musicbrainz_artist_source_url = identity.url;
         for (const item of metrics) {
           if (!publicUrl(item.url)) continue;
           evidence.push({ ...item, source });

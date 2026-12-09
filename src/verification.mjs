@@ -143,6 +143,14 @@ export function createVerification({ read, write, adapters, currentWeights, with
     const row = await db.prepare("SELECT payload, evaluation FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(job.target);
     return row ? { ...JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) } : null;
   }
+  async function discoveryPayload(db, job) {
+    if (!['youtube', 'musicbrainz'].includes(job.source)) return null;
+    const target = job.kind === 'lead' ? 'lead' : 'id';
+    const value = job.kind === 'lead' ? Number(job.target) : job.target;
+    const row = await db.prepare(`SELECT b.payload FROM bdr_candidates b JOIN bdr_discovery_runs d ON d.id = b.run_id
+      WHERE b.` + target + ' = ? LIMIT 1').get(value);
+    return row ? JSON.parse(row.payload) : null;
+  }
   async function persist(db, job, metrics, at) {
     const subject = await findTarget(db, job);
     if (!subject) return false;
@@ -207,14 +215,16 @@ export function createVerification({ read, write, adapters, currentWeights, with
         const claim = randomUUID();
         await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
           WHERE kind = ? AND target = ? AND source = ?`).run(iso(now() + hour), claim, job.kind, job.target, job.source);
-        return { job: { ...job, claim }, subject: await findTarget(db, job) };
+        return { job: { ...job, claim }, subject: await findTarget(db, job), profile: await discoveryPayload(db, job) };
       });
       if (!claimed) return false;
-      const { job, subject } = claimed;
+      const { job, subject, profile } = claimed;
       let status = 'unavailable', error = null, metrics = [];
       try {
         const adapter = adapters[job.source];
-        const resolved = subject && await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
+        const resolved = !subject ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
+          musicbrainz_artist_source_url: (subject.youtube_url || null) === (profile.youtube_url || null) ? profile.musicbrainz_artist_source_url : null,
+        }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
         if (resolved?.identity) {
           metrics = await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';

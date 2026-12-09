@@ -186,3 +186,52 @@ test('YouTube discovery only returns the artist’s own plausible channel', asyn
     ['Lua', 'https://www.youtube.com/channel/vevo'],
   ]);
 });
+
+test('a MusicBrainz homonym contributes evidence only with a matching channel relation, including on refresh', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const performers = [
+    { name: 'Linked Artist', channel: 'UC' + 'a'.repeat(22), id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' },
+    { name: 'Unlinked Artist', channel: 'UC' + 'b'.repeat(22), id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' },
+  ];
+  const channelUrl = channel => 'https://www.youtube.com/channel/' + channel;
+  const studied = [];
+  const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture', MUSICBRAINZ_USER_AGENT: 'fixture' }, wait: async () => {},
+    request: async raw => {
+      const url = new URL(raw);
+      if (url.hostname === 'www.googleapis.com') {
+        if (url.pathname.endsWith('/search')) return Response.json({ items: performers.map(row =>
+          ({ snippet: { channelId: row.channel, channelTitle: row.name + ' - Topic' } })) });
+        return Response.json({ items: [{ snippet: { country: 'BR' }, statistics: { viewCount: '2000000000' } }] });
+      }
+      assert.equal(url.hostname, 'musicbrainz.org');
+      if (url.pathname.endsWith('/artist')) return Response.json({ artists: performers.map(({ id, name }) => ({ id, name, country: 'BR' })) });
+      if (url.pathname.endsWith('/release-group')) {
+        studied.push(url.searchParams.get('artist'));
+        return Response.json({ 'release-group-count': 1, 'release-groups': [{ 'first-release-date': '2005-01-01' }] });
+      }
+      const id = url.pathname.split('/').at(-1);
+      const channel = id === performers[0].id ? performers[0].channel : 'UC' + 'c'.repeat(22);
+      return Response.json({ relations: [{ url: { resource: channelUrl(channel) } }] });
+    } });
+  const read = fn => fn(db);
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now, afterChange: () => {} });
+  const agent = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, queueBdr: () => {},
+    enabledMarkets: () => ['BR'], now });
+  await agent.tick();
+  for (let i = 0; i < 4; i++) assert.equal(await verification.tick(), true);
+  const candidates = db.prepare('SELECT id, payload FROM bdr_candidates').all();
+  assert.equal(candidates.length, 2);
+  for (const candidate of candidates) {
+    const payload = JSON.parse(candidate.payload);
+    const linked = payload.name === performers[0].name;
+    const { evidence, jobs } = await getVerification(db, 'bdr', candidate.id);
+    assert.equal(jobs.find(row => row.source === 'musicbrainz')?.status, linked ? 'verified' : 'unavailable');
+    assert.equal(evidence.some(row => row.source === 'musicbrainz'), linked);
+    assert.equal(payload.catalog_start_year, linked ? 2005 : undefined);
+    assert.equal(evidence.find(row => row.field === 'youtube_views')?.url, channelUrl(performers[linked ? 0 : 1].channel));
+  }
+  assert.deepEqual(studied, [performers[0].id, performers[0].id]);
+});

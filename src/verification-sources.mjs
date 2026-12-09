@@ -144,7 +144,19 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return (result.artists ?? []).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id),
           [row.country, row.disambiguation].filter(Boolean).join(' · ')).map(identity => ({ ...identity, country: row.country })));
       },
-      async fetch(identity, spend) {
+      async linked(subject) {
+        const url = inputUrl(subject.musicbrainz_artist_source_url, ['musicbrainz.org', 'www.musicbrainz.org']);
+        const id = url?.pathname.match(/^\/artist\/([a-f\d-]{36})\/?$/i)?.[1];
+        return id ? candidate('musicbrainz', id, subject.artist || subject.name, mbLink(id))[0] : null;
+      },
+      async artistProfile(identity, spend) {
+        const profile = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels' }, spend);
+        return { ...profile, youtube: (profile.relations ?? []).flatMap(row => {
+          const url = inputUrl(row.url?.resource, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
+          return url ? [url.href] : [];
+        }) };
+      },
+      async fetch(identity, spend, profile) {
         const first = await musicbrainz('release-group', { artist: identity.id, limit: 100 }, spend);
         const count = first['release-group-count'];
         const groups = [...(first['release-groups'] ?? [])];
@@ -153,7 +165,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           groups.push(...(page['release-groups'] ?? []));
         }
         const years = groups.map(row => Number(row['first-release-date']?.slice(0, 4))).filter(year => year >= 1900 && year <= new Date(now()).getUTCFullYear());
-        const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels' }, spend);
+        const artist = profile ?? await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels' }, spend);
         const credits = new Set((artist.relations ?? []).filter(row => ['composer', 'lyricist', 'writer'].includes(row.type) && row.work?.id).map(row => row.work.id));
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
