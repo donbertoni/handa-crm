@@ -14,6 +14,7 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Cada célula CSV deve ter até 5.000 caracteres.': ['Cada celda CSV puede tener hasta 5.000 caracteres.', 'Each CSV cell can contain up to 5,000 characters.'],
   'Resolva a assinatura pendente antes de trocar o responsável.': ['Resuelve la firma pendiente antes de cambiar el responsable.', 'Resolve the pending signature before changing the assignee.'],
   'A comissão para novos recebimentos é de {rate}% do valor que a Handa recupera para o artista. O valor aparece quando um recebimento é registrado.': ['La comisión para nuevos cobros es del {rate}% del importe que Handa recupera para el artista. El importe aparece al registrar un cobro.', 'The commission on new recoveries is {rate}% of the amount Handa recovers for the artist. The amount appears when a recovery is recorded.'],
   'Gênero': ['Género', 'Genre'],
@@ -398,6 +399,7 @@ export function translate(locale, key, values = {}) {
 }
 
 const errorCodes = {
+  'Cada célula CSV deve ter até 5.000 caracteres.': 'import_cell_limit',
   'Resolva a assinatura pendente antes de trocar o responsável.': 'signing_pending_reassignment',
   'Selecione um arquivo CSV ou XLSX.': 'import_invalid_file_type',
   'O arquivo não pôde ser lido.': 'import_unreadable_file',

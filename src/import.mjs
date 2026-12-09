@@ -1,5 +1,6 @@
 import { unzipSync } from 'fflate';
 import { readSheet } from 'read-excel-file/node';
+import { Parser } from 'saxen';
 import { HttpError } from './auth.mjs';
 import { normalizeSearch, parseDateEntry } from './domain.mjs';
 
@@ -25,6 +26,12 @@ export const importFields = {
 };
 
 const bad = message => { throw new HttpError(400, message); };
+const maxFileBytes = 5 * 1024 * 1024;
+const maxRows = 2001, maxColumns = 60, maxCellLength = 5000;
+const sheetLimit = () => bad('O arquivo deve ter até 2.000 leads e 60 colunas.');
+function checkFileSize(bytes) {
+  if (bytes > maxFileBytes) throw new HttpError(413, 'O tamanho da solicitação excede o limite permitido.');
+}
 const normalizeHeader = value => normalizeSearch(String(value ?? '')).replace(/[^\p{L}\p{N}]/gu, '');
 export function autoMap(headers) {
   const normalized = headers.map(normalizeHeader);
@@ -35,6 +42,7 @@ export function autoMap(headers) {
 }
 
 export function parseCsv(buffer) {
+  checkFileSize(buffer.byteLength);
   const contents = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
   let quoted = false, commas = 0, semicolons = 0;
   for (const character of contents) {
@@ -46,14 +54,23 @@ export function parseCsv(buffer) {
   const delimiter = semicolons > commas ? ';' : ',';
   const rows = [];
   let row = [], field = '', state = 'start';
+  const append = character => {
+    if (field.length >= maxCellLength) bad('Cada célula CSV deve ter até 5.000 caracteres.');
+    field += character;
+  };
+  const pushCell = () => {
+    if (row.length >= maxColumns) sheetLimit();
+    row.push(field);
+  };
   for (let i = 0; i < contents.length; i++) {
     const character = contents[i];
+    if (rows.length >= maxRows || row.length >= maxColumns) sheetLimit();
     if (state === 'quoted') {
-      if (character !== '"') field += character;
-      else if (contents[i + 1] === '"') { field += '"'; i++; }
+      if (character !== '"') append(character);
+      else if (contents[i + 1] === '"') { append('"'); i++; }
       else state = 'closed';
     } else if (character === delimiter || character === '\r' || character === '\n') {
-      row.push(field);
+      pushCell();
       field = '';
       state = 'start';
       if (character !== delimiter) {
@@ -66,13 +83,45 @@ export function parseCsv(buffer) {
     } else if (character === '"') {
       state = 'quoted';
     } else {
-      field += character;
+      append(character);
       state = 'text';
     }
   }
   if (state === 'quoted') bad('O arquivo não pôde ser lido.');
-  if (row.length || field || state === 'closed') rows.push([...row, field]);
+  if (row.length || field || state === 'closed') {
+    pushCell();
+    rows.push(row);
+  }
   return rows;
+}
+
+function checkWorksheetLimits(xml) {
+  if (!xml.trimStart().startsWith('<')) return;
+  const parser = new Parser();
+  const notWorksheet = Symbol();
+  let root, rows = 0, cells = 0;
+  parser.on('openTag', (tag, attributes, decode) => {
+    if (!root) {
+      root = tag;
+      if (tag.split(':').at(-1) !== 'worksheet') throw notWorksheet;
+    }
+    const kind = tag.split(':').at(-1);
+    if (kind === 'row') {
+      cells = 0;
+      const index = attributes().r;
+      if (++rows > maxRows || (index && Number(decode(index)) > maxRows)) sheetLimit();
+    }
+    if (kind === 'c') {
+      const address = attributes().r;
+      if (++cells > maxColumns) sheetLimit();
+      const [, column, row] = /^([A-Z]+)(\d+)$/.exec(decode(address ?? '')) ?? [];
+      if (!column) bad('O arquivo não pôde ser lido.');
+      const index = [...column].reduce((value, letter) => value * 26 + letter.charCodeAt(0) - 64, 0);
+      if (index > maxColumns || Number(row) > maxRows) sheetLimit();
+    }
+  });
+  parser.on('error', error => { throw error; });
+  try { parser.parse(xml); } catch (error) { if (error !== notWorksheet) throw error; }
 }
 
 export async function readImport({ filename, file }) {
@@ -80,29 +129,31 @@ export async function readImport({ filename, file }) {
   const extension = name.split('.').at(-1)?.toLowerCase();
   if (name.length > 250 || !['csv', 'xlsx'].includes(extension)) bad('Selecione um arquivo CSV ou XLSX.');
   if (typeof file !== 'string' || !file || !/^[A-Za-z\d+/]+={0,2}$/.test(file)) bad('O arquivo não pôde ser lido.');
+  checkFileSize(Math.floor(file.replace(/=+$/, '').length * 3 / 4));
   const bytes = Buffer.from(file, 'base64');
-  if (bytes.length > 5 * 1024 * 1024) throw new HttpError(413, 'O tamanho da solicitação excede o limite permitido.');
   let contents;
   try {
     if (extension === 'xlsx') {
       let size = 0, entries = 0;
-      unzipSync(bytes, { filter(entry) {
-        size += entry.originalSize;
+      const archive = unzipSync(bytes, { filter(entry) {
+        size += Math.max(entry.size, entry.originalSize);
         if (size > 20 * 1024 * 1024 || ++entries > 200) throw new Error();
-        return false;
+        return true;
       } });
+      const decoder = new TextDecoder();
+      for (const entry of Object.values(archive)) checkWorksheetLimits(decoder.decode(entry));
       contents = await readSheet(bytes, 1);
     } else {
       contents = parseCsv(bytes);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
     bad('O arquivo não pôde ser lido.');
   }
   const [header = [], ...records] = contents;
   if (!header.some(value => typeof value === 'string' && value.trim()) || !records.some(row => row.some(value => value != null && value !== ''))) {
     bad('Inclua uma linha de cabeçalho e pelo menos um lead.');
   }
-  if (contents.length > 2001 || contents.some(row => row.length > 60)) bad('O arquivo deve ter até 2.000 leads e 60 colunas.');
   const headers = header.map(value => String(value ?? '').trim().slice(0, 250));
   const rows = records.flatMap((row, index) => row.some(value => value != null && String(value).trim())
     ? [{ line: index + 2, values: row }] : []);
