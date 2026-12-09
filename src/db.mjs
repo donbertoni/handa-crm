@@ -67,6 +67,9 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(onboardingSchema('INTEGER'));
+    if (!db.prepare('PRAGMA table_info(onboarding_invites)').all().some(column => column.name === 'gov_pdf')) {
+      db.exec('ALTER TABLE onboarding_invites ADD COLUMN gov_pdf TEXT');
+    }
     migrateUsers(db);
     migrateLeads(db);
     const settingsColumns = new Set(db.prepare('PRAGMA table_info(settings)').all().map(column => column.name));

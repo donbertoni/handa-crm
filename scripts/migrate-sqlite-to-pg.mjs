@@ -17,7 +17,7 @@ export const tables = {
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
   document_versions: ['id', 'kind', 'label', 'pdf', 'sha256', 'created_at', 'created_by'],
-  onboarding_invites: ['id', 'code_hash', 'expires_at', 'created_at', 'created_by', 'revoked_at', 'used_at', 'gov_hash', 'gov_agreement', 'gov_details_hash'],
+  onboarding_invites: ['id', 'code_hash', 'expires_at', 'created_at', 'created_by', 'revoked_at', 'used_at', 'gov_hash', 'gov_agreement', 'gov_details_hash', 'gov_pdf'],
   onboarding_submissions: ['id', 'invite', 'agreement', 'playbook', 'name', 'cpf', 'email', 'phone', 'method', 'pdf', 'pdf_hash', 'receipt',
     'signature', 'submitted_at', 'status', 'reason', 'reviewed_at', 'reviewed_by', 'account'],
 };
@@ -25,6 +25,7 @@ export const tables = {
 const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions']);
 const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
+  ['onboarding_invites.gov_pdf', null],
   ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
   ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),

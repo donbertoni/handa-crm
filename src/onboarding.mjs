@@ -14,7 +14,7 @@ export const onboardingSchema = id => `
   CREATE TABLE IF NOT EXISTS onboarding_invites (
     id ${id} PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
     created_by BIGINT NOT NULL REFERENCES users(id), revoked_at TEXT, used_at TEXT,
-    gov_hash TEXT, gov_agreement BIGINT REFERENCES document_versions(id), gov_details_hash TEXT
+    gov_hash TEXT, gov_agreement BIGINT REFERENCES document_versions(id), gov_details_hash TEXT, gov_pdf TEXT
   );
   CREATE TABLE IF NOT EXISTS onboarding_submissions (
     id ${id} PRIMARY KEY, invite BIGINT NOT NULL UNIQUE REFERENCES onboarding_invites(id),
@@ -93,7 +93,7 @@ const signatureBytes = value => {
   return png;
 };
 
-async function filledPdf(agreement, person, receipt, signature) {
+async function filledPdf(agreement, person, reference, receipt, signature) {
   const pdf = await readPdf(Buffer.from(agreement.pdf, 'base64'));
   const [width, height] = [595, 842];
   const page = pdf.addPage([width, height]);
@@ -108,6 +108,7 @@ async function filledPdf(agreement, person, receipt, signature) {
     y -= 7;
   }
   line('Handa', receipt ? 'Certificado de assinatura eletrônica' : 'Identificação do Partner');
+  line('Referência da submissão', reference);
   line('Nome', person.name); line('CPF', person.cpf); line('E-mail', person.email); line('Telefone', person.phone);
   line('SHA-256 do contrato original', agreement.sha256);
   if (receipt) {
@@ -136,30 +137,35 @@ export async function publicOnboarding(db, action, input, context) {
   }
   const person = details(input);
   const personHash = sha(JSON.stringify(person));
+  const reference = sha('submission:' + code).slice(0, 24);
   if (action === 'prepare') {
-    const bytes = await filledPdf(agreement, person);
-    await db.prepare('UPDATE onboarding_invites SET gov_hash = ?, gov_agreement = ?, gov_details_hash = ? WHERE id = ?')
-      .run(sha(bytes), agreement.id, personHash, invite.id);
-    return { pdf: bytes.toString('base64') };
+    const bytes = await filledPdf(agreement, person, reference);
+    const pdf = bytes.toString('base64');
+    await db.prepare('UPDATE onboarding_invites SET gov_hash = ?, gov_agreement = ?, gov_details_hash = ?, gov_pdf = ? WHERE id = ?')
+      .run(sha(bytes), agreement.id, personHash, pdf, invite.id);
+    return { pdf, reference };
   }
   if (action !== 'submit' || !['native', 'gov'].includes(input.method) || input.accepted !== true) invalid();
   const at = now();
-  const receipt = { ...person, at, ip: context.ip, agent: context.agent, accepted: true,
+  const receipt = { ...person, reference, at, ip: context.ip, agent: context.agent, accepted: true,
     method: input.method, documentSha256: agreement.sha256, playbookSha256: playbook.sha256 };
   let bytes, signature = null;
   if (input.method === 'native') {
     signature = signatureBytes(input.signature);
     receipt.signatureSha256 = sha(signature);
     receipt.hash = sha(JSON.stringify(receipt));
-    bytes = await filledPdf(agreement, person, receipt, signature);
+    bytes = await filledPdf(agreement, person, reference, receipt, signature);
   } else {
-    if (invite.gov_agreement !== agreement.id || invite.gov_details_hash !== personHash) {
+    if (invite.gov_agreement !== agreement.id || invite.gov_details_hash !== personHash || !invite.gov_pdf) {
       throw new HttpError(409, 'Baixe novamente o contrato preenchido.');
     }
     bytes = base64(input.pdf, maxDocumentBytes);
     await readPdf(bytes);
     if (sha(bytes) === invite.gov_hash) throw new HttpError(400, 'Envie o PDF assinado.');
     receipt.preparedSha256 = invite.gov_hash;
+    receipt.preparedByteLength = Buffer.from(invite.gov_pdf, 'base64').length;
+    receipt.contentMatches = bytes.length > receipt.preparedByteLength &&
+      sha(bytes.subarray(0, receipt.preparedByteLength)) === receipt.preparedSha256;
     receipt.hash = sha(JSON.stringify(receipt));
   }
   const pdfHash = sha(bytes);
@@ -170,7 +176,7 @@ export async function publicOnboarding(db, action, input, context) {
     pdf, pdf_hash, receipt, signature, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(invite.id, agreement.id, playbook.id, person.name, person.cpf, person.email, person.phone, input.method,
       bytes.toString('base64'), pdfHash, JSON.stringify(receipt), signature?.toString('base64') ?? null, at);
-  return { receipt: receipt.hash, pdfSha256: pdfHash };
+  return { receipt: receipt.hash, pdfSha256: pdfHash, reference };
 }
 
 export async function documentRoute(db, user, method, path, input) {
@@ -179,10 +185,21 @@ export async function documentRoute(db, user, method, path, input) {
     const own = await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions WHERE account = ? ORDER BY id DESC`).all(user.id);
     const versions = review ? await db.prepare(`SELECT ${columns} FROM document_versions ORDER BY id DESC`).all() :
       (await Promise.all(['playbook', 'artist_contract_template'].map(kind => latest(db, kind)))).filter(Boolean);
-    return { versions, submissions: review ? await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions ORDER BY id DESC`).all() : own,
+    const submissions = review ? (await db.prepare(`SELECT ${submissionFields}, receipt FROM onboarding_submissions ORDER BY id DESC`).all())
+      .map(({ receipt, ...row }) => row.method === 'gov'
+        ? { ...row, contentMatches: JSON.parse(receipt).contentMatches === true, hasPrepared: JSON.parse(receipt).preparedByteLength > 0 } : row) : own;
+    return { versions, submissions,
       invites: review ? await db.prepare('SELECT id, created_at, expires_at, used_at, revoked_at FROM onboarding_invites ORDER BY id DESC').all() : [] };
   }
-  let match = path.match(/^\/api\/documents\/(versions|submissions)\/(\d+)$/);
+  let match = path.match(/^\/api\/documents\/submissions\/(\d+)\/prepared$/);
+  if (match && method === 'GET') {
+    if (!review) denied();
+    const row = await db.prepare(`SELECT i.gov_pdf AS pdf FROM onboarding_submissions s JOIN onboarding_invites i
+      ON i.id = s.invite WHERE s.id = ? AND s.method = 'gov'`).get(parseId(Number(match[1])));
+    if (!row?.pdf) missing();
+    return row;
+  }
+  match = path.match(/^\/api\/documents\/(versions|submissions)\/(\d+)$/);
   if (match && method === 'GET') {
     const id = parseId(Number(match[2]));
     if (match[1] === 'versions') {
@@ -216,7 +233,7 @@ export async function documentRoute(db, user, method, path, input) {
   match = path.match(/^\/api\/documents\/submissions\/(\d+)$/);
   if (method === 'PATCH' && match) {
     const id = parseId(Number(match[1]));
-    const row = await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions WHERE id = ?`).get(id);
+    const row = await db.prepare(`SELECT ${submissionFields}, receipt FROM onboarding_submissions WHERE id = ?`).get(id);
     if (!row) missing();
     if (input.decision === 'activate' && row.status === 'approved' && !row.account) {
       if (user.role !== 'admin') denied();
@@ -232,8 +249,11 @@ export async function documentRoute(db, user, method, path, input) {
       return { temporaryPassword: account.temporaryPassword };
     }
     if (row.status !== 'pending' || !['approve', 'reject'].includes(input.decision)) invalid();
-    if (row.method === 'gov' && input.decision === 'approve' && input.verified !== true) {
-      throw new HttpError(400, 'Confirme a validação da assinatura do Gov.br.');
+    if (row.method === 'gov' && input.decision === 'approve') {
+      if (input.verified !== true) throw new HttpError(400, 'Confirme a validação da assinatura do Gov.br.');
+      if (JSON.parse(row.receipt).contentMatches !== true && input.confirmDifferentContent !== true) {
+        throw new HttpError(400, 'Confirme a comparação com o PDF preparado.');
+      }
     }
     await db.prepare('UPDATE onboarding_submissions SET status = ?, reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?')
       .run(input.decision === 'approve' ? 'approved' : 'rejected', input.decision === 'reject' ? text(input.reason, 500) : null, user.id, now(), id);

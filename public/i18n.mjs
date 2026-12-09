@@ -14,6 +14,11 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Conteúdo confere': ['El contenido coincide', 'Content matches'],
+  'Conteúdo diferente do PDF preparado': ['El contenido difiere del PDF preparado', 'Content differs from the prepared PDF'],
+  'Baixar PDF preparado': ['Descargar PDF preparado', 'Download prepared PDF'],
+  'Comparei o conteúdo e confirmo a aprovação apesar da diferença.': ['Comparé el contenido y confirmo la aprobación pese a la diferencia.', 'I compared the content and confirm approval despite the difference.'],
+  'Confirme a comparação com o PDF preparado.': ['Confirma la comparación con el PDF preparado.', 'Confirm that you compared the file with the prepared PDF.'],
   'Nenhum registro.': ['No hay registros.', 'No records.'],
   'Aprovar': ['Aprobar', 'Approve'],
   'Salvar': ['Guardar', 'Save'],
@@ -538,6 +543,7 @@ export function translate(locale, key, values = {}) {
 }
 
 const errorCodes = {
+  'Confirme a comparação com o PDF preparado.': 'prepared_pdf_comparison_required',
   'CPF inválido.': 'invalid_cpf',
   'Convite inválido ou indisponível.': 'invite_unavailable',
   'Abra o convite novamente para ver os documentos atuais.': 'document_version_changed',

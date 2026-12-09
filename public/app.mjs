@@ -529,7 +529,7 @@ function settings() {
 }
 
 const documentKinds = { partner_agreement: 'Contrato do Partner', playbook: 'Playbook do Partner', artist_contract_template: 'Modelo de contrato do artista' };
-const documentButton = (id, kind, label) => `<button class="secondary" data-action="document-download" data-kind="${kind}" data-id="${id}">${label}</button>`;
+const documentButton = (id, kind, label) => `<button type="button" class="secondary" data-action="document-download" data-kind="${kind}" data-id="${id}">${label}</button>`;
 const documentList = (label, rows) => `<section class="panel document-section"><h2>${t(label)}</h2>${rows.join('') || empty(t("Nenhum registro."))}</section>`;
 function documents() {
   const { versions, submissions, invites } = state.documents;
@@ -900,7 +900,8 @@ document.addEventListener('click', async event => {
     }
     if (action === 'document-download') {
       const { kind } = button.dataset;
-      const file = await api(`documents/${kind === 'receipt' ? 'submissions' : kind}/${id}`);
+      const file = await api(kind === 'prepared' ? `documents/submissions/${id}/prepared`
+        : `documents/${kind === 'receipt' ? 'submissions' : kind}/${id}`);
       if (kind === 'receipt') downloadDocument(JSON.stringify({ ...file.receipt, pdfSha256: file.pdfSha256 }, null, 2), 'application/json', 'handa-receipt.json');
       else downloadDocument(Uint8Array.from(atob(file.pdf), c => c.charCodeAt(0)), 'application/pdf', 'handa-' + kind + '-' + id + '.pdf');
       return;
@@ -913,7 +914,10 @@ document.addEventListener('click', async event => {
       const item = state.documents.submissions.find(row => row.id === Number(id));
       showDialog(t("Revisar assinatura"), `<form class="dialog-form" data-form="document-review" data-id="${id}"><div class="form-content">
         ${item.method === 'gov' ? `<p><a href="https://validar.iti.gov.br/" target="_blank" rel="noopener noreferrer">${t("Validar PDF no ITI")}</a></p>
-          <label class="check-line"><input type="checkbox" name="verified"> ${t("Confirmei a assinatura e a identidade do Partner no ITI.")}</label>` : ''}
+          <p><strong>${t(item.contentMatches ? "Conteúdo confere" : "Conteúdo diferente do PDF preparado")}</strong></p>
+          ${item.hasPrepared ? `<p>${documentButton(item.id, 'prepared', t("Baixar PDF preparado"))}</p>` : ''}
+          <label class="check-line"><input type="checkbox" name="verified"> ${t("Confirmei a assinatura e a identidade do Partner no ITI.")}</label>
+          ${!item.contentMatches ? `<label class="check-line"><input type="checkbox" name="confirmDifferentContent"> ${t("Comparei o conteúdo e confirmo a aprovação apesar da diferença.")}</label>` : ''}` : ''}
         ${select('decision', t("Decisão"), [['approve', t("Aprovar")], ['reject', t("Rejeitar")]], 'approve')}
         ${textarea('reason', t("Motivo da rejeição"), '', 500)}</div>${actions(t("Salvar"))}</form>`);
       return;
@@ -1052,7 +1056,8 @@ document.addEventListener('submit', async event => {
       return;
     }
     if (key === 'document-review') {
-      await api('documents/submissions/' + id, 'PATCH', { ...data, verified: data.verified === 'on' });
+      await api('documents/submissions/' + id, 'PATCH', { ...data, verified: data.verified === 'on',
+        confirmDifferentContent: data.confirmDifferentContent === 'on' });
       dialog.close();
       await reloadDocuments();
       return;
