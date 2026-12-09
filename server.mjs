@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { getRecoveries, openDb } from './src/db.mjs';
-import { stages, statuses } from './src/domain.mjs';
+import { getRecoveries, legacyStageFor, openDb, viewLead } from './src/db.mjs';
+import { hasSignedContract, normalizeSearch, stages, statuses } from './src/domain.mjs';
 
 const publicFiles = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -17,9 +17,10 @@ const publicFiles = new Map(Object.entries({
 }));
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, details = {}) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -27,9 +28,14 @@ const bad = message => { throw new HttpError(400, message); };
 const forbid = () => { throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.'); };
 const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); };
 const stageName = id => stages.find(([value]) => value === id)?.[1];
+const brazilDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
-  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'stage'];
-const labels = { name: 'Nome do artista', notes: 'Notas' };
+  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society'];
+const savedLeadFields = [...leadFields, 'stage', 'workflow_stage'];
+const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva' };
 
 function str(value, label, max = 250) {
   if (typeof value !== 'string' || value.trim().length > max) bad(label + ' inválido.');
@@ -84,8 +90,8 @@ function api(db, user, method, path, input) {
     return row;
   };
   const getRep = id => {
-    if (!Number.isSafeInteger(id) || !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'rep'").get(id)) {
-      bad('Representante inválido.');
+    if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) {
+      bad('Responsável inválido.');
     }
     return id;
   };
@@ -98,10 +104,10 @@ function api(db, user, method, path, input) {
     return {
       user,
       reps: db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all(),
-      leads: manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
-        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id),
+      leads: (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
+        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id)).map(viewLead),
       recoveries: getRecoveries(db, user),
-      ...(manager ? { rate: rate() } : {}),
+      rate: rate(),
     };
   }
   if (is('PATCH', 'settings')) {
@@ -113,7 +119,8 @@ function api(db, user, method, path, input) {
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
   if (match && !Number.isSafeInteger(Number(match[1]))) missing();
-  const old = match ? getLead(Number(match[1])) : null;
+  const stored = match ? getLead(Number(match[1])) : null;
+  const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
       lead: old,
@@ -137,7 +144,7 @@ function api(db, user, method, path, input) {
     }
     if (!manager && 'rep' in input && input.rep !== user.id) forbid();
     next.rep = manager ? getRep(next.rep) : user.id;
-    next.stage ??= 'new';
+    next.stage = input.stage ?? old?.stage ?? 'prospecting';
     if (!stageName(next.stage)) bad('Etapa inválida.');
     const values = leadFields.map(field => {
       if (field === 'tracks' || field === 'estimate') {
@@ -146,14 +153,36 @@ function api(db, user, method, path, input) {
       if (field === 'rep') return next.rep;
       return str(next[field] ?? '', labels[field] ?? 'Campo', field === 'notes' ? 5000 : field === 'links' ? 2000 : 250);
     });
-    if (!values[0]) bad('Informe o nome do artista.');
+    if (!values[0]) bad('Informe o nome civil do artista.');
+    const email = values[leadFields.indexOf('email')];
+    if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
+    const stageChanged = next.stage !== old?.stage;
+    values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
+      stageChanged ? next.stage : stored.workflow_stage);
     return transaction(db, () => {
-      const id = old ? old.id : Number(db.prepare('INSERT INTO leads (' + leadFields.join(',') + ') VALUES (' +
+      if (stageChanged && old && !hasSignedContract(next.stage) &&
+          db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
+        throw new HttpError(409, 'Este artista já tem recebimentos e não pode sair das etapas com contrato assinado.');
+      }
+      const matchFields = ['name', 'artist', 'email'];
+      const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
+      const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
+      if (input.force !== true && changedIdentity) {
+        const possible = manager ? db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
+          : db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
+        const duplicate = possible.find(other =>
+          (incoming.email && incoming.email === normalizeSearch(other.email)) ||
+          [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
+        if (duplicate) {
+          throw new HttpError(409, 'Já existe um artista parecido.', { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
+        }
+      }
+      const id = old ? old.id : Number(db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
         values.map(() => '?').join(',') + ')').run(...values).lastInsertRowid);
       if (old) {
-        db.prepare('UPDATE leads SET ' + leadFields.map(f => f + ' = ?').join(', ') +
+        db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = CURRENT_TIMESTAMP WHERE id = ?').run(...values, id);
-        if (next.stage !== old.stage) log(id, stageName(old.stage) + ' → ' + stageName(next.stage));
+        if (stageChanged) log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage));
       } else {
         log(id, 'Lead cadastrado · ' + stageName(next.stage));
       }
@@ -176,17 +205,29 @@ function api(db, user, method, path, input) {
     const existing = recoveryMatch ? db.prepare('SELECT * FROM recoveries WHERE id = ?').get(Number(recoveryMatch[1])) : null;
     if (recoveryMatch && !existing) missing();
     const lead = getLead(existing?.lead ?? integer(input.lead, Number.MAX_SAFE_INTEGER, 'Lead', 1));
-    if (!existing && lead.stage !== 'signed') bad('O contrato precisa estar assinado.');
+    if (!existing && !hasSignedContract(viewLead(lead).stage)) bad('O contrato precisa estar assinado.');
     const amount = integer(input.amount, 1000000000000, 'Valor em US$', 1);
     const recovered = date(input.recovered, 'Data de recebimento');
     const due = date(input.due, 'Data de vencimento');
+    const paidOn = date(input.paid_on, 'Data do pagamento');
+    const reference = str(input.payment_reference ?? '', 'Referência da transação', 250) || null;
     if (!statuses.some(([id]) => id === input.status)) bad('Status inválido.');
     if (input.status !== 'expected' && !recovered) bad('Informe a data de recebimento.');
+    const parts = Object.fromEntries(brazilDay.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    const today = [parts.year, parts.month, parts.day].join('-');
+    if (recovered && recovered > today) bad('A data em que a Handa recebeu não pode ser futura.');
+    if (due && recovered && due < recovered) bad('A previsão de pagamento não pode ser anterior à data do recebimento.');
+    if (input.status === 'paid') {
+      if (!paidOn) bad('Informe a data do pagamento da comissão.');
+      if (paidOn > today) bad('A data do pagamento da comissão não pode ser futura.');
+      if (paidOn < recovered) bad('A data do pagamento da comissão não pode ser anterior à data do recebimento.');
+    }
     return transaction(db, () => {
-      const id = existing ? existing.id : Number(db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(lead.id, lead.rep, amount, recovered, due, input.status, rate()).lastInsertRowid);
-      if (existing) db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ? WHERE id = ?')
-        .run(amount, recovered, due, input.status, id);
+      const payment = input.status === 'paid' ? [paidOn, reference] : [null, null];
+      const id = existing ? existing.id : Number(db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(lead.id, lead.rep, amount, recovered, due, input.status, rate(), ...payment).lastInsertRowid);
+      if (existing) db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
+        .run(amount, recovered, due, input.status, ...payment, id);
       log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
       touch(lead.id);
       return { id };
@@ -196,6 +237,9 @@ function api(db, user, method, path, input) {
 }
 
 export function createApp(db) {
+  const staticRoot = process.env.HANDA_BUILD_DIR
+    ? resolve(process.env.HANDA_BUILD_DIR)
+    : new URL('./dist/', import.meta.url);
   return createServer(async (req, res) => {
     const send = (status, data) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -215,12 +259,12 @@ export function createApp(db) {
       }
       const file = publicFiles.get(path);
       if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
-      const bytes = await readFile(new URL('./dist/' + file[0], import.meta.url));
+      const bytes = await readFile(typeof staticRoot === 'string' ? resolve(staticRoot, file[0]) : new URL(file[0], staticRoot));
       res.writeHead(200, { 'Content-Type': file[1], 'Content-Length': bytes.length });
       res.end(method === 'HEAD' ? undefined : bytes);
     } catch (error) {
       if (!(error instanceof HttpError)) console.error(error);
-      send(error.status ?? 500, { error: error.status ? error.message : 'Não foi possível concluir a ação.' });
+      send(error.status ?? 500, { error: error.status ? error.message : 'Não foi possível concluir a ação.', ...error.details });
     }
   });
 }

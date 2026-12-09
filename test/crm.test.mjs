@@ -1,15 +1,37 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createApp } from '../server.mjs';
-import { openDb } from '../src/db.mjs';
-import { commission } from '../src/domain.mjs';
+import { openDb, viewLead } from '../src/db.mjs';
+import { commission, formatDateEntry, parseDateEntry, parseUSD, stages } from '../src/domain.mjs';
+import { importLeads } from '../src/import-leads.mjs';
 
 test('calcula 10% sobre royalties recuperados e arredonda centavos', () => {
   assert.equal(commission(1_000_000), 100_000);
   assert.equal(commission(1_000_000, 1250), 125_000);
   assert.equal(commission(5), 1);
   assert.equal(commission(4), 0);
+});
+
+test('converte valores em dólar com vírgula ou ponto sem aceitar reais', () => {
+  for (const value of ['1.234,56', '1234,56', '1234.56', 'US$ 1.234,56', '$1234.56']) assert.equal(parseUSD(value), 123456);
+  assert.equal(parseUSD('4250,75'), 425075);
+  assert.equal(parseUSD('9.999.999.999,99'), 999999999999);
+  assert.equal(parseUSD(''), null);
+  for (const value of ['R$ 50', '50 BRL', '50 reais']) assert.throws(() => parseUSD(value), /Informe valores em dólares/);
+  assert.throws(() => parseUSD('10.000.000.000,01'), /até US\$/);
+  assert.throws(() => parseUSD('1234,567'), /duas casas/);
+});
+
+test('mostra datas com dia primeiro e converte para o formato da API', () => {
+  assert.equal(formatDateEntry('12072099'), '12/07/2099');
+  assert.equal(parseDateEntry('12/07/2099'), '2099-07-12');
+  assert.equal(parseDateEntry(''), null);
+  assert.throws(() => parseDateEntry('12/07'), /dd\/mm\/aaaa/);
 });
 
 test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t => {
@@ -34,6 +56,8 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.equal((await req('users')).length, 4);
   const manager = await req('bootstrap');
   assert.equal(manager.rate, 1000);
+  assert.deepEqual(stages.map(([, label]) => label), ['Prospecção', 'Verificação feita', 'Splits confirmados',
+    'Contrato assinado', 'Registro/claim', 'Valor recuperado', 'Pago ao artista', 'Comissão paga', 'Perdido']);
   const camila = await req('bootstrap', { user: 2 });
   assert.ok(camila.leads.length > 0 && camila.leads.length < manager.leads.length);
   assert.ok(camila.leads.every(l => l.rep === 2));
@@ -48,20 +72,105 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   await req(path + '/activity', { user: 3, method: 'POST', data: { note: 'Contrato conferido.' }, status: 201 });
   const detail = await req(path);
   assert.equal(detail.lead.artist, 'Nome de palco');
-  assert.deepEqual(detail.activity.map(a => a.body).slice(0, 2), ['Contrato conferido.', 'Novo lead → Contrato assinado']);
-  const payout = { lead: id, amount: 1_000_000, status: 'pending', recovered: '2026-02-01', due: '2026-03-01' };
+  assert.deepEqual(detail.activity.map(a => a.body).slice(0, 2), ['Contrato conferido.', 'Prospecção → Contrato assinado']);
+  await req(path, { user: 3, method: 'PATCH', data: { stage: 'claim', ipi: '00123456789', society: 'UBC' } });
+  const updated = (await req(path)).lead;
+  assert.equal(updated.stage, 'claim');
+  assert.equal(updated.ipi, '00123456789');
+  assert.equal(updated.society, 'UBC');
+  assert.equal(db.prepare('SELECT stage FROM leads WHERE id = ?').get(id).stage, 'signed');
+  const payout = { lead: id, amount: 1_000_000, status: 'pending', recovered: '2024-02-01', due: '2024-03-01' };
   await req('recoveries', { method: 'POST', user: 3, data: payout, status: 403 });
   await req('recoveries', { method: 'POST', data: { ...payout, due: '2026-02-30' }, status: 400 });
+  await req('recoveries', { method: 'POST', data: { ...payout, recovered: '2099-07-12', due: null, status: 'paid' }, status: 400 });
+  await req('recoveries', { method: 'POST', data: { ...payout, due: '2024-01-31' }, status: 400 });
   const { id: recovery } = await req('recoveries', { method: 'POST', data: payout, status: 201 });
   await req('settings', { method: 'PATCH', data: { rate: 1250 } });
-  await req('recoveries/' + recovery, { method: 'PATCH', data: { ...payout, status: 'paid' } });
+  const paid = { ...payout, status: 'paid' };
+  const recoveryPath = 'recoveries/' + recovery;
+  await req(recoveryPath, { method: 'PATCH', data: paid, status: 400 });
+  await req(recoveryPath, { method: 'PATCH', data: { ...paid, paid_on: '2099-07-12' }, status: 400 });
+  await req(recoveryPath, { method: 'PATCH', data: { ...paid, paid_on: '2024-03-01', payment_reference: 'TED-001' } });
   const { id: newRecovery } = await req('recoveries', { method: 'POST', data: payout, status: 201 });
   const rafael = await req('bootstrap', { user: 3 });
   assert.equal(rafael.recoveries.find(r => r.id === recovery).commission, 100_000);
   assert.equal(rafael.recoveries.find(r => r.id === recovery).status, 'paid');
+  assert.equal(rafael.recoveries.find(r => r.id === recovery).paid_on, '2024-03-01');
+  assert.equal(rafael.recoveries.find(r => r.id === recovery).payment_reference, 'TED-001');
   assert.equal(rafael.recoveries.find(r => r.id === newRecovery).commission, 125_000);
+  await req(path, { user: 3, method: 'PATCH', data: { stage: 'prospecting' }, status: 409 });
+  await req(path, { user: 3, method: 'PATCH', data: { stage: 'artist_paid' } });
   await req(path, { method: 'DELETE', status: 409 });
   const { id: disposable } = await req('leads', { method: 'POST', data: { name: 'Exemplo descartável', rep: 2 }, status: 201 });
   await req('leads/' + disposable, { user: 2, method: 'DELETE' });
   await req('leads/' + disposable, { status: 404 });
+  const leadsPath = 'leads';
+  const existing = { name: 'João Teste', email: 'joao@exemplo.com', rep: 2 };
+  const { id: duplicateId } = await req(leadsPath, { method: 'POST', data: existing, status: 201 });
+  await req(leadsPath, { method: 'POST', data: { name: 'Inválido', email: 'joao', rep: 2 }, status: 400 });
+  const duplicate = await req(leadsPath, { method: 'POST', data: { ...existing, name: ' JOAO TESTE ', email: '' }, status: 409 });
+  assert.deepEqual(duplicate.existing, { id: duplicateId, name: existing.name });
+  const sameEmail = { ...existing, name: 'Outra grafia', email: 'JOAO@exemplo.com' };
+  await req(leadsPath, { method: 'POST', data: sameEmail, status: 409 });
+  await req(leadsPath, { method: 'POST', data: { ...sameEmail, force: true }, status: 201 });
+});
+
+test('migração preserva dados e funciona com gravações do servidor anterior', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'handa-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'handoff.db');
+  const previous = openDb(path);
+  t.after(() => previous.close());
+  previous.exec(`
+    DROP TRIGGER leads_legacy_stage_changed;
+    ALTER TABLE leads DROP COLUMN ipi;
+    ALTER TABLE leads DROP COLUMN society;
+    ALTER TABLE leads DROP COLUMN workflow_stage;
+    ALTER TABLE leads DROP COLUMN is_demo;
+    ALTER TABLE recoveries DROP COLUMN paid_on;
+    ALTER TABLE recoveries DROP COLUMN payment_reference;
+    UPDATE leads SET notes = 'Nota anterior' WHERE id = 8;
+    UPDATE settings SET rate = 1250;
+  `);
+  const before = previous.prepare('SELECT id, name, notes, estimate, rep, stage FROM leads ORDER BY id').all();
+  const activity = previous.prepare('SELECT * FROM activity ORDER BY id').all();
+  const recoveries = previous.prepare('SELECT * FROM recoveries ORDER BY id').all();
+  const db = openDb(path);
+  t.after(() => db.close());
+  assert.deepEqual(db.prepare('SELECT id, name, notes, estimate, rep, stage FROM leads ORDER BY id').all(), before);
+  assert.deepEqual(db.prepare('SELECT * FROM activity ORDER BY id').all(), activity);
+  assert.deepEqual(db.prepare('SELECT * FROM recoveries ORDER BY id').all().map(row => ({ ...row })),
+    recoveries.map(row => ({ ...row, paid_on: null, payment_reference: null })));
+  assert.equal(db.prepare('SELECT rate FROM settings').get().rate, 1250);
+  const lead = id => viewLead(db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
+  assert.equal(lead(8).legacyStage, 'Proposta enviada');
+  assert.equal(lead(8).stage, 'prospecting');
+  assert.equal(lead(8).ipi, '');
+  assert.equal(lead(8).is_demo, 1);
+  assert.equal(lead(10).stage, 'signed');
+  assert.equal(lead(12).stage, 'lost');
+  db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'claim' WHERE id = 8");
+  previous.exec("UPDATE leads SET notes = 'Editado na versão anterior' WHERE id = 8");
+  assert.equal(lead(8).stage, 'claim');
+  previous.exec("UPDATE leads SET stage = 'lost' WHERE id = 8");
+  assert.equal(lead(8).stage, 'lost');
+  const reopened = new DatabaseSync(path);
+  assert.equal(reopened.prepare('SELECT notes FROM leads WHERE id = 8').get().notes, 'Editado na versão anterior');
+  reopened.close();
+});
+
+test('importa sem duplicar e atribui artistas ao gerente, sem marcar como demo', t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const source = '50 Targets Brasil';
+  const row = { name: 'Artista de Exemplo', email: 'booking@example.com', notes: 'Dados da planilha.' };
+  assert.deepEqual(importLeads(db, source, [row]), { source, imported: 1, duplicates: 0 });
+  assert.deepEqual(importLeads(db, source, [{ name: ' ARTÍSTA DE EXEMPLO ' }]), { source, imported: 0, duplicates: 1 });
+  const result = viewLead(db.prepare('SELECT * FROM leads WHERE source = ?').get(source));
+  assert.equal(result.name, row.name);
+  assert.equal(result.email, row.email);
+  assert.equal(result.notes, row.notes);
+  assert.equal(result.rep, 1);
+  assert.equal(result.stage, 'prospecting');
+  assert.equal(result.is_demo, 0);
 });

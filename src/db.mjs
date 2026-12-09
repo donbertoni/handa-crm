@@ -1,12 +1,32 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { commission } from './domain.mjs';
+import { commission, hasSignedContract } from './domain.mjs';
+
+const legacyLabels = {
+  contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
+  proposal: 'Proposta enviada', negotiation: 'Negociação',
+};
+
+export function viewLead({ stage, workflow_stage, ...lead }) {
+  return {
+    ...lead,
+    stage: workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting'),
+    legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,
+  };
+}
+
+export function legacyStageFor(stage) {
+  if (hasSignedContract(stage)) return 'signed';
+  if (stage === 'lost') return 'lost';
+  return { verified: 'diagnosis', splits_confirmed: 'proposal' }[stage] ?? 'new';
+}
 
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS users (
@@ -37,6 +57,8 @@ export function openDb(file) {
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
+    migrateLeads(db);
+    migrateRecoveries(db);
     if (!db.prepare('SELECT 1 FROM settings').get()) seed(db);
     db.exec('COMMIT');
   } catch (error) {
@@ -45,6 +67,31 @@ export function openDb(file) {
     throw error;
   }
   return db;
+}
+
+function migrateRecoveries(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(recoveries)').all().map(column => column.name));
+  if (!existing.has('paid_on')) db.exec('ALTER TABLE recoveries ADD COLUMN paid_on TEXT');
+  if (!existing.has('payment_reference')) db.exec('ALTER TABLE recoveries ADD COLUMN payment_reference TEXT');
+}
+
+function migrateLeads(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
+  const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT', is_demo: 'INTEGER NOT NULL DEFAULT 0' };
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
+  }
+  if (!existing.has('is_demo')) {
+    db.exec("UPDATE leads SET is_demo = 1 WHERE id IN (SELECT lead FROM activity WHERE body = 'Lead cadastrado na demonstração.')");
+  }
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS leads_legacy_stage_changed
+    AFTER UPDATE OF stage ON leads
+    WHEN NEW.stage IS NOT OLD.stage AND NEW.workflow_stage IS OLD.workflow_stage
+    BEGIN
+      UPDATE leads SET workflow_stage = NULL WHERE id = NEW.id;
+    END;
+  `);
 }
 
 function seed(db) {
@@ -70,7 +117,7 @@ function seed(db) {
   ];
   const insert = db.prepare(`INSERT INTO leads
     (name, artist, email, phone, country, genre, distributor, publisher, links, tracks, estimate, source, rep, notes, stage,
-    created, updated) VALUES (?, ?, ?, '', ?, ?, ?, '', '', ?, ?, ?, ?, '', ?, datetime('now', ?), datetime('now', ?))`);
+    created, updated, is_demo) VALUES (?, ?, ?, '', ?, ?, ?, '', '', ?, ?, ?, ?, '', ?, datetime('now', ?), datetime('now', ?), 1)`);
   const log = db.prepare('INSERT INTO activity (lead, author, body, at) VALUES (?, ?, ?, datetime(\'now\', ?))');
   leads.forEach(([name, artist, country, genre, distributor, tracks, estimate, rep, stage], i) => {
     const days = `-${i + 2} days`;
