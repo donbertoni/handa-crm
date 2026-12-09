@@ -73,12 +73,17 @@ export function bdrCandidate(raw, markets) {
 
 const bdrIdentity = candidate => ({ id: candidate.id, name: candidate.name, artist: candidate.artist ?? candidate.name,
   email: candidate.business_email ?? candidate.public_email ?? '' });
-export const leadIdentity = lead => Object.fromEntries(['name', 'artist', 'email'].map(field => [field, normalizeSearch(lead[field] ?? '')]));
+const leadName = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
+export const leadIdentity = ({ name, artist, email }) => ({
+  name: leadName(name), artist: leadName(artist), email: normalizeSearch(email ?? ''),
+});
 export function leadDuplicate(list, candidate) {
   const incoming = leadIdentity(candidate);
-  return list.find(other =>
-    (incoming.email && incoming.email === normalizeSearch(other.email ?? '')) ||
-    [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
+  return list.find(other => {
+    const identity = leadIdentity(other);
+    return (incoming.email && incoming.email === identity.email) ||
+      [identity.name, identity.artist].some(value => value && [incoming.name, incoming.artist].includes(value));
+  });
 }
 
 export async function ingestBdr(db, input, markets, { version, weights }) {

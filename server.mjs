@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMarkets, marketCode, normalizeSearch, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
+import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMarkets, marketCode, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
@@ -491,7 +491,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const matchFields = ['name', 'artist', 'email'];
       const identity = Object.fromEntries(matchFields.map(field => [field, values[leadFields.indexOf(field)]]));
       const incoming = leadIdentity(identity);
-      const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
+      const previous = old && leadIdentity(old);
+      const changedIdentity = !old || matchFields.some(field => incoming[field] !== previous[field]);
       if ((!old && !manager) || (input.force !== true && changedIdentity)) {
         const possible = manager || !old ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
           : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);

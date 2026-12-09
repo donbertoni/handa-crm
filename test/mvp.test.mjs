@@ -103,6 +103,10 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.ok(conflict.existing.id);
   assert.equal(db.prepare('SELECT status FROM bdr_candidates WHERE id = ?').get(late.items[0].id).status, 'duplicate');
   assert.deepEqual(await request('bdr', admin, 200), []);
+  await request('leads', first, 201, { name: 'Mç-X', country: 'BR' });
+  await request('leads', second, 409, { name: 'MC   X', country: 'BR' });
+  const normalized = await request('bdr/ingest', admin, 201, [{ name: 'MC X', country: 'BR' }]);
+  assert.equal(normalized.duplicate, 1);
 });
 
 test('Performance isolates Partner identities and filters period and market', async t => {
