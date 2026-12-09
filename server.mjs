@@ -926,7 +926,10 @@ export function createApp(store, {
           throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
         }
         if (path === '/api/agent/tick' && method === 'POST') {
-          if (!agentTokenMatches(agentToken, req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1])) forbid();
+          if (!agentTokenMatches(agentToken, req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1])) {
+            res.setHeader('WWW-Authenticate', 'Bearer');
+            throw new HttpError(401, 'Token do agente ausente ou inválido.');
+          }
           runVerification();
           return send(202, { queued: true });
         }

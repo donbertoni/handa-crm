@@ -14,6 +14,7 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Token do agente ausente ou inválido.': ['Token del agente ausente o no válido.', 'Missing or invalid agent token.'],
   'Sem dados para pontuar': ['Sin datos para puntuar', 'Not enough data to score'],
   'Inscritos no YouTube': ['Suscriptores de YouTube', 'YouTube subscribers'],
   'Seguidores no Spotify': ['Seguidores de Spotify', 'Spotify followers'],

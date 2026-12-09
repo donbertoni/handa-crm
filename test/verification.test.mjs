@@ -195,7 +195,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal((await call('bdr/chat', { cookie: a })).result.result.created, true);
   await call('leads/' + created.id, { cookie: b, status: 404 });
   const { result: lead } = await call('leads', { cookie: a, data: { name: 'Other legal name', artist: 'Other Artist', youtube_url: url }, status: 201 });
-  await call('agent/tick', { method: 'POST', authorization: 'fixture-token', status: 403 });
+  await call('agent/tick', { method: 'POST', status: 401 });
+  await call('agent/tick', { method: 'POST', authorization: 'fixture-token', status: 401 });
+  await call('agent/tick', { method: 'POST', authorization: 'Bearer wrong-token', status: 401 });
   for (let i = 0; i < 3; i++) {
     await call('agent/tick', { method: 'POST', authorization: 'Bearer fixture-token', status: 202 });
     for (let wait = 0; wait < 100 && db.prepare("SELECT COUNT(*) AS n FROM verification_jobs WHERE last_run IS NOT NULL").get().n <= i; wait++) await setTimeout(5);
