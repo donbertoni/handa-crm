@@ -846,6 +846,9 @@ const amountField = (key, label, value, required = '') => field(key, label, valu
 const dateField = (key, label, value) => field(key, label, dateEntry(value), 'text', `inputmode="numeric" placeholder="${t("dd/mm/aaaa")}" maxlength="10" data-date`);
 
 function leadForm(lead = {}) {
+  const country = marketCode(lead.country);
+  const legacyCountry = lead.id && lead.country && !country ? lead.country : null;
+  const marketChoices = countries([...new Set([...(state.data.markets ?? latamMarkets), ...(country ? [country] : [])])]);
   showDialog(lead.id ? t("Editar artista") : t("Cadastrar artista"), `<form class="dialog-form" data-form="lead" data-id="${lead.id || ''}" novalidate><div class="form-content">
     <p class="form-hint">${isManager() ? t("Preencha o nome completo e selecione o responsável.") : t("Só o nome completo é obrigatório. Você pode preencher os outros dados depois.")}</p>
     <div class="form-grid">
@@ -859,7 +862,10 @@ function leadForm(lead = {}) {
     ${field('society', t("Sociedade de gestão coletiva"), lead.society, 'text', `placeholder="${t("Ex.: UBC, ABRAMUS")}" maxlength="250"`)}
     ${field('email', t("E-mail"), lead.email, 'email', 'maxlength="250"')}
     ${field('phone', t("Telefone / WhatsApp"), lead.phone, 'tel', 'maxlength="250"')}
-    ${select('country', t("País"), [['', t("Não definido")], ...countries([...new Set([...(state.data.markets ?? latamMarkets), ...(marketCode(lead.country) ? [marketCode(lead.country)] : [])])])], marketCode(lead.country) ?? '')}
+    <label class="field">${t("País")}<select name="country">
+      ${legacyCountry ? `<option selected disabled>${e(legacyCountry)}</option>` : ''}
+      ${options([['', t("Não definido")], ...marketChoices], legacyCountry ? null : country ?? '')}
+    </select></label>
     ${field('genre', t("Gênero musical"), lead.genre, 'text', 'maxlength="250"')}
     ${field('distributor', t("Distribuidora"), lead.distributor, 'text', 'maxlength="250"')}
     ${field('publisher', t("Editora / publishing"), lead.publisher, 'text', 'maxlength="250"')}
