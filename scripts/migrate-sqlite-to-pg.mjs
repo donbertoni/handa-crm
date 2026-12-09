@@ -4,40 +4,47 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { openPostgres } from '../src/postgres.mjs';
-import { spreadsheetRankFromNotes } from '../src/domain.mjs';
+import { currentRole, spreadsheetRankFromNotes } from '../src/domain.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
   settings: ['id', 'rate'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
-    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank'],
-  activity: ['id', 'lead', 'author', 'body', 'at'],
-  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference'],
+    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason'],
+  activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
+  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created'],
 };
 
-export async function snapshot(db, { hasLocale = true, hasSpreadsheetRank = true } = {}) {
+const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(-5), ...tables.activity.slice(5)]);
+const receiptCreated = (table, column) => table === 'recoveries' && column === 'created';
+
+export async function snapshot(db, { columnsByTable = {} } = {}) {
   const data = {};
   for (const [table, columns] of Object.entries(tables)) {
-    const selection = columns.map(column => (column === 'locale' && !hasLocale) ||
-      (column === 'spreadsheet_rank' && !hasSpreadsheetRank) ? 'NULL AS ' + column : column);
+    const selection = columns.map(column => (addedFields.has(column) || receiptCreated(table, column)) &&
+      columnsByTable[table] && !columnsByTable[table].has(column) ? 'NULL AS ' + column : column);
     data[table] = await db.prepare('SELECT ' + selection.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
   }
   return data;
 }
 
-function snapshotValue(row, column) {
+function snapshotValue(row, column, table) {
   if (column === 'spreadsheet_rank') return row[column]?.trim() || spreadsheetRankFromNotes(row.notes);
-  if (column === 'locale') return row[column] ?? null;
+  if (column === 'role') return currentRole(row[column]);
+  if (addedFields.has(column) || receiptCreated(table, column)) return row[column] ?? null;
   return row[column];
 }
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-const snapshotFingerprint = data => 'v2:' + hash(Object.entries(tables).map(([table, columns]) =>
-  data[table].map(row => columns.map(column => snapshotValue(row, column)))));
+const snapshotFingerprint = data => 'v3:' + hash(Object.entries(tables).map(([table, columns]) => {
+  const fields = table === 'recoveries' && data.recoveries.every(receipt => receipt.created == null)
+    ? columns.filter(column => !receiptCreated(table, column)) : columns;
+  return data[table].map(row => fields.map(column => snapshotValue(row, column, table)));
+}));
 
 export async function importSnapshot(store, data, { requireClean = true } = {}) {
-  if (!data.users.some(user => user.role === 'manager' && user.active && user.password_hash) ||
+  if (!data.users.some(user => currentRole(user.role) === 'admin' && user.active && user.password_hash) ||
     (requireClean && data.leads.some(lead => lead.is_demo || !['A', 'B'].includes(lead.tier)))) {
     throw new Error('Use um banco com gerente ativo e leads reais classificados.');
   }
@@ -45,7 +52,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
   return store.withConnection(async (db, client) => {
     const imported = await db.prepare("SELECT fingerprint FROM imports WHERE name = 'initial-snapshot'").get();
     if (imported?.fingerprint === fingerprint) return { alreadyImported: true };
-    if (imported && !imported.fingerprint.startsWith('v2:') &&
+    if (imported && !imported.fingerprint.startsWith('v3:') &&
         (imported.fingerprint === hash(data) || snapshotFingerprint(await snapshot(db)) === fingerprint)) {
       await db.prepare("UPDATE imports SET fingerprint = ? WHERE name = 'initial-snapshot'").run(fingerprint);
       return { alreadyImported: true };
@@ -57,7 +64,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     }
     for (const [table, columns] of Object.entries(tables)) {
       const insert = db.prepare('INSERT INTO ' + table + ' (' + columns.join(', ') + ') VALUES (' + columns.map(() => '?').join(', ') + ')');
-      for (const row of data[table]) await insert.run(...columns.map(column => snapshotValue(row, column)));
+      for (const row of data[table]) await insert.run(...columns.map(column => snapshotValue(row, column, table)));
       if (table !== 'settings') {
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }
@@ -71,9 +78,9 @@ async function readSqlite(path) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec('BEGIN');
-    const hasLocale = db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'locale');
-    const hasSpreadsheetRank = db.prepare('PRAGMA table_info(leads)').all().some(column => column.name === 'spreadsheet_rank');
-    return await snapshot(db, { hasLocale, hasSpreadsheetRank });
+    const columnsByTable = Object.fromEntries(Object.keys(tables).map(table => [table,
+      new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name))]));
+    return await snapshot(db, { columnsByTable });
   } finally {
     db.close();
   }

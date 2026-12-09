@@ -11,7 +11,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
   const originalFetch = globalThis.fetch;
   const elements = new Map();
   const listeners = new Map();
-  const user = { id: 1, name: 'João Bertoni', role: 'manager' };
+  const user = { id: 1, name: 'João Bertoni', role: 'admin' };
   const leads = [];
   const recoveries = [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
     due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' },
@@ -31,8 +31,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     globalThis.fetch = async path => ({
       ok: true,
       json: async () => path.endsWith('/session') ? { user } : {
-        user, leads, reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
-        recoveries,
+        user, leads: [...leads], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
+        recoveries: [...recoveries],
       },
     });
     await import(pathToFileURL(join(dir, 'app.mjs')));
@@ -53,6 +53,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Pendente · a receber/);
     assert.match(node('main').innerHTML, /Previsto · estimativa/);
     recoveries.length = 0;
+    await go('wallet');
     for (const [locale, hint] of [
       ['pt-BR', 'Disponível quando um lead chegar a Contrato assinado.'],
       ['en', 'Available once a lead reaches Contract signed.'],
@@ -85,10 +86,13 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const originalFormData = globalThis.FormData;
   const elements = new Map();
   const listeners = new Map();
-  const user = { id: 1, name: 'João Bertoni', role: 'manager' };
-  const manager = { id: 6, name: 'Outra gerente', role: 'manager' };
-  const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'rep', active: 1 };
+  const user = { id: 1, name: 'João Bertoni', role: 'admin' };
+  const manager = { id: 6, name: 'Outra gerente', role: 'admin' };
+  const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'partner', active: 1 };
   const reps = [];
+  const leads = [];
+  let leadDetail;
+  let download;
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
       querySelector() {}, showModal() { this.open = true; }, innerHTML: '' });
@@ -99,6 +103,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       cp(new URL('../' + file, import.meta.url), join(dir, file.split('/').pop()))));
     Object.defineProperty(globalThis, 'document', { configurable: true, value: {
       getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener),
+      createElement: () => ({ click() { download = { url: this.href, filename: this.download }; } }),
     } });
     globalThis.FormData = class { constructor(form) { return Object.entries(form.values); } };
     globalThis.fetch = async (path, { method }) => {
@@ -108,7 +113,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       }
       return { ok: true, json: async () => ({
         '/api/session': { user },
-        '/api/bootstrap': { user, leads: [], reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
+        '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
+        '/api/leads/10': { lead: leadDetail, activity: [] },
+        '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
+          { id: 10, name: 'Artista recém-enviado', created: '2026-03-10 01:00:00', next_contact: '2026-03-10' },
+        ] },
         '/api/users': [user, ...reps],
       })[path] };
     };
@@ -120,10 +129,24 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'users' });
     const form = { querySelector: () => ({}), dataset: { form: 'new-user' }, values: rep };
     await listeners.get('submit')({ target: { closest: () => form }, preventDefault() {} });
+    leads.push({ id: 10, name: 'Artista recém-enviado', rep: rep.id, stage: 'splits_confirmed', signing_status: 'pending',
+      updated: '2026-03-10 12:00:00', signing_requested_at: '2026-03-10 12:00:00' });
+    await click({ page: 'approvals' });
+    assert.match(node('main').innerHTML, /Artista recém-enviado/);
     await click({ page: 'leads' });
+    assert.match(node('main').innerHTML, /Artista recém-enviado/);
+    leadDetail = { ...leads[0], stage: 'signed', commission_rep: rep.id };
+    await click({ action: 'edit', id: '10' });
+    assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);
+    assert.match(node('dialog').innerHTML, /A comissão continua com Nova representante/);
     await click({ action: 'new' });
     assert.match(node('dialog').innerHTML, /<option value="5">Nova representante<\/option>/);
     assert.match(node('dialog').innerHTML, /<option value="6">Outra gerente<\/option>/);
+    await click({ page: 'reports' });
+    await click({ action: 'report-export', id: 'leads' });
+    assert.equal(download.filename, 'handa-leads.csv');
+    const csv = await (await originalFetch(download.url)).text();
+    assert.match(csv, /;"10\/03\/2026";"";"09\/03\/2026"\r?$/m);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;

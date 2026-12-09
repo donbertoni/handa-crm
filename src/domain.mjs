@@ -12,6 +12,8 @@ export const stages = [
 
 export const hasSignedContract = stage =>
   ['signed', 'claim', 'recovered', 'artist_paid', 'commission_paid'].includes(stage);
+export const canReview = role => role === 'admin' || role === 'gestor';
+export const currentRole = role => ({ manager: 'admin', rep: 'partner' })[role] ?? role;
 
 export const statuses = [['expected', 'Previsto'], ['pending', 'Pendente'], ['paid', 'Pago']];
 export const tiers = [['A', 'TIER A'], ['B', 'TIER B']];
@@ -22,6 +24,15 @@ export const commission = (cents, basisPoints = 1000) =>
   Number((BigInt(cents) * BigInt(basisPoints) + 5000n) / 10000n);
 
 export const normalizeSearch = value => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
+export function csvText(rows, locale) {
+  const delimiter = locale === 'en' ? ',' : ';';
+  return '\uFEFF' + rows.map(row => row.map(value => {
+    let text = String(value ?? '');
+    if (typeof value === 'string' && /^(?:\s*[=+\-@]|[\t\r\n])/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+  }).join(delimiter)).join('\r\n') + '\r\n';
+}
 
 export function parseUSD(input, locale = 'pt-BR') {
   const value = input.trim();
@@ -63,3 +74,12 @@ export function parseDateEntry(input, locale = 'pt-BR') {
 
 export const localCalendarDay = (date = new Date()) =>
   [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+
+const saoPauloCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+export const saoPauloDay = (date = new Date()) => saoPauloCalendar.format(date);
+const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+export const crmDateMillis = value => Date.parse(value.replace(' ', 'T') +
+  (dateOnly.test(value) || /(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? '' : 'Z'));
+export const saoPauloDate = value => !value || dateOnly.test(value) ? value : saoPauloDay(crmDateMillis(value));

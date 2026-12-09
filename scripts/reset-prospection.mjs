@@ -27,7 +27,7 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
     const demo = db.prepare(`SELECT id, name,
       email IS NULL AND active = 0 AND must_change = 1 AND password_hash IS NULL
         AND NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = users.id) AS removable
-      FROM users WHERE role = 'rep' AND
+      FROM users WHERE role = 'partner' AND
       ((id = 2 AND name = 'Camila Torres') OR (id = 3 AND name = 'Rafael Costa') OR (id = 4 AND name = 'Valentina Rojas'))`).all();
     db.exec(`
       DELETE FROM recoveries WHERE lead IN (SELECT id FROM leads WHERE is_demo = 1);

@@ -6,7 +6,7 @@ import { openDb } from './db.mjs';
 import { normalizeSearch, spreadsheetRankFromNotes, tiers } from './domain.mjs';
 
 export function importLeads(db, source, rows) {
-  const manager = db.prepare("SELECT id FROM users WHERE role = 'manager' AND name = ?").get('João Bertoni');
+  const manager = db.prepare("SELECT id FROM users WHERE role = 'admin' AND name = ?").get('João Bertoni');
   if (!manager) throw new Error('Não foi possível localizar o responsável pela importação.');
   db.exec('BEGIN IMMEDIATE');
   try {

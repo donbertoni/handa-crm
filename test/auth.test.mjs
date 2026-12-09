@@ -18,7 +18,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const account = readFileSync(file, 'utf8').split('\n');
   const email = account[0].slice('E-mail: '.length);
   const temporary = account[1].slice('Senha temporária: '.length);
-  assert.equal(db.prepare("SELECT count(*) AS total FROM users WHERE role = 'rep' AND active = 0").get().total, 3);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM users WHERE role = 'partner' AND active = 0").get().total, 3);
   assert.ok(!db.prepare('SELECT password_hash FROM users WHERE id = 1').get().password_hash.includes(temporary));
   const server = createApp(db, { trustProxy: true }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -50,11 +50,11 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('users', { cookie: initial.cookie, status: 403 });
   const manager = await change(initial.cookie, 'senha pessoal do gerente');
   await req('session', { cookie: initial.cookie, status: 401 });
-  assert.equal((await req('bootstrap', { cookie: manager.cookie })).data.user.role, 'manager');
+  assert.equal((await req('bootstrap', { cookie: manager.cookie })).data.user.role, 'admin');
   assert.equal((await req('users', { cookie: manager.cookie })).data.length, 4);
 
   const created = await req('users', { cookie: manager.cookie, method: 'POST', status: 201,
-    data: { name: 'Representante de teste', email: 'nova@example.com', role: 'rep' } });
+    data: { name: 'Representante de teste', email: 'nova@example.com', role: 'partner' } });
   const repEmail = created.data.user.email;
   const repId = created.data.user.id;
   const repInitial = await login(repEmail, created.data.temporaryPassword);
@@ -68,7 +68,71 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('users', { cookie: rep.cookie, status: 403 });
   await req('users', { cookie: rep.cookie, method: 'POST', data: {}, status: 403 });
   await req('settings', { cookie: rep.cookie, method: 'PATCH', data: { rate: 0 }, status: 403 });
+  await req('settings', { cookie: rep.cookie, method: 'PUT', data: { rate: 0 }, status: 403 });
+  await req('settings', { cookie: rep.cookie, status: 403 });
   await req('recoveries/1', { cookie: rep.cookie, method: 'PATCH', data: {}, status: 403 });
+  const gestorAccount = await req('users', { cookie: manager.cookie, method: 'POST', status: 201,
+    data: { name: 'Gestor externo', email: 'gestor@example.test', role: 'gestor' } });
+  const gestorInitial = await login(gestorAccount.data.user.email, gestorAccount.data.temporaryPassword);
+  const gestor = await change(gestorInitial.cookie, 'senha pessoal do gestor');
+  assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.leads.length, 12);
+  assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.recoveries.length, 4);
+  await req('users', { cookie: gestor.cookie, status: 403 });
+  assert.equal((await req('settings', { cookie: gestor.cookie })).data.rate, 1000);
+  await req('settings', { cookie: gestor.cookie, method: 'PUT', data: { rate: 1200 } });
+  assert.equal((await req('settings', { cookie: manager.cookie })).data.rate, 1200);
+  assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.rate, 1200);
+  await req('reports', { cookie: rep.cookie, status: 403 });
+  assert.equal((await req('reports', { cookie: gestor.cookie })).data.conversion.length, 9);
+  const csvFile = Buffer.from('\uFEFFNome artístico;E-mail;Tier\nÁgua Viva;water@example.test;B\nAgua Viva;water@example.test;A\nInválido;invalid;A').toString('base64');
+  const upload = (cookie, data, status = 201) => req('leads/import', { cookie, method: 'POST', status,
+    data: { filename: 'leads.csv', file: csvFile, ...data } });
+  await upload(rep.cookie, {}, 403);
+  await upload(gestor.cookie, {}, 403);
+  await upload(undefined, {}, 401);
+  const preview = await upload(manager.cookie, {});
+  assert.deepEqual(preview.data.totals, { imported: 1, updated: 0, skipped: 1, failed: 1 });
+  const updatePreview = await upload(manager.cookie, { policy: 'update' });
+  assert.deepEqual(updatePreview.data.totals, { imported: 1, updated: 1, skipped: 0, failed: 1 });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM leads WHERE email = 'water@example.test'").get().n, 0);
+  const imported = await upload(manager.cookie, { commit: true, policy: 'update' });
+  assert.deepEqual(imported.data.totals, { imported: 1, updated: 1, skipped: 0, failed: 1 });
+  const saved = db.prepare("SELECT tier, workflow_stage, rep, source FROM leads WHERE email = 'water@example.test'").get();
+  assert.deepEqual({ ...saved }, { tier: 'A', workflow_stage: 'prospecting', rep: manager.data.user.id, source: 'leads.csv' });
+  db.prepare("UPDATE leads SET rep = ?, phone = '123456' WHERE email = 'water@example.test'").run(repId);
+  const updateFile = Buffer.from('E-mail;Notas;Telefone;Tier;Partner\nwater@example.test;Nova nota;;;').toString('base64');
+  const updatedImport = await upload(manager.cookie, { filename: 'update.csv', file: updateFile, commit: true, policy: 'update', rep: manager.data.user.id, tier: 'B' });
+  assert.equal(updatedImport.data.totals.updated, 1);
+  assert.deepEqual({ ...db.prepare("SELECT tier, rep, phone, notes, source FROM leads WHERE email = 'water@example.test'").get() },
+    { tier: 'A', rep: repId, phone: '123456', notes: 'Nova nota', source: 'leads.csv' });
+  for (const [path, method] of [['leads', 'POST'], ['leads/10', 'PATCH'], ['leads/10', 'DELETE'],
+    ['leads/10/activity', 'POST'], ['recoveries', 'POST']]) {
+    await req(path, { cookie: gestor.cookie, method, data: {}, status: 403 });
+  }
+  const newLead = await req('leads', { cookie: rep.cookie, method: 'POST', status: 201,
+    data: { name: 'Novo contrato', stage: 'splits_confirmed' } });
+  const signing = 'leads/' + newLead.data.id + '/signing';
+  const decide = (cookie, decision, status, reason) => req(signing, { cookie, method: 'POST', status, data: { decision, reason } });
+  await decide(rep.cookie, 'approve', 403);
+  await decide(rep.cookie, 'request', 201);
+  await req('leads/' + newLead.data.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 }, status: 409 });
+  await decide(gestor.cookie, 'reject', 400);
+  await decide(gestor.cookie, 'reject', 201, 'Rever divisão');
+  const rejected = (await req('leads/' + newLead.data.id, { cookie: rep.cookie })).data.lead;
+  assert.equal(rejected.stage, 'splits_confirmed');
+  assert.equal(rejected.signing_reason, 'Rever divisão');
+  await decide(rep.cookie, 'request', 201);
+  await decide(gestor.cookie, 'approve', 201);
+  await decide(gestor.cookie, 'approve', 409);
+  const signed = (await req('leads/' + newLead.data.id, { cookie: manager.cookie })).data.lead;
+  assert.equal(signed.stage, 'signed');
+  assert.equal(signed.commission_rep, repId);
+  assert.equal(signed.approved_by, gestorAccount.data.user.id);
+  assert.ok(signed.signed_at);
+  assert.equal((await req('leads/' + signed.id, { cookie: rep.cookie })).data.lead.commission_owner_name, created.data.user.name);
+  await req('leads/' + signed.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 } });
+  assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.signedContracts[0].artist, 'Novo contrato');
+  await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });
 
   const userPath = 'users/' + repId;
   const reset = await req(userPath + '/reset-password', { cookie: manager.cookie, method: 'POST', data: {} });
