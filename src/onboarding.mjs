@@ -10,7 +10,7 @@ export const maxDocumentBytes = 5 * 1024 * 1024;
 export const onboardingSchema = id => `
   CREATE TABLE IF NOT EXISTS document_versions (
     id ${id} PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('partner_agreement','playbook','artist_contract_template')),
-    label TEXT NOT NULL, pdf TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
+    label TEXT NOT NULL, pdf TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL, activated_at TEXT,
     created_by BIGINT REFERENCES users(id), UNIQUE(kind, sha256)
   );
   CREATE TABLE IF NOT EXISTS onboarding_invites (
@@ -49,8 +49,9 @@ const base64 = (value, max) => {
   return bytes;
 };
 const type = kind => documentTypes.includes(kind) ? kind : invalid();
-const columns = 'id, kind, label, sha256, created_at';
-const latest = (db, kind, withPdf = false) => db.prepare(`SELECT ${columns}${withPdf ? ', pdf' : ''} FROM document_versions WHERE kind = ? ORDER BY id DESC LIMIT 1`).get(kind);
+const columns = 'id, kind, label, sha256, created_at, activated_at';
+const newest = 'ORDER BY COALESCE(activated_at, created_at) DESC, id DESC';
+const latest = (db, kind, withPdf = false) => db.prepare(`SELECT ${columns}${withPdf ? ', pdf' : ''} FROM document_versions WHERE kind = ? ${newest} LIMIT 1`).get(kind);
 const document = (db, id) => db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id);
 const submissionFields = 'id, agreement, playbook, name, email, method, submitted_at, status, reason, reviewed_at, account';
 
@@ -71,9 +72,11 @@ export async function saveDocument(db, { kind, label, pdf }, actor = null) {
   const bytes = base64(pdf, maxDocumentBytes);
   await readPdf(bytes);
   const hash = sha(bytes);
-  const saved = await db.prepare(`INSERT INTO document_versions (kind,label,pdf,sha256,created_at,created_by)
-    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (kind, sha256) DO NOTHING RETURNING ${columns}`)
-    .get(kind, label, pdf, hash, now(), actor);
+  const current = actor == null ? null : await latest(db, kind);
+  const activated = current ? new Date(Math.max(Date.now(), Date.parse(current.activated_at ?? current.created_at) + 1)).toISOString() : now();
+  const saved = await db.prepare(`INSERT INTO document_versions (kind,label,pdf,sha256,created_at,created_by,activated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, sha256) ${actor == null ? 'DO NOTHING' : 'DO UPDATE SET activated_at = excluded.activated_at'} RETURNING ${columns}`)
+    .get(kind, label, pdf, hash, now(), actor, activated);
   return saved ?? db.prepare(`SELECT ${columns} FROM document_versions WHERE kind = ? AND sha256 = ?`).get(kind, hash);
 }
 
@@ -201,7 +204,7 @@ export async function documentRoute(db, user, method, path, input) {
   const review = canReview(user.role);
   if (method === 'GET' && path === '/api/documents') {
     const own = await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions WHERE account = ? ORDER BY id DESC`).all(user.id);
-    const versions = review ? await db.prepare(`SELECT ${columns} FROM document_versions ORDER BY id DESC`).all() :
+    const versions = review ? await db.prepare(`SELECT ${columns} FROM document_versions ${newest}`).all() :
       (await Promise.all(['playbook', 'artist_contract_template'].map(kind => latest(db, kind)))).filter(Boolean);
     const submissions = review ? (await db.prepare(`SELECT ${submissionFields}, receipt FROM onboarding_submissions ORDER BY id DESC`).all())
       .map(({ receipt, ...row }) => row.method === 'gov'

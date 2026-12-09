@@ -47,7 +47,8 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   assert.equal(opened.playbook.id, playbook.id);
   assert.equal(opened.agreement, null);
   await req('onboarding/submit', 'POST', null, { code, method: 'native' }, 409);
-  const agreement = await upload('partner_agreement', 'Partner agreement (synthetic)');
+  const agreementBody = { kind: 'partner_agreement', label: 'Partner agreement (synthetic)', pdf: await pdfFixture('Partner agreement') };
+  const agreement = await req('documents/versions', 'POST', gestor, agreementBody);
   assert.equal((await req('onboarding/open', 'POST', null, { code })).agreement.id, agreement.id);
   const input = { code, agreement: agreement.id, playbook: playbook.id, name: 'Test Partner', cpf: '529.982.247-25',
     email: 'new@example.test', phone: '+55 00 00000-0000', accepted: true, method: 'native', signature: png };
@@ -123,4 +124,10 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   const current = (await req('documents', 'GET', gestor)).invites[0];
   await req('documents/invites/' + current.id, 'DELETE', gestor);
   await req('onboarding/open', 'POST', null, { code: revoked }, 404);
+  const reusable = await invite();
+  assert.equal((await req('onboarding/open', 'POST', null, { code: reusable })).agreement.id, longAgreement.id);
+  assert.equal((await req('documents/versions', 'POST', gestor, agreementBody)).id, agreement.id);
+  assert.equal((await req('onboarding/open', 'POST', null, { code: reusable })).agreement.id, agreement.id);
+  const history = (await req('documents', 'GET', gestor)).versions.filter(row => row.kind === 'partner_agreement');
+  assert.deepEqual(history.map(row => row.id), [agreement.id, longAgreement.id]);
 });
