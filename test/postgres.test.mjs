@@ -109,11 +109,17 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
     VALUES (8, 0, '{}', 'Rationale', 'flash', 'approved', 1, '2026-01-01 00:00:00', 1, '2026-01-02 00:00:00'),
            (9, 8, '{}', 'Next proposal', 'flash', 'pending', 1, '2026-01-03 00:00:00', NULL, NULL);
     UPDATE leads SET icp_version = 8 WHERE id = 109`);
+  db.exec(`INSERT INTO agent_sources (source, budget, used, chat_used) VALUES ('youtube', 800, 101, 100);
+    INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('lead', '109', 'youtube', '2026-01-01', 'queued');
+    INSERT INTO verification_evidence (id, kind, target, source, field, value, url, verified_at, method)
+      VALUES ('evidence', 'lead', '109', 'youtube', 'youtube_views', '100', 'https://www.youtube.com/@artist', '2026-01-01', 'measured');
+    INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (1, '{}', '2026-01-01', 100)`);
   const data = await snapshot(db);
   data.leads[0].notes = 'Grupo / nicho: G3';
   const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
   assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2,
-    document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0 });
+    document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0,
+    agent_sources: 1, verification_jobs: 1, verification_evidence: 1, bdr_chats: 1 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(derived));
