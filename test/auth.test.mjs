@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createApp } from '../server.mjs';
+import { bootstrapManager } from '../src/auth.mjs';
+import { openDb } from '../src/db.mjs';
+
+test('credenciais iniciais privadas, sessões reais e administração somente pelo gerente', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'handa-auth-'));
+  const file = join(dir, 'initial-credentials.txt');
+  const db = openDb(':memory:', { demo: true });
+  bootstrapManager(db, file);
+  bootstrapManager(db, file);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const account = readFileSync(file, 'utf8').split('\n');
+  const email = account[0].slice('E-mail: '.length);
+  const temporary = account[1].slice('Senha temporária: '.length);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM users WHERE role = 'rep' AND active = 0").get().total, 3);
+  assert.ok(!db.prepare('SELECT password_hash FROM users WHERE id = 1').get().password_hash.includes(temporary));
+  const server = createApp(db, { trustProxy: true }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function req(path, { cookie, method = 'GET', data, status = 200, extra } = {}) {
+    const result = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+      method, headers: { ...(cookie ? { Cookie: cookie } : {}), 'Content-Type': 'application/json', ...extra },
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    assert.equal(result.status, status, path);
+    const setCookie = result.headers.get('set-cookie');
+    return { data: await result.json(), cookie: setCookie?.split(';')[0], setCookie };
+  }
+  const login = (email, password, status = 200) => req('login', { method: 'POST', data: { email, password }, status });
+  const change = (cookie, password) => req('change-password', { cookie, method: 'POST', data: { password } });
+  await req('bootstrap', { status: 401, extra: { 'X-Demo-User': '1' } });
+  await req('users', { status: 401 });
+  const initial = await req('login', { method: 'POST', data: { email, password: temporary }, extra: { 'X-Forwarded-Proto': 'https' } });
+  assert.match(initial.setCookie, /HttpOnly/);
+  assert.match(initial.setCookie, /SameSite=Lax/);
+  assert.match(initial.setCookie, /Secure/);
+  assert.ok(!JSON.stringify(initial.data).includes('password_hash'));
+  assert.equal(initial.data.user.must_change, 1);
+  await req('bootstrap', { cookie: initial.cookie, status: 403 });
+  await req('users', { cookie: initial.cookie, status: 403 });
+  const manager = await change(initial.cookie, 'senha pessoal do gerente');
+  await req('session', { cookie: initial.cookie, status: 401 });
+  assert.equal((await req('bootstrap', { cookie: manager.cookie })).data.user.role, 'manager');
+  assert.equal((await req('users', { cookie: manager.cookie })).data.length, 4);
+
+  const created = await req('users', { cookie: manager.cookie, method: 'POST', status: 201,
+    data: { name: 'Representante de teste', email: 'nova@example.com', role: 'rep' } });
+  const repEmail = created.data.user.email;
+  const repId = created.data.user.id;
+  const repInitial = await login(repEmail, created.data.temporaryPassword);
+  await req('bootstrap', { cookie: repInitial.cookie, status: 403 });
+  const rep = await change(repInitial.cookie, 'senha pessoal representante');
+  const repData = (await req('bootstrap', { cookie: rep.cookie, extra: { 'X-Demo-User': '1' } })).data;
+  assert.equal(repData.user.id, repId);
+  assert.deepEqual([repData.reps, repData.leads, repData.recoveries], [[], [], []]);
+  await req('leads/10', { cookie: rep.cookie, status: 404 });
+  await req('leads/10', { cookie: rep.cookie, method: 'DELETE', status: 404 });
+  await req('users', { cookie: rep.cookie, status: 403 });
+  await req('users', { cookie: rep.cookie, method: 'POST', data: {}, status: 403 });
+  await req('settings', { cookie: rep.cookie, method: 'PATCH', data: { rate: 0 }, status: 403 });
+  await req('recoveries/1', { cookie: rep.cookie, method: 'PATCH', data: {}, status: 403 });
+
+  const userPath = 'users/' + repId;
+  const reset = await req(userPath + '/reset-password', { cookie: manager.cookie, method: 'POST', data: {} });
+  await req('session', { cookie: rep.cookie, status: 401 });
+  const resetInitial = await login(repEmail, reset.data.temporaryPassword);
+  await req(userPath, { cookie: manager.cookie, method: 'PATCH', data: { active: false } });
+  await req('session', { cookie: resetInitial.cookie, status: 401 });
+  await login(repEmail, reset.data.temporaryPassword, 401);
+
+  for (let i = 0; i < 5; i++) await login('ninguém@example.com', 'incorreta', 401);
+  await login('ninguém@example.com', 'incorreta', 429);
+  const path = { method: 'POST', data: { email: 'ninguém@example.com', password: 'incorreta' } };
+  await req('login', { ...path, status: 401, extra: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.1' } });
+  for (let i = 0; i < 4; i++) {
+    await req('login', { ...path, status: 401, extra: { 'X-Forwarded-For': '198.51.100.2, 203.0.113.1' } });
+  }
+  await req('login', { ...path, status: 429, extra: { 'X-Forwarded-For': '198.51.100.3, 203.0.113.1' } });
+  await req('login', { ...path, status: 401, extra: { 'X-Forwarded-For': '203.0.113.1, 203.0.113.2' } });
+  const expiredSession = await login(email, 'senha pessoal do gerente');
+  db.prepare('UPDATE sessions SET expires_at = 0 WHERE token_hash IN (SELECT token_hash FROM sessions ORDER BY expires_at DESC LIMIT 1)').run();
+  await req('session', { cookie: expiredSession.cookie, status: 401 });
+  const loggedOut = await req('logout', { cookie: manager.cookie, method: 'POST', data: {} });
+  assert.match(loggedOut.setCookie, /Max-Age=0/);
+  await req('session', { cookie: manager.cookie, status: 401 });
+});
+
+test('bootstrap de um segundo banco não sobrescreve credenciais já existentes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'handa-auth-'));
+  const file = join(dir, 'initial-credentials.txt');
+  const first = openDb(':memory:');
+  const second = openDb(':memory:');
+  t.after(() => {
+    first.close();
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal(bootstrapManager(first, file, 'first@example.com'), file);
+  const alternate = bootstrapManager(second, file, 'second@example.com');
+  assert.ok(alternate.startsWith(file + '.'));
+  assert.match(readFileSync(file, 'utf8'), /^E-mail: first@example\.com\n/);
+  assert.match(readFileSync(alternate, 'utf8'), /^E-mail: second@example\.com\n/);
+  assert.equal(statSync(alternate).mode & 0o777, 0o600);
+});

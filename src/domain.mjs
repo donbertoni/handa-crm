@@ -1,0 +1,65 @@
+export const stages = [
+  ['prospecting', 'Prospecção'],
+  ['verified', 'Verificação feita'],
+  ['splits_confirmed', 'Splits confirmados'],
+  ['signed', 'Contrato assinado'],
+  ['claim', 'Registro/claim'],
+  ['recovered', 'Valor recuperado'],
+  ['artist_paid', 'Pago ao artista'],
+  ['commission_paid', 'Comissão paga'],
+  ['lost', 'Perdido'],
+];
+
+export const hasSignedContract = stage =>
+  ['signed', 'claim', 'recovered', 'artist_paid', 'commission_paid'].includes(stage);
+
+export const statuses = [['expected', 'Previsto'], ['pending', 'Pendente'], ['paid', 'Pago']];
+export const tiers = [['A', 'TIER A'], ['B', 'TIER B']];
+export const spreadsheetRanks = ['Tier 1', 'Tier 2', 'Tier 3', 'Tier 4', 'G1', 'G2', 'G3', 'G4'];
+export const spreadsheetRankFromNotes = (notes = '') =>
+  /^Grupo \/ nicho:[ \t]*(Tier [1-4]|G[1-4])\b/m.exec(notes)?.[1] ?? null;
+export const commission = (cents, basisPoints = 1000) =>
+  Number((BigInt(cents) * BigInt(basisPoints) + 5000n) / 10000n);
+
+export const normalizeSearch = value => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
+export function parseUSD(input, locale = 'pt-BR') {
+  const value = input.trim();
+  if (!value) return null;
+  if (/R\$|\bBRL\b|\breais\b/i.test(value)) throw new Error('Informe valores em dólares (US$).');
+  const raw = value.replace(/^(?:US)?\$\s*/i, '');
+  const commaGroups = /^\d{1,3}(?:,\d{3})+$/;
+  if (locale !== 'en' && commaGroups.test(raw)) {
+    throw new Error('Para valores inteiros, use 1.234 ou 1234.');
+  }
+  let parts;
+  if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw) || /^\d+,\d{1,2}$/.test(raw)) {
+    parts = raw.replace(/\./g, '').split(',');
+  } else if (/^\d+(?:\.\d{1,2})?$/.test(raw) || /^\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(raw) || commaGroups.test(raw)) {
+    parts = raw.replace(/,/g, '').split('.');
+  } else {
+    throw new Error('Informe um valor em dólares com até duas casas decimais (ex.: 1.234,56).');
+  }
+  const cents = Number(parts[0]) * 100 + Number((parts[1] ?? '').padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents) || cents > 1_000_000_000_000) {
+    throw new Error('Informe um valor de até US$ 10.000.000.000,00.');
+  }
+  return cents;
+}
+
+export function formatDateEntry(input) {
+  const digits = input.replace(/\D/g, '').slice(0, 8);
+  return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
+}
+
+export function parseDateEntry(input, locale = 'pt-BR') {
+  if (!input.trim()) return null;
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(input.trim());
+  if (!match) throw new Error(locale === 'en' ? 'Enter dates in MM/DD/YYYY format.' : 'Informe as datas no formato dd/mm/aaaa.');
+  const [, first, second, year] = match;
+  const [day, month] = locale === 'en' ? [second, first] : [first, second];
+  return [year, month, day].join('-');
+}
+
+export const localCalendarDay = (date = new Date()) =>
+  [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');

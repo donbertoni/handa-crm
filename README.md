@@ -1,2 +1,70 @@
-# handa-crm
-Handa LatAm leads CRM and representatives' earnings area
+# Handa CRM
+
+Protótipo em português para acompanhar leads de direitos musicais na América Latina, da prospecção à assinatura do contrato e ao repasse de comissões.
+
+## Como executar
+
+Requisito: Node.js 24 LTS (inclui SQLite). O pacote `pg` dá suporte ao PostgreSQL.
+
+```sh
+npm ci
+npm run build
+npm test
+npm run start
+```
+
+Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para alterar o arquivo SQLite (padrão: `~/handa-data/handa.db`). Um banco novo começa apenas com a conta inicial do gerente. Use `HANDA_SEED_DEMO=1` somente em um banco novo e separado para testes com dados fictícios.
+
+No primeiro início, o servidor gera as credenciais para João Bertoni em um arquivo privado ao lado do banco (por padrão, `~/handa-data/handa.db.initial-credentials.txt`). Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Se o arquivo já existir, as credenciais do novo banco vão para um arquivo com sufixo aleatório, sem sobrescrever o anterior. O servidor informa apenas o caminho. Não envie o arquivo por um canal público.
+
+## Como usar
+
+- Entre como João Bertoni para ver toda a operação e abrir **Usuários**. Crie uma conta de representante com um e-mail próprio; o representante deve trocar a senha temporária no primeiro acesso.
+- Cadastre um artista com nome completo e, se disponíveis, nome artístico, IPI, sociedade de gestão coletiva e estimativa da Handa. Filtre a lista, mude a etapa no funil e abra o histórico para registrar uma nota.
+- No perfil de gerente, registre um recebimento para um lead com contrato assinado. A comissão padrão é de 10% sobre o valor recuperado para o artista: US$ 10.000 geram US$ 1.000 para o representante. A comissão permanece com quem era responsável na assinatura, mesmo que o acompanhamento passe para outra conta. O percentual é registrado ao criar o recebimento; alterar a configuração não muda repasses existentes.
+- Entre na conta de representante e abra **Meus ganhos** para ver somente suas comissões previstas, a receber, pagas e seus vencimentos. As datas informadas no CRM não representam um calendário oficial da Handa. Em **Meus leads** e **Meu funil**, confira os próximos contatos agendados.
+
+O funil segue as etapas da pesquisa, de **Prospecção** a **Comissão paga**. A opção **Perdido** continua disponível. Leads do funil antigo que ainda não tinham contrato aparecem em **Prospecção**, sem presumir que a verificação ou os splits foram confirmados. A etapa antiga fica visível no detalhe até a primeira mudança no novo funil, que a registra no histórico.
+
+As permissões são verificadas no servidor. Use HTTPS fora do localhost para proteger as credenciais e a sessão. A interface pode ser instalada pelo navegador quando servida em HTTPS ou localhost; não funciona offline. Não há integração com a Handa ou com sistemas de pagamento.
+
+O servidor escuta em `127.0.0.1` por padrão. Use `HOST=0.0.0.0` somente quando a infraestrutura exigir, atrás de um proxy HTTPS e sem acesso público direto à porta do Node.
+
+Use `TRUST_PROXY=1` somente quando o acesso ao Node passar exclusivamente por um proxy confiável que acrescente o IP do cliente à direita em `X-Forwarded-For` e controle `X-Forwarded-Proto`. Caso contrário, o limite usa o IP da conexão e ignora esses cabeçalhos. O login limita a 5 tentativas por e-mail e IP e a 120 por IP em 15 minutos.
+
+A API limita cada IP a 300 solicitações por janela de 5 minutos. Corpos JSON acima de 100 KiB são rejeitados; use `MAX_BODY_BYTES` para mudar esse limite em bytes. Os limites são locais ao processo. Em produção, use um volume persistente e privado para o SQLite e aplique limites adicionais no proxy conforme necessário.
+
+## Backup do banco
+
+`node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.
+
+Exemplo de cron diário (ajuste os caminhos absolutos para o host):
+
+```cron
+0 3 * * * HANDA_DB=/srv/handa/data/handa.db BACKUP_DIR=/srv/handa/backups BACKUP_RETENTION=7 /usr/bin/node /srv/handa/app/scripts/backup.mjs
+```
+
+## Render e Supabase
+
+1. Crie um projeto no plano Free do Supabase e guarde a URL PostgreSQL do **Session pooler** (modo sessão, IPv4) com a senha do banco e TLS. Essa URL é um segredo do servidor; não use a chave pública da API do Supabase. O CRM usa o schema privado `handa` e não precisa expô-lo na API do Supabase.
+2. Antes do primeiro deploy, copie um SQLite privado, sem dados fictícios e com os leads iniciais classificados. Defina `DATABASE_URL` por um canal privado e rode `node scripts/migrate-sqlite-to-pg.mjs /caminho/privado/handa.db`. A cópia preserva IDs, hashes, leads, atividades, recebimentos e configurações, mas não sessões. O destino deve estar vazio; repetir o mesmo snapshot é seguro. Quem já tinha conta mantém a senha e precisa entrar de novo.
+3. Crie uma conta Render e autorize o acesso ao repositório no GitHub. No Render, crie um Blueprint usando `render.yaml`, confirme o plano Free e preencha `DATABASE_URL` com o mesmo segredo. O Render fornece `PORT` e termina o HTTPS; deixe a porta do Node acessível somente por esse proxy. Abra a URL HTTPS fornecida pelo Render; `/healthz` verifica a conexão com o banco sem retornar dados.
+4. Se for começar com PostgreSQL vazio **sem** migrar uma base real, defina `INITIAL_MANAGER_EMAIL` e `INITIAL_MANAGER_PASSWORD` (12–128 caracteres) no Render antes do primeiro deploy. Essas variáveis só são usadas se não houver usuários. A senha inicial deve ser trocada no primeiro login; depois, remova as duas variáveis do serviço.
+
+Com `DATABASE_URL`, `node scripts/backup.mjs` exporta um snapshot JSON consistente do CRM. O arquivo inclui dados pessoais e hashes; guarde-o em um diretório privado fora do Render. Para testar uma restauração em outro banco PostgreSQL **vazio**, use `node scripts/migrate-sqlite-to-pg.mjs /caminho/privado/snapshot.json --restore-json`, com a URL desse banco.
+
+O Render Free pode suspender o app quando ocioso; o primeiro acesso depois disso pode demorar. O workflow de ping usa `https://handa-crm.onrender.com` por padrão, ou a URL HTTPS definida na variável de repositório `APP_URL`, e não faz login. A agenda usa os runners padrão gratuitos do repositório público; desative a agenda se o repositório passar a ser privado, pois ela pode exceder a franquia. O cron do GitHub pode atrasar ou pular execuções e não garante que o Render permaneça ativo.
+
+## Importação privada de planilhas
+
+O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado autorizado:
+
+```sh
+python3 src/import-prospeccao.py --database /caminho/privado/handa.db brasil.pdf emergentes.pdf
+```
+
+As duas planilhas não fazem parte deste repositório. A importação é idempotente por nome; os artistas entram em **Prospecção**, com João como responsável. Estimativas de audiência e outros dados sem campo equivalente são guardados nas notas — não são estimativas financeiras da Handa.
+
+Após um backup, para retirar a demonstração de um banco já importado e reclassificar os 100 leads iniciais, execute `node scripts/reset-prospection.mjs /caminho/privado/handa.db /caminho/privado/mapa-de-tiers.json`. O mapa precisa definir um TIER A/B confirmado para cada planilha ou grupo de origem. As chaves de origem são `50 Targets Brasil` (grupos `Tier 1` a `Tier 4`) e `50 Targets Emergentes Brasil` (grupos `G1` a `G4`); use os valores `A` ou `B`.
+
+O mapa inicial usa `{"50 Targets Brasil":"A","50 Targets Emergentes Brasil":"B"}`. O filtro **Classificação na planilha** preserva o grupo original, separado do tier editável no CRM.

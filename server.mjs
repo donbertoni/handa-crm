@@ -1,0 +1,412 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
+import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
+import { hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
+import { clientIp, counters } from './src/request.mjs';
+import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
+
+const securityHeaders = {
+  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+};
+
+const publicFiles = new Map(Object.entries({
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.mjs': ['app.mjs', 'text/javascript; charset=utf-8'],
+  '/domain.mjs': ['domain.mjs', 'text/javascript; charset=utf-8'],
+  '/i18n.mjs': ['i18n.mjs', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+  '/icon-512.png': ['icon-512.png', 'image/png'],
+}));
+
+const bad = (message, field) => { throw new HttpError(400, message, {}, field); };
+const forbid = () => { throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.'); };
+const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); };
+const stageName = id => stages.find(([value]) => value === id)?.[1];
+const brazilDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
+  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier'];
+const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
+const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
+const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+function str(value, label, max = 250) {
+  if (typeof value !== 'string' || value.trim().length > max) bad('{field} inválido.', label);
+  return value.trim();
+}
+
+function integer(value, max, label, min = 0) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) bad('{field} inválido.', label);
+  return value;
+}
+
+function date(value, label) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) bad('{field} inválida.', label);
+  const parsed = new Date(value);
+  if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0, 10) !== value) bad('{field} inválida.', label);
+  return value;
+}
+
+async function body(req, maxBytes) {
+  const tooLarge = () => new HttpError(413, 'O tamanho da solicitação excede o limite permitido.');
+  if (Number(req.headers['content-length']) > maxBytes) throw tooLarge();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBytes) throw tooLarge();
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+    return data;
+  } catch {
+    bad('Dados inválidos.');
+  }
+}
+
+async function transaction(db, fn) {
+  if (db.inTransaction) return fn();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = await fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+async function api(db, user, method, path, input, locale) {
+  const dollars = value => {
+    if (typeof value !== 'string') return value;
+    try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
+  };
+  const manager = user.role === 'manager';
+  const getLead = async id => {
+    const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+    if (!row || (!manager && row.rep !== user.id)) missing();
+    return row;
+  };
+  const getRep = async id => {
+    if (!Number.isSafeInteger(id) || !await db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) {
+      bad('Responsável inválido.');
+    }
+    return id;
+  };
+  const log = (id, body) => db.prepare('INSERT INTO activity (lead, author, body) VALUES (?, ?, ?)').run(id, user.id, body);
+  const touch = id => db.prepare('UPDATE leads SET updated = ? WHERE id = ?').run(timestamp(), id);
+  const rate = async () => (await db.prepare('SELECT rate FROM settings WHERE id = 1').get()).rate;
+  const is = (verb, route) => method === verb && path === '/api/' + route;
+
+  if (is('GET', 'bootstrap')) {
+    const recoveries = await getRecoveries(db, user);
+    const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
+    for (const row of recoveries) commissionTotals[row.status] += row.commission;
+    return {
+      user,
+      reps: manager ? await db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
+      managers: manager ? await db.prepare("SELECT id, name FROM users WHERE role = 'manager' ORDER BY id").all() : [],
+      leads: (await (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
+        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id))).map(row => viewLead(row, manager)),
+      recoveries: recoveries.map(row => viewRecovery(row, user)),
+      commissionTotals,
+      rate: await rate(),
+    };
+  }
+  if (is('PATCH', 'settings')) {
+    if (!manager) forbid();
+    const value = integer(input.rate, 10000, 'Percentual');
+    await db.prepare('UPDATE settings SET rate = ? WHERE id = 1').run(value);
+    return { rate: value };
+  }
+
+  const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
+  if (match && !Number.isSafeInteger(Number(match[1]))) missing();
+  const stored = match ? await getLead(Number(match[1])) : null;
+  const old = stored ? viewLead(stored) : null;
+  if (old && method === 'GET') {
+    return {
+      lead: viewLead(stored, manager),
+      activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
+      recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
+      can_delete: !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
+    };
+  }
+  if (old && match[2] === 'activity' && method === 'POST') {
+    const note = str(input.note, 'Nota', 5000);
+    if (!note) bad('Escreva uma nota.');
+    return transaction(db, async () => {
+      await log(old.id, note);
+      await touch(old.id);
+      return { id: old.id };
+    });
+  }
+  if (is('POST', 'leads') || (old && !match[2] && method === 'PATCH')) {
+    const next = { ...old };
+    for (const field of leadFields) {
+      if (field in input) next[field] = input[field];
+    }
+    if (!manager && 'rep' in input && input.rep !== user.id) forbid();
+    next.rep = manager ? await getRep(next.rep) : user.id;
+    next.stage = input.stage ?? old?.stage ?? 'prospecting';
+    if (!stageName(next.stage)) bad('Etapa inválida.');
+    const values = leadFields.map(field => {
+      if (field === 'tracks' || field === 'estimate') {
+        const value = field === 'estimate' ? dollars(next[field]) : next[field];
+        return value == null ? null : integer(value, field === 'tracks' ? 1000000 : 1000000000000, 'Valor');
+      }
+      if (field === 'rep') return next.rep;
+      if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
+      if (field === 'tier') {
+        if (next.tier == null || next.tier === '') return null;
+        if (!tiers.some(([tier]) => tier === next.tier)) bad('Selecione TIER A ou TIER B.');
+        return next.tier;
+      }
+      return str(next[field] ?? '', labels[field] ?? 'Campo', ['notes', 'contact_note'].includes(field) ? 5000 : field === 'links' ? 2000 : 250);
+    });
+    if (!values[0]) bad('Informe o nome civil do artista.');
+    const email = values[leadFields.indexOf('email')];
+    if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
+    const stageChanged = next.stage !== old?.stage;
+    values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
+      stageChanged ? next.stage : stored.workflow_stage,
+      hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null);
+    return transaction(db, async () => {
+      if (stageChanged && old && !hasSignedContract(next.stage) &&
+          await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
+        throw new HttpError(409, 'Este artista já tem recebimentos e não pode sair das etapas com contrato assinado.');
+      }
+      const matchFields = ['name', 'artist', 'email'];
+      const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
+      const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
+      if (input.force !== true && changedIdentity) {
+        const possible = manager ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
+          : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
+        const duplicate = possible.find(other =>
+          (incoming.email && incoming.email === normalizeSearch(other.email)) ||
+          [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
+        if (duplicate) {
+          throw new HttpError(409, 'Já existe um artista parecido.', { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
+        }
+      }
+      const id = old ? old.id : (await db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
+        values.map(() => '?').join(',') + ') RETURNING id').get(...values)).id;
+      if (old) {
+        await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
+          ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
+        if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage));
+      } else {
+        await log(id, 'Lead cadastrado · ' + stageName(next.stage));
+      }
+      const savedNotes = values[leadFields.indexOf('notes')];
+      if (savedNotes && savedNotes !== old?.notes) await log(id, savedNotes);
+      const nextContact = values[leadFields.indexOf('next_contact')];
+      if (nextContact !== (old?.next_contact ?? null)) {
+        await log(id, nextContact ? 'Próximo contato agendado para ' + nextContact.split('-').reverse().join('/') + '.' : 'Próximo contato removido.');
+      }
+      return { id };
+    });
+  }
+  if (old && !match[2] && method === 'DELETE') {
+    if (await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
+      throw new HttpError(409, 'Este lead tem recebimentos e não pode ser excluído.');
+    }
+    await db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
+    return { id: old.id };
+  }
+
+  const recoveryMatch = path.match(/^\/api\/recoveries\/([1-9]\d*)$/);
+  if (is('POST', 'recoveries') || (recoveryMatch && method === 'PATCH')) {
+    if (!manager) forbid();
+    const existing = recoveryMatch ? await db.prepare('SELECT * FROM recoveries WHERE id = ?').get(Number(recoveryMatch[1])) : null;
+    if (recoveryMatch && !existing) missing();
+    const lead = await getLead(existing?.lead ?? integer(input.lead, Number.MAX_SAFE_INTEGER, 'Lead', 1));
+    const { stage, commission_rep } = viewLead(lead);
+    if (!existing && !hasSignedContract(stage)) bad('O contrato precisa estar assinado.');
+    const amount = integer(dollars(input.amount), 1000000000000, 'Valor em US$', 1);
+    const recovered = date(input.recovered, 'Data de recebimento');
+    const due = date(input.due, 'Data de vencimento');
+    const paidOn = date(input.paid_on, 'Data do pagamento') ?? (existing?.status === 'paid' ? existing.paid_on : null);
+    const reference = str(input.payment_reference ?? '', 'Referência da transação', 250) || null;
+    if (!statuses.some(([id]) => id === input.status)) bad('Status inválido.');
+    if (input.status !== 'expected' && !recovered) bad('Informe a data de recebimento.');
+    const parts = Object.fromEntries(brazilDay.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    const today = [parts.year, parts.month, parts.day].join('-');
+    if (recovered && recovered > today) bad('A data em que a Handa recebeu não pode ser futura.');
+    if (recovered && input.status === 'expected') bad('Use Pendente ou Pago quando a Handa já recebeu o valor.');
+    if (due && recovered && due < recovered) bad('A previsão de pagamento não pode ser anterior à data do recebimento.');
+    if (input.status === 'paid') {
+      if (!paidOn && existing?.status !== 'paid') bad('Informe a data do pagamento da comissão.');
+      if (paidOn && paidOn > today) bad('A data do pagamento da comissão não pode ser futura.');
+      if (paidOn && paidOn < recovered) bad('A data do pagamento da comissão não pode ser anterior à data do recebimento.');
+    }
+    return transaction(db, async () => {
+      const payment = input.status === 'paid' ? [paidOn, reference] : [null, null];
+      const other = existing?.id ?? 0;
+      if (payment[1] && await db.prepare('SELECT 1 FROM recoveries WHERE payment_reference = ? AND id != ?').get(payment[1], other)) {
+        throw new HttpError(409, 'Esta referência de transação já pertence a outro recebimento.');
+      }
+      if (input.force !== true && (!existing || amount !== existing.amount || recovered !== existing.recovered) &&
+        await db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS NOT DISTINCT FROM ? AND id != ?').get(lead.id, amount, recovered, other)) {
+        throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
+      }
+      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+        .get(lead.id, commission_rep, amount, recovered, due, input.status, await rate(), ...payment)).id;
+      if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
+        .run(amount, recovered, due, input.status, ...payment, id);
+      await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
+      const rank = value => stages.findIndex(([key]) => key === value);
+      let next = stage;
+      if (!existing && stage === 'commission_paid' && input.status === 'pending') {
+        next = 'recovered';
+      } else if (hasSignedContract(stage) && recovered && rank(stage) < rank('commission_paid')) {
+        if (input.status === 'paid' &&
+            !await db.prepare("SELECT 1 FROM recoveries WHERE lead = ? AND status <> 'paid'").get(lead.id)) {
+          next = 'commission_paid';
+        } else if (rank(stage) < rank('recovered')) {
+          next = 'recovered';
+        }
+      }
+      if (next !== stage) {
+        await db.prepare('UPDATE leads SET stage = ?, workflow_stage = ?, updated = ? WHERE id = ?')
+          .run(legacyStageFor(next), next, timestamp(), lead.id);
+        await log(lead.id, 'Etapa atualizada automaticamente: ' + stageName(stage) + ' → ' + stageName(next));
+      } else {
+        await touch(lead.id);
+      }
+      return { id };
+    });
+  }
+  missing();
+}
+
+export function createApp(store, {
+  trustProxy = process.env.TRUST_PROXY === '1',
+  maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
+} = {}) {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
+  const login = createLogin(trustProxy);
+  const apiRequests = counters(5 * 60 * 1000);
+  let sqliteQueue = Promise.resolve();
+  function withDatabase(work, write) {
+    if (store.withConnection) return store.withConnection(work, write);
+    const result = sqliteQueue.then(() => work(store));
+    sqliteQueue = result.catch(() => {});
+    return result;
+  }
+  const staticRoot = process.env.HANDA_BUILD_DIR
+    ? resolve(process.env.HANDA_BUILD_DIR)
+    : new URL('./dist/', import.meta.url);
+  return createServer(async (req, res) => {
+    let locale = preferredLocale(req.headers['accept-language']);
+    for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
+    const send = (status, data, cookie) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Language': locale, 'Cache-Control': 'no-store',
+        ...([413, 429].includes(status) ? { Connection: 'close' } : {}),
+        ...(cookie ? { 'Set-Cookie': cookie } : {}) });
+      res.end(JSON.stringify(data));
+    };
+    try {
+      const path = new URL(req.url, 'http://localhost').pathname;
+      const { method } = req;
+      if (path === '/healthz' && method === 'GET') {
+        try {
+          if (store.ping) await store.ping();
+          else await withDatabase(db => db.prepare('SELECT 1').get());
+          return send(200, { ok: true });
+        } catch {
+          return send(503, { ok: false });
+        }
+      }
+      if (path.startsWith('/api/')) {
+        const ip = clientIp(req, trustProxy);
+        if (apiRequests.count(ip, Date.now()) >= 300) {
+          throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
+        }
+        const hasBody = ['POST', 'PATCH'].includes(method);
+        if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          throw new HttpError(415, 'Envie os dados em formato JSON.');
+        }
+        const input = hasBody ? await body(req, maxBodyBytes) : {};
+        if (path === '/api/login' && method === 'POST') {
+          const result = await login(withDatabase, req, input, ip);
+          locale = result.user.locale ?? locale;
+          return send(200, { user: result.user }, result.cookie);
+        }
+        const result = await withDatabase(async db => {
+          const session = await readSession(db, req);
+          if (path === '/api/logout' && method === 'POST') {
+            return [200, {}, await logout(db, req, session, trustProxy)];
+          }
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          const { user } = session;
+          locale = user.locale ?? locale;
+          if (path === '/api/session' && method === 'GET') return [200, { user }];
+          if (path === '/api/locale' && method === 'PATCH') {
+            if (!locales.includes(input.locale)) bad('Idioma inválido.');
+            await db.prepare('UPDATE users SET locale = ? WHERE id = ?').run(input.locale, user.id);
+            locale = input.locale;
+            return [200, { locale }];
+          }
+          if (path === '/api/change-password' && method === 'POST') {
+            const result = await changeInitialPassword(db, req, user, input, trustProxy);
+            return [200, { user: result.user }, result.cookie];
+          }
+          if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (path === '/api/users' || path.startsWith('/api/users/')) {
+            return [path === '/api/users' && method === 'POST' ? 201 : 200, await manageUsers(db, user, method, path, input)];
+          }
+          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
+        }, ['POST', 'PATCH', 'DELETE'].includes(method));
+        return send(...result);
+      }
+      const file = publicFiles.get(path);
+      if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
+      const bytes = await readFile(typeof staticRoot === 'string' ? resolve(staticRoot, file[0]) : new URL(file[0], staticRoot));
+      res.writeHead(200, { 'Content-Type': file[1], 'Content-Length': bytes.length });
+      res.end(method === 'HEAD' ? undefined : bytes);
+    } catch (error) {
+      if (!(error instanceof HttpError)) console.error('Falha interna:', error.code ?? error.name);
+      const key = error.messageKey ?? 'Não foi possível concluir a ação.';
+      const values = error.field ? { field: translate(locale, error.field) } : {};
+      send(error.status ?? 500, { error: translate(locale, key, values), code: errorCode(key), ...error.details });
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const port = Number(process.env.PORT ?? 3000);
+  const host = process.env.HOST ?? '127.0.0.1';
+  let store;
+  if (process.env.DATABASE_URL) {
+    const { bootstrapPostgres, openPostgres } = await import('./src/postgres.mjs');
+    store = await openPostgres(process.env.DATABASE_URL);
+    try {
+      await bootstrapPostgres(store, process.env.INITIAL_MANAGER_EMAIL, process.env.INITIAL_MANAGER_PASSWORD);
+    } catch (error) {
+      await store.close();
+      throw error;
+    }
+  } else {
+    const dbPath = resolve(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
+    store = openDb(dbPath);
+    const credentials = bootstrapManager(store, process.env.HANDA_INITIAL_CREDENTIALS ?? dbPath + '.initial-credentials.txt', process.env.HANDA_MANAGER_EMAIL);
+    if (credentials) console.log('Arquivo privado de credenciais iniciais: ' + credentials);
+  }
+  createApp(store).listen(port, host, () => console.log('Handa CRM em http://' + host + ':' + port));
+}
