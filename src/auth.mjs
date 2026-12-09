@@ -51,27 +51,27 @@ function cookieToken(req) {
 const readUser = (db, id) => db.prepare('SELECT ' + publicFields + ' FROM users WHERE id = ?').get(id);
 const revoke = (db, id) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
 
-function issueSession(db, req, userId, trustProxy) {
+async function issueSession(db, req, userId, trustProxy) {
   const token = randomBytes(32).toString('base64url');
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(digest(token), userId, Date.now() + lifetime);
+  await db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(digest(token), userId, Date.now() + lifetime);
   return sessionCookie(req, token, lifetime / 1000, trustProxy);
 }
 
-export function readSession(db, req) {
+export async function readSession(db, req) {
   const token = cookieToken(req);
   if (!token || !/^[a-zA-Z0-9_-]{43}$/.test(token)) return null;
   const tokenHash = digest(token);
-  const user = db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change
+  const user = await db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`).get(tokenHash, Date.now());
   return user ? { user, tokenHash } : null;
 }
 
-export function createLogin(db, trustProxy) {
+export function createLogin(trustProxy) {
   const windowMs = 15 * 60 * 1000;
   const sources = counters(windowMs);
   const accounts = counters(windowMs);
-  return async (req, data, ip) => {
+  return async (db, req, data, ip) => {
     const email = typeof data.email === 'string' ? data.email.trim().toLowerCase().slice(0, 254) : '';
     const password = typeof data.password === 'string' && data.password.length <= 128 ? data.password : '';
     const now = Date.now();
@@ -79,38 +79,38 @@ export function createLogin(db, trustProxy) {
     if (sources.count(ip, now) >= 120 || accounts.count(accountKey, now) >= 5) {
       throw new HttpError(429, 'Muitas tentativas de login. Aguarde 15 minutos e tente novamente.');
     }
-    const before = db.prepare('SELECT id, password_hash FROM users WHERE email = ? AND active = 1').get(email);
+    const before = await db.prepare('SELECT id, password_hash FROM users WHERE email = ? AND active = 1').get(email);
     const ok = await verifyPassword(password, before?.password_hash);
-    const after = before && db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
+    const after = before && await db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
     if (!ok || !after) throw new HttpError(401, 'E-mail ou senha inválidos.');
     accounts.clear(accountKey);
     sources.undo(ip);
-    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
-    return { user: readUser(db, after.id), cookie: issueSession(db, req, after.id, trustProxy) };
+    await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
+    return { user: await readUser(db, after.id), cookie: await issueSession(db, req, after.id, trustProxy) };
   };
 }
 
-export function logout(db, req, session, trustProxy) {
-  if (session) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.tokenHash);
+export async function logout(db, req, session, trustProxy) {
+  if (session) await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.tokenHash);
   return sessionCookie(req, '', 0, trustProxy);
 }
 
-export function changeInitialPassword(db, req, user, { password }, trustProxy) {
+export async function changeInitialPassword(db, req, user, { password }, trustProxy) {
   if (!user.must_change) throw new HttpError(409, 'A troca inicial de senha já foi concluída.');
   if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
     throw new HttpError(400, 'Escolha uma senha com 12 a 128 caracteres.');
   }
-  const old = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id).password_hash;
+  const old = (await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id)).password_hash;
   const [salt, hash] = old.split(':');
   if (timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(hash, 'hex'))) {
     throw new HttpError(400, 'A nova senha deve ser diferente da senha temporária.');
   }
-  db.prepare('UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ?').run(hashPassword(password), user.id);
-  revoke(db, user.id);
-  return { user: readUser(db, user.id), cookie: issueSession(db, req, user.id, trustProxy) };
+  await db.prepare('UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ?').run(hashPassword(password), user.id);
+  await revoke(db, user.id);
+  return { user: await readUser(db, user.id), cookie: await issueSession(db, req, user.id, trustProxy) };
 }
 
-export function manageUsers(db, manager, method, path, input) {
+export async function manageUsers(db, manager, method, path, input) {
   if (manager.role !== 'manager') throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
   if (path === '/api/users' && method === 'GET') {
     return db.prepare('SELECT ' + publicFields + ' FROM users ORDER BY name').all();
@@ -120,30 +120,30 @@ export function manageUsers(db, manager, method, path, input) {
     if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
     const email = normalizeEmail(input.email);
     if (!['rep', 'manager'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
-    if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    if (await db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     const password = temporary();
-    const { lastInsertRowid } = db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)
-      VALUES (?, ?, ?, 1, ?, 1)`).run(name, email, input.role, hashPassword(password));
-    return { user: readUser(db, lastInsertRowid), temporaryPassword: password };
+    const { id } = await db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)
+      VALUES (?, ?, ?, 1, ?, 1) RETURNING id`).get(name, email, input.role, hashPassword(password));
+    return { user: await readUser(db, id), temporaryPassword: password };
   }
   const match = path.match(/^\/api\/users\/([1-9]\d*)(?:\/(reset-password))?$/);
   if (!match || !Number.isSafeInteger(Number(match[1]))) throw new HttpError(404, 'Usuário não encontrado.');
-  const target = readUser(db, Number(match[1]));
+  const target = await readUser(db, Number(match[1]));
   if (!target) throw new HttpError(404, 'Usuário não encontrado.');
   if (target.id === manager.id) throw new HttpError(400, 'Não é possível alterar sua própria conta por aqui.');
   if (!match[2] && method === 'PATCH' && input.active === false) {
-    db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(target.id);
-    revoke(db, target.id);
-    return { user: readUser(db, target.id) };
+    await db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(target.id);
+    await revoke(db, target.id);
+    return { user: await readUser(db, target.id) };
   }
   if (match[2] && method === 'POST') {
     const email = normalizeEmail(input.email ?? target.email);
-    if (db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    if (await db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     const password = temporary();
-    db.prepare('UPDATE users SET email = ?, active = 1, password_hash = ?, must_change = 1 WHERE id = ?')
+    await db.prepare('UPDATE users SET email = ?, active = 1, password_hash = ?, must_change = 1 WHERE id = ?')
       .run(email, hashPassword(password), target.id);
-    revoke(db, target.id);
-    return { user: readUser(db, target.id), temporaryPassword: password };
+    await revoke(db, target.id);
+    return { user: await readUser(db, target.id), temporaryPassword: password };
   }
   throw new HttpError(404, 'Ação de usuário não encontrada.');
 }

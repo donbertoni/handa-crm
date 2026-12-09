@@ -43,6 +43,17 @@ Exemplo de cron diário (ajuste os caminhos absolutos para o host):
 0 3 * * * HANDA_DB=/srv/handa/data/handa.db BACKUP_DIR=/srv/handa/backups BACKUP_RETENTION=7 /usr/bin/node /srv/handa/app/scripts/backup.mjs
 ```
 
+## Render e Supabase
+
+1. Crie um projeto no plano Free do Supabase e guarde a URL PostgreSQL do **Session pooler** (modo sessão, IPv4) com a senha do banco e TLS. Essa URL é um segredo do servidor; não use a chave pública da API do Supabase. O CRM usa o schema privado `handa` e não precisa expô-lo na API do Supabase.
+2. Antes do primeiro deploy, copie um SQLite privado, sem dados fictícios e com os leads iniciais classificados. Defina `DATABASE_URL` por um canal privado e rode `node scripts/migrate-sqlite-to-pg.mjs /caminho/privado/handa.db`. A cópia preserva IDs, hashes, leads, atividades, recebimentos e configurações, mas não sessões. O destino deve estar vazio; repetir o mesmo snapshot é seguro. Quem já tinha conta mantém a senha e precisa entrar de novo.
+3. Crie uma conta Render e autorize o acesso ao repositório no GitHub. No Render, crie um Blueprint usando `render.yaml`, confirme o plano Free e preencha `DATABASE_URL` com o mesmo segredo. O Render fornece `PORT` e termina o HTTPS; deixe a porta do Node acessível somente por esse proxy. Abra a URL HTTPS fornecida pelo Render; `/healthz` verifica a conexão com o banco sem retornar dados.
+4. Se for começar com PostgreSQL vazio **sem** migrar uma base real, defina `INITIAL_MANAGER_EMAIL` e `INITIAL_MANAGER_PASSWORD` (12–128 caracteres) no Render antes do primeiro deploy. Essas variáveis só são usadas se não houver usuários. A senha inicial deve ser trocada no primeiro login; depois, remova as duas variáveis do serviço.
+
+Com `DATABASE_URL`, `node scripts/backup.mjs` exporta um snapshot JSON consistente do CRM. O arquivo inclui dados pessoais e hashes; guarde-o em um diretório privado fora do Render. Para testar uma restauração em outro banco PostgreSQL **vazio**, use `node scripts/migrate-sqlite-to-pg.mjs /caminho/privado/snapshot.json --restore-json`, com a URL desse banco.
+
+O Render Free pode suspender o app quando ocioso; o primeiro acesso depois disso pode demorar. O workflow de ping usa a variável de repositório `APP_URL` (por exemplo, a URL HTTPS do Render, sem credenciais) e não faz login. Em repositórios **privados**, a agenda não inicia um runner: a cada 14 minutos seriam aproximadamente 3.100 execuções mensais, acima das 2.000 min incluídas no GitHub Free. O disparo manual continua disponível. Em repositórios públicos, a agenda usa os runners padrão gratuitos; o cron do GitHub pode atrasar ou pular execuções e não garante que o Render permaneça ativo.
+
 ## Importação privada de planilhas
 
 O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado autorizado:

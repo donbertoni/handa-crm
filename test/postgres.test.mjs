@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { importSnapshot, snapshot } from '../scripts/migrate-sqlite-to-pg.mjs';
+import { createApp } from '../server.mjs';
+import { hashPassword } from '../src/auth.mjs';
+import { openDb } from '../src/db.mjs';
+import { bootstrapPostgres, openPostgres } from '../src/postgres.mjs';
+
+const url = process.env.HANDA_TEST_DATABASE_URL;
+const migrationUrl = process.env.HANDA_TEST_MIGRATION_URL;
+function localFixture(value) {
+  const parsed = new URL(value);
+  assert.equal(parsed.hostname, '127.0.0.1');
+  assert.match(parsed.pathname, /fixture$/);
+  return value;
+}
+
+test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip: !url }, async t => {
+  const store = await openPostgres(localFixture(url));
+  const server = createApp(store).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await store.close(); });
+  assert.equal(await store.withConnection(db => db.prepare('SELECT 1 FROM users LIMIT 1').get()), undefined);
+  const email = 'manager@example.test';
+  const initial = 'senha temporária da fixture';
+  await bootstrapPostgres(store, email, initial);
+  await bootstrapPostgres(store);
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const health = await fetch(base + '/healthz');
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true });
+  async function call(path, { body, method = body ? 'POST' : 'GET', cookie, status = 200 } = {}) {
+    const res = await fetch(base + '/api/' + path, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: body && JSON.stringify(body),
+    });
+    const result = await res.json();
+    assert.equal(res.status, status, JSON.stringify(result));
+    return { result, cookie: res.headers.get('set-cookie')?.split(';')[0] };
+  }
+  const first = await call('login', { body: { email, password: initial } });
+  await call('bootstrap', { cookie: first.cookie, status: 403 });
+  const { cookie } = await call('change-password', { cookie: first.cookie, body: { password: 'senha definitiva da fixture' } });
+  const { result: user } = await call('users', { cookie, body: { role: 'rep', name: 'Rep teste', email: 'rep@example.test' }, status: 201 });
+  const { result: lead } = await call('leads', { cookie, body: { name: 'Artista Postgres', rep: user.user.id, stage: 'signed', tier: 'A' }, status: 201 });
+  const body = { lead: lead.id, amount: 999999999999, status: 'pending', recovered: '2024-02-01' };
+  await call('recoveries', { cookie, body, status: 201 });
+  await call('recoveries', { cookie, body, status: 409 });
+  const { result: overview } = await call('bootstrap', { cookie });
+  assert.equal(overview.leads[0].commission_rep, user.user.id);
+  assert.equal(overview.recoveries[0].amount, body.amount);
+  assert.equal(overview.commissionTotals.pending, 100000000000);
+  const { result: detail } = await call('leads/' + lead.id, { cookie });
+  assert.equal(detail.activity[0].authorName, 'João Bertoni');
+});
+
+test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequências', { skip: !migrationUrl }, async t => {
+  const store = await openPostgres(localFixture(migrationUrl));
+  const db = openDb(':memory:');
+  t.after(async () => { db.close(); await store.close(); });
+  db.prepare('UPDATE users SET email = ?, password_hash = ?, active = 1 WHERE id = 1').run('move@example.test', hashPassword('senha da migração'));
+  db.exec("INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, tier) VALUES (109, 'Artista migrado', '', '', '', '', '', '', '', '', '', 1, '', 'new', 'B')");
+  const data = await snapshot(db);
+  assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0 });
+  assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
+  const restored = await store.withConnection(snapshot);
+  assert.equal(JSON.stringify(restored), JSON.stringify(data));
+  const userId = await store.withConnection(async conn => (await conn.prepare("INSERT INTO users (name, role) VALUES ('Outro usuário', 'rep') RETURNING id").get()).id, true);
+  assert.equal(userId, 2);
+  await assert.rejects(importSnapshot(store, { ...data, leads: [] }), /não está vazio/);
+});

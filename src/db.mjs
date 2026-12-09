@@ -165,13 +165,13 @@ function seed(db) {
   recover.run(11, 4, 420000, '-3 days', '+18 days', 'pending');
 }
 
-export function getRecoveries(db, user) {
-  return db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference,
+export async function getRecoveries(db, user) {
+  const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference,
     COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
     FROM recoveries r JOIN leads l ON l.id = r.lead
     ${user.role === 'manager' ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
-    .all(...(user.role === 'manager' ? [] : [user.id]))
-    .map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
+    .all(...(user.role === 'manager' ? [] : [user.id]));
+  return rows.map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
 }
 
 export function viewRecovery({ follow_up_rep, ...row }, user) {

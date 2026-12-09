@@ -37,6 +37,7 @@ const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'dis
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier'];
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
+const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 
 function str(value, label, max = 250) {
   if (typeof value !== 'string' || value.trim().length > max) bad(label + ' inválido.');
@@ -75,10 +76,11 @@ async function body(req, maxBytes) {
   }
 }
 
-function transaction(db, fn) {
+async function transaction(db, fn) {
+  if (db.inTransaction) return fn();
   db.exec('BEGIN IMMEDIATE');
   try {
-    const result = fn();
+    const result = await fn();
     db.exec('COMMIT');
     return result;
   } catch (error) {
@@ -87,64 +89,64 @@ function transaction(db, fn) {
   }
 }
 
-function api(db, user, method, path, input) {
+async function api(db, user, method, path, input) {
   const manager = user.role === 'manager';
-  const getLead = id => {
-    const row = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  const getLead = async id => {
+    const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
     if (!row || (!manager && row.rep !== user.id)) missing();
     return row;
   };
-  const getRep = id => {
-    if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) {
+  const getRep = async id => {
+    if (!Number.isSafeInteger(id) || !await db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) {
       bad('Responsável inválido.');
     }
     return id;
   };
   const log = (id, body) => db.prepare('INSERT INTO activity (lead, author, body) VALUES (?, ?, ?)').run(id, user.id, body);
-  const touch = id => db.prepare('UPDATE leads SET updated = CURRENT_TIMESTAMP WHERE id = ?').run(id);
-  const rate = () => db.prepare('SELECT rate FROM settings WHERE id = 1').get().rate;
+  const touch = id => db.prepare('UPDATE leads SET updated = ? WHERE id = ?').run(timestamp(), id);
+  const rate = async () => (await db.prepare('SELECT rate FROM settings WHERE id = 1').get()).rate;
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
   if (is('GET', 'bootstrap')) {
-    const recoveries = getRecoveries(db, user);
+    const recoveries = await getRecoveries(db, user);
     const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
     for (const row of recoveries) commissionTotals[row.status] += row.commission;
     return {
       user,
-      reps: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
-      managers: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'manager' ORDER BY id").all() : [],
-      leads: (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
-        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id)).map(row => viewLead(row, manager)),
+      reps: manager ? await db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
+      managers: manager ? await db.prepare("SELECT id, name FROM users WHERE role = 'manager' ORDER BY id").all() : [],
+      leads: (await (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
+        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id))).map(row => viewLead(row, manager)),
       recoveries: recoveries.map(row => viewRecovery(row, user)),
       commissionTotals,
-      rate: rate(),
+      rate: await rate(),
     };
   }
   if (is('PATCH', 'settings')) {
     if (!manager) forbid();
     const value = integer(input.rate, 10000, 'Percentual');
-    db.prepare('UPDATE settings SET rate = ? WHERE id = 1').run(value);
+    await db.prepare('UPDATE settings SET rate = ? WHERE id = 1').run(value);
     return { rate: value };
   }
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
   if (match && !Number.isSafeInteger(Number(match[1]))) missing();
-  const stored = match ? getLead(Number(match[1])) : null;
+  const stored = match ? await getLead(Number(match[1])) : null;
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
       lead: viewLead(stored, manager),
-      activity: db.prepare('SELECT a.*, u.name AS authorName FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
-      recoveries: getRecoveries(db, user).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
-      can_delete: !db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
+      activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
+      recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
+      can_delete: !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
     };
   }
   if (old && match[2] === 'activity' && method === 'POST') {
     const note = str(input.note, 'Nota', 5000);
     if (!note) bad('Escreva uma nota.');
-    return transaction(db, () => {
-      log(old.id, note);
-      touch(old.id);
+    return transaction(db, async () => {
+      await log(old.id, note);
+      await touch(old.id);
       return { id: old.id };
     });
   }
@@ -154,7 +156,7 @@ function api(db, user, method, path, input) {
       if (field in input) next[field] = input[field];
     }
     if (!manager && 'rep' in input && input.rep !== user.id) forbid();
-    next.rep = manager ? getRep(next.rep) : user.id;
+    next.rep = manager ? await getRep(next.rep) : user.id;
     next.stage = input.stage ?? old?.stage ?? 'prospecting';
     if (!stageName(next.stage)) bad('Etapa inválida.');
     const values = leadFields.map(field => {
@@ -177,17 +179,17 @@ function api(db, user, method, path, input) {
     values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
       stageChanged ? next.stage : stored.workflow_stage,
       hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null);
-    return transaction(db, () => {
+    return transaction(db, async () => {
       if (stageChanged && old && !hasSignedContract(next.stage) &&
-          db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
+          await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
         throw new HttpError(409, 'Este artista já tem recebimentos e não pode sair das etapas com contrato assinado.');
       }
       const matchFields = ['name', 'artist', 'email'];
       const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
       const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
       if (input.force !== true && changedIdentity) {
-        const possible = manager ? db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
-          : db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
+        const possible = manager ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
+          : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
         const duplicate = possible.find(other =>
           (incoming.email && incoming.email === normalizeSearch(other.email)) ||
           [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
@@ -195,38 +197,38 @@ function api(db, user, method, path, input) {
           throw new HttpError(409, 'Já existe um artista parecido.', { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
         }
       }
-      const id = old ? old.id : Number(db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
-        values.map(() => '?').join(',') + ')').run(...values).lastInsertRowid);
+      const id = old ? old.id : (await db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
+        values.map(() => '?').join(',') + ') RETURNING id').get(...values)).id;
       if (old) {
-        db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
-          ', updated = CURRENT_TIMESTAMP WHERE id = ?').run(...values, id);
-        if (stageChanged) log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage));
+        await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
+          ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
+        if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage));
       } else {
-        log(id, 'Lead cadastrado · ' + stageName(next.stage));
+        await log(id, 'Lead cadastrado · ' + stageName(next.stage));
       }
       const savedNotes = values[leadFields.indexOf('notes')];
-      if (savedNotes && savedNotes !== old?.notes) log(id, savedNotes);
+      if (savedNotes && savedNotes !== old?.notes) await log(id, savedNotes);
       const nextContact = values[leadFields.indexOf('next_contact')];
       if (nextContact !== (old?.next_contact ?? null)) {
-        log(id, nextContact ? 'Próximo contato agendado para ' + nextContact.split('-').reverse().join('/') + '.' : 'Próximo contato removido.');
+        await log(id, nextContact ? 'Próximo contato agendado para ' + nextContact.split('-').reverse().join('/') + '.' : 'Próximo contato removido.');
       }
       return { id };
     });
   }
   if (old && !match[2] && method === 'DELETE') {
-    if (db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
+    if (await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
       throw new HttpError(409, 'Este lead tem recebimentos e não pode ser excluído.');
     }
-    db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
+    await db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
     return { id: old.id };
   }
 
   const recoveryMatch = path.match(/^\/api\/recoveries\/([1-9]\d*)$/);
   if (is('POST', 'recoveries') || (recoveryMatch && method === 'PATCH')) {
     if (!manager) forbid();
-    const existing = recoveryMatch ? db.prepare('SELECT * FROM recoveries WHERE id = ?').get(Number(recoveryMatch[1])) : null;
+    const existing = recoveryMatch ? await db.prepare('SELECT * FROM recoveries WHERE id = ?').get(Number(recoveryMatch[1])) : null;
     if (recoveryMatch && !existing) missing();
-    const lead = getLead(existing?.lead ?? integer(input.lead, Number.MAX_SAFE_INTEGER, 'Lead', 1));
+    const lead = await getLead(existing?.lead ?? integer(input.lead, Number.MAX_SAFE_INTEGER, 'Lead', 1));
     if (!existing && !hasSignedContract(viewLead(lead).stage)) bad('O contrato precisa estar assinado.');
     const amount = integer(input.amount, 1000000000000, 'Valor em US$', 1);
     const recovered = date(input.recovered, 'Data de recebimento');
@@ -245,35 +247,42 @@ function api(db, user, method, path, input) {
       if (paidOn && paidOn > today) bad('A data do pagamento da comissão não pode ser futura.');
       if (paidOn && paidOn < recovered) bad('A data do pagamento da comissão não pode ser anterior à data do recebimento.');
     }
-    return transaction(db, () => {
+    return transaction(db, async () => {
       const payment = input.status === 'paid' ? [paidOn, reference] : [null, null];
       const other = existing?.id ?? 0;
-      if (payment[1] && db.prepare('SELECT 1 FROM recoveries WHERE payment_reference = ? AND id != ?').get(payment[1], other)) {
+      if (payment[1] && await db.prepare('SELECT 1 FROM recoveries WHERE payment_reference = ? AND id != ?').get(payment[1], other)) {
         throw new HttpError(409, 'Esta referência de transação já pertence a outro recebimento.');
       }
       if (input.force !== true && (!existing || amount !== existing.amount || recovered !== existing.recovered) &&
-        db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS ? AND id != ?').get(lead.id, amount, recovered, other)) {
+        await db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS NOT DISTINCT FROM ? AND id != ?').get(lead.id, amount, recovered, other)) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
-      const id = existing ? existing.id : Number(db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(lead.id, viewLead(lead).commission_rep, amount, recovered, due, input.status, rate(), ...payment).lastInsertRowid);
-      if (existing) db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
+      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+        .get(lead.id, viewLead(lead).commission_rep, amount, recovered, due, input.status, await rate(), ...payment)).id;
+      if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
-      log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
-      touch(lead.id);
+      await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
+      await touch(lead.id);
       return { id };
     });
   }
   missing();
 }
 
-export function createApp(db, {
+export function createApp(store, {
   trustProxy = process.env.TRUST_PROXY === '1',
   maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
-  const login = createLogin(db, trustProxy);
+  const login = createLogin(trustProxy);
   const apiRequests = counters(5 * 60 * 1000);
+  let sqliteQueue = Promise.resolve();
+  function withDatabase(work, write) {
+    if (store.withConnection) return store.withConnection(work, write);
+    const result = sqliteQueue.then(() => work(store));
+    sqliteQueue = result.catch(() => {});
+    return result;
+  }
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
@@ -288,6 +297,15 @@ export function createApp(db, {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
       const { method } = req;
+      if (path === '/healthz' && method === 'GET') {
+        try {
+          if (store.ping) await store.ping();
+          else await withDatabase(db => db.prepare('SELECT 1').get());
+          return send(200, { ok: true });
+        } catch {
+          return send(503, { ok: false });
+        }
+      }
       if (path.startsWith('/api/')) {
         const ip = clientIp(req, trustProxy);
         if (apiRequests.count(ip, Date.now()) >= 300) {
@@ -298,26 +316,29 @@ export function createApp(db, {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
         const input = hasBody ? await body(req, maxBodyBytes) : {};
-        if (path === '/api/login' && method === 'POST') {
-          const result = await login(req, input, ip);
-          return send(200, { user: result.user }, result.cookie);
-        }
-        const session = readSession(db, req);
-        if (path === '/api/logout' && method === 'POST') {
-          return send(200, {}, logout(db, req, session, trustProxy));
-        }
-        if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
-        const { user } = session;
-        if (path === '/api/session' && method === 'GET') return send(200, { user });
-        if (path === '/api/change-password' && method === 'POST') {
-          const result = changeInitialPassword(db, req, user, input, trustProxy);
-          return send(200, { user: result.user }, result.cookie);
-        }
-        if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
-        if (path === '/api/users' || path.startsWith('/api/users/')) {
-          return send(path === '/api/users' && method === 'POST' ? 201 : 200, manageUsers(db, user, method, path, input));
-        }
-        return send(method === 'POST' ? 201 : 200, api(db, user, method, path, input));
+        const result = await withDatabase(async db => {
+          if (path === '/api/login' && method === 'POST') {
+            const result = await login(db, req, input, ip);
+            return [200, { user: result.user }, result.cookie];
+          }
+          const session = await readSession(db, req);
+          if (path === '/api/logout' && method === 'POST') {
+            return [200, {}, await logout(db, req, session, trustProxy)];
+          }
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          const { user } = session;
+          if (path === '/api/session' && method === 'GET') return [200, { user }];
+          if (path === '/api/change-password' && method === 'POST') {
+            const result = await changeInitialPassword(db, req, user, input, trustProxy);
+            return [200, { user: result.user }, result.cookie];
+          }
+          if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (path === '/api/users' || path.startsWith('/api/users/')) {
+            return [path === '/api/users' && method === 'POST' ? 201 : 200, await manageUsers(db, user, method, path, input)];
+          }
+          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input)];
+        }, ['POST', 'PATCH', 'DELETE'].includes(method));
+        return send(...result);
       }
       const file = publicFiles.get(path);
       if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
@@ -325,7 +346,7 @@ export function createApp(db, {
       res.writeHead(200, { 'Content-Type': file[1], 'Content-Length': bytes.length });
       res.end(method === 'HEAD' ? undefined : bytes);
     } catch (error) {
-      if (!(error instanceof HttpError)) console.error(error);
+      if (!(error instanceof HttpError)) console.error('Falha interna:', error.code ?? error.name);
       send(error.status ?? 500, { error: error.status ? error.message : 'Não foi possível concluir a ação.', ...error.details });
     }
   });
@@ -334,9 +355,21 @@ export function createApp(db, {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? '127.0.0.1';
-  const dbPath = resolve(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
-  const db = openDb(dbPath);
-  const credentials = bootstrapManager(db, process.env.HANDA_INITIAL_CREDENTIALS ?? dbPath + '.initial-credentials.txt', process.env.HANDA_MANAGER_EMAIL);
-  if (credentials) console.log('Arquivo privado de credenciais iniciais: ' + credentials);
-  createApp(db).listen(port, host, () => console.log('Handa CRM em http://' + host + ':' + port));
+  let store;
+  if (process.env.DATABASE_URL) {
+    const { bootstrapPostgres, openPostgres } = await import('./src/postgres.mjs');
+    store = await openPostgres(process.env.DATABASE_URL);
+    try {
+      await bootstrapPostgres(store, process.env.INITIAL_MANAGER_EMAIL, process.env.INITIAL_MANAGER_PASSWORD);
+    } catch (error) {
+      await store.close();
+      throw error;
+    }
+  } else {
+    const dbPath = resolve(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
+    store = openDb(dbPath);
+    const credentials = bootstrapManager(store, process.env.HANDA_INITIAL_CREDENTIALS ?? dbPath + '.initial-credentials.txt', process.env.HANDA_MANAGER_EMAIL);
+    if (credentials) console.log('Arquivo privado de credenciais iniciais: ' + credentials);
+  }
+  createApp(store).listen(port, host, () => console.log('Handa CRM em http://' + host + ':' + port));
 }
