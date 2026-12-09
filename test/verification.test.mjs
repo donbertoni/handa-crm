@@ -160,6 +160,31 @@ test('rights lookup never sends a lead legal name as a fallback', async () => {
   assert.deepEqual(requests, []);
 });
 
+test('MusicBrainz worker uses the saved artist MBID instead of searching the stage name', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const link = 'https://musicbrainz.org/artist/' + id;
+  db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES ('Private Legal Name', 'Stage Name', '', '', 'BR', '', '', '', ?, '', 1, '', 'new')`).run(link);
+  let clock = Date.UTC(2026, 0, 1);
+  const requests = [];
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now: () => clock,
+    wait: async ms => { clock += ms; },
+    request: async input => {
+      const url = new URL(input);
+      requests.push(url.pathname);
+      if (url.pathname.endsWith('/artist')) return Response.json({ artists: [] });
+      if (url.pathname.endsWith('/release-group')) return Response.json({ 'release-group-count': 0 });
+      return Response.json({ ipis: ['00000000001'] });
+    },
+  });
+  const agent = createVerification({ adapters, read: fn => fn(db), write: fn => fn(db), now: () => clock });
+  assert.equal(await agent.tick(), true);
+  assert.deepEqual(requests, ['/ws/2/release-group', '/ws/2/artist/' + id]);
+  assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'musicbrainz_rights')?.url, link);
+});
+
 test('MusicBrainz artist work relations and label profiles provide budgeted rights evidence', async t => {
   const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da', label = '46f0f4cd-8aab-4b33-b698-f459faf64190';
   const artistUrl = 'https://musicbrainz.org/artist/' + artist;

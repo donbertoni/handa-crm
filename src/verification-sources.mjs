@@ -40,9 +40,9 @@ function inputUrl(input, hosts) {
     return ['https:', 'http:'].includes(url.protocol) && hosts.includes(url.hostname) ? url : null;
   } catch { return null; }
 }
-function linkedMusicBrainz(subject, kind) {
-  const candidates = [subject[`musicbrainz_${kind}_source_url`],
-    ...(subject.links ?? '').split(/\s+/), ...(subject.enrichment_sources ?? '').split(/\s+/)];
+export function linkedMusicBrainz(subject, kind) {
+  const candidates = [...(subject.links ?? '').split(/\s+/), ...(subject.enrichment_sources ?? '').split(/\s+/),
+    subject[`musicbrainz_${kind}_source_url`]];
   for (const value of candidates) {
     const url = inputUrl(value, ['musicbrainz.org', 'www.musicbrainz.org']);
     const parts = url?.pathname.split('/');
@@ -188,7 +188,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           [row.country, row.disambiguation].filter(Boolean).join(' · ')).map(identity => ({ ...identity, country: row.country })));
       },
       async linked(subject) {
-        const id = linkedMusicBrainz({ musicbrainz_artist_source_url: subject.musicbrainz_artist_source_url }, 'artist');
+        const id = linkedMusicBrainz(subject, 'artist');
         return id ? candidate('musicbrainz', id, subject.artist || subject.name, mbLink(id))[0] : null;
       },
       async rightsLookup(subject, spend) {
@@ -215,12 +215,14 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           return url ? [url.href] : [];
         }) };
       },
-      async companyEvidence(channel, country, youtubeAdapter, spend) {
+      async companyEvidence(channel, country, youtubeAdapter, spend, labelId) {
         const name = channel.name.replace(/["\\]/g, ' ');
-        const found = await musicbrainz('label', { query: 'label:"' + name + '" AND country:' + country, limit: 5 }, spend);
+        const found = labelId ? { labels: [{ id: labelId, name: channel.name, country }] } :
+          await musicbrainz('label', { query: 'label:"' + name + '" AND country:' + country, limit: 5 }, spend);
         for (const company of (found.labels ?? []).filter(row => row.country === country && normalized(row.name) === normalized(channel.name))) {
           if (!/^[a-f\d-]{36}$/i.test(company.id)) continue;
           const label = await musicbrainz('label/' + company.id, { inc: 'url-rels' }, spend);
+          if (labelId && label.country !== country) continue;
           for (const relation of label.relations ?? []) {
             const linked = await youtubeAdapter.linked({ name: company.name, youtube_url: relation.url?.resource }, spend);
             if (linked?.id !== channel.id) continue;

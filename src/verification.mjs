@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
-import { resolveVerification, verificationSources } from './verification-sources.mjs';
+import { linkedMusicBrainz, resolveVerification, verificationSources } from './verification-sources.mjs';
 
 export const verificationSchema = `
 CREATE TABLE IF NOT EXISTS agent_sources (
@@ -246,10 +246,11 @@ export function createVerification({ read, write, adapters, currentWeights, with
       let status = 'unavailable', error = null, metrics = [];
       try {
         const adapter = adapters[job.source];
+        const labelId = subject?.segment === 'b2b' && job.source === 'musicbrainz' ? linkedMusicBrainz(subject, 'label') : null;
         if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
             adapter.companyEvidence && adapters.youtube?.available && await sameYouTubeChannel(subject, profile)) {
           const channel = await adapters.youtube.linked(profile, spend);
-          if (channel) metrics = await adapter.companyEvidence(channel, subject.country, adapters.youtube, spend);
+          if (channel) metrics = await adapter.companyEvidence(channel, subject.country, adapters.youtube, spend, labelId);
           status = metrics.length ? 'verified' : 'unavailable';
         }
         const resolved = !subject || subject.segment === 'b2b' ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
@@ -260,7 +261,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
           metrics = await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
-        if (subject && !profile && job.source === 'musicbrainz' && adapter.rightsLookup &&
+        if (subject && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
             (subject.segment === 'b2b' && !metrics.length ||
               job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
           metrics = await adapter.rightsLookup(subject, spend);
