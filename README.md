@@ -53,7 +53,7 @@ Exemplo de cron diário (ajuste os caminhos absolutos para o host):
 
 Com `DATABASE_URL`, `node scripts/backup.mjs` exporta um snapshot JSON consistente do CRM. O arquivo inclui dados pessoais e hashes; guarde-o em um diretório privado fora do Render. Para testar uma restauração em outro banco PostgreSQL **vazio**, use `node scripts/migrate-sqlite-to-pg.mjs /caminho/privado/snapshot.json --restore-json`, com a URL desse banco.
 
-O Render Free pode suspender o app quando ocioso; o primeiro acesso depois disso pode demorar. O workflow de ping usa a variável de repositório `APP_URL` (por exemplo, a URL HTTPS do Render, sem credenciais) e não faz login. A agenda usa os runners padrão gratuitos do repositório público; desative a agenda se o repositório passar a ser privado, pois ela pode exceder a franquia. O cron do GitHub pode atrasar ou pular execuções e não garante que o Render permaneça ativo.
+O Render Free pode suspender o app quando ocioso; o primeiro acesso depois disso pode demorar. O workflow de ping usa `https://handa-crm.onrender.com` por padrão, ou a URL HTTPS definida na variável de repositório `APP_URL`, e não faz login. A agenda usa os runners padrão gratuitos do repositório público; desative a agenda se o repositório passar a ser privado, pois ela pode exceder a franquia. O cron do GitHub pode atrasar ou pular execuções e não garante que o Render permaneça ativo.
 
 ## Importação privada de planilhas
 

@@ -14,10 +14,5 @@ jobs:
     steps:
       - name: Check deployed CRM
         env:
-          APP_URL: ${{ vars.APP_URL }}
-        run: |
-          if [ -z "$APP_URL" ]; then
-            echo "::notice::APP_URL not set; skipping Handa health ping."
-            exit 0
-          fi
-          curl -fsS --retry 3 --max-time 45 -- "${APP_URL%/}/healthz"
+          APP_URL: ${{ vars.APP_URL || 'https://handa-crm.onrender.com' }}
+        run: curl -fsS --retry 3 --max-time 45 -- "${APP_URL%/}/healthz"
