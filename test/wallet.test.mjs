@@ -26,7 +26,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     globalThis.fetch = async path => ({
       ok: true,
       json: async () => path.endsWith('/session') ? { user } : {
-        user, leads: [], reps: [], managers: [user], rate: 1000,
+        user, leads: [], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
         recoveries: [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
           due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' }],
       },

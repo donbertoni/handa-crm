@@ -110,7 +110,7 @@ function dashboard() {
         return `<div class="bar-row"><span><i class="dot stage-${stage}"></i>${label}</span><svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="stage-${stage}" width="${total / count * 100}" height="8"/></svg><b>${total}</b></div>`;
       }).join('')}</div></section>
       <section class="panel"><div class="panel-heading"><div><h2>Comissões da equipe</h2><p>Por representante e situação do pagamento.</p></div></div>
-      <div class="rep-list">${reps.map(rep => {
+      <div class="rep-list">${[...reps, ...state.data.managers.filter(manager => recoveries.some(row => row.rep === manager.id))].map(rep => {
         const entries = recoveries.filter(row => row.rep === rep.id);
         const sum = value => entries.filter(r => r.status === value).reduce((total, r) => total + r.commission, 0);
         return `<article class="rep-row"><div class="person"><span class="avatar">${e(initials(rep.name))}</span><strong>${e(rep.name)}</strong></div><dl><div><dt>Previsto</dt><dd>${money(sum('expected'))}</dd></div><div><dt>A receber</dt><dd>${money(sum('pending'))}</dd></div><div><dt>Pago</dt><dd>${money(sum('paid'))}</dd></div></dl></article>`;
@@ -138,11 +138,10 @@ function followUps() {
   const contacts = state.data.leads.filter(lead => lead.next_contact)
     .sort((a, b) => a.next_contact.localeCompare(b.next_contact) || a.id - b.id);
   return `<section class="panel follow-ups"><div class="panel-heading"><div><h2>Próximos contatos</h2><p>Lembretes dos artistas com data agendada, começando pelos atrasados.</p></div></div>
-    ${contacts.length ? `<ul class="due-list">${contacts.map(lead => `<li>${icon('calendar')} <span>
-      <button class="text-button" data-action="detail" data-id="${lead.id}">${e(lead.artist || lead.name)}</button>
-      ${lead.contact_note ? `<small>${e(lead.contact_note)}</small>` : ''}</span>
+    ${contacts.length ? `<ul class="due-list">${contacts.map(lead => `<li><button class="text-button follow-up" data-action="detail" data-id="${lead.id}">${icon('calendar')} <span>
+      <strong>${e(lead.artist || lead.name)}</strong>${lead.contact_note ? `<small>${e(lead.contact_note)}</small>` : ''}</span>
       <b>${date(lead.next_contact)} ${lead.next_contact < today ? '<span class="pill stage-lost">Atrasado</span>' : ''}</b>
-    </li>`).join('')}</ul>` : empty('Nenhum próximo contato agendado. Abra um artista e edite a data para criar um lembrete.')}</section>`;
+    </button></li>`).join('')}</ul>` : empty('Nenhum próximo contato agendado. Abra um artista e edite a data para criar um lembrete.')}</section>`;
 }
 
 function leads() {
@@ -177,8 +176,8 @@ function boardResults() {
 
 function wallet() {
   const manager = isManager();
-  const { recoveries, leads, rate } = state.data;
-  const sum = status => recoveries.filter(r => r.status === status).reduce((total, r) => total + r.commission, 0);
+  const { recoveries, leads, rate, commissionTotals } = state.data;
+  const sum = status => commissionTotals[status];
   const today = localCalendarDay();
   const pending = recoveries.filter(r => r.status === 'pending' && r.due);
   const upcoming = pending.filter(r => r.due >= today);
@@ -186,14 +185,17 @@ function wallet() {
   const expected = recoveries.filter(r => r.status === 'expected' && r.due);
   const groups = new Map();
   for (const row of recoveries) {
-    if (!groups.has(row.lead)) groups.set(row.lead, []);
-    groups.get(row.lead).push(row);
+    const key = row.lead ?? row.artist;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
   }
   const rateNote = rate === 1000 ? '' : ' O percentual atual para novos recebimentos é de ' + number.format(rate / 100) + '%.';
   const commissionNote = 'A comissão padrão é de 10% do valor que a Handa recupera para o artista. A comissão aparece assim que um recebimento é registrado no CRM, não na assinatura do contrato.' + rateNote;
-  const columns = ['Artista', ...(manager ? ['Representante'] : []), 'Valor recuperado / previsto', 'Comissão',
+  const columns = ['Artista', ...(manager ? ['Comissão de'] : []), 'Valor recuperado / previsto', 'Comissão',
     'Data em que a Handa recebeu', 'Previsão de pagamento', 'Status', 'Pagamento da comissão', ...(manager ? ['Ações'] : [])];
-  const rowCells = row => [
+  const rowCells = row => row.limited ? [
+    `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b>`, '—', '—', '—', '—',
+  ] : [
     `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [e(repName(row.rep))] : []), money(row.amount),
     `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`,
     date(row.recovered), date(row.due), statusBadge(row.status),
@@ -306,7 +308,8 @@ function leadForm(lead = {}) {
     <div class="form-grid">
     ${field('name', 'Nome completo do artista *', lead.name, 'text', 'required maxlength="250" autocomplete="off"')}
     ${isManager() ? select('rep', 'Responsável *', [['', 'Selecione'], ...repOptions()], lead.rep, 'required') : ''}
-    </div><details class="optional-fields" ${lead.id ? 'open' : ''}><summary>Dados opcionais</summary><div class="form-grid">
+    </div>${isManager() && lead.commission_rep ? `<p class="form-hint">A comissão continua com ${e(repName(lead.commission_rep))} (responsável na assinatura).</p>` : ''}
+    <details class="optional-fields" ${lead.id ? 'open' : ''}><summary>Dados opcionais</summary><div class="form-grid">
     ${field('artist', 'Nome artístico', lead.artist, 'text', 'placeholder="Como aparece no Spotify, por exemplo" maxlength="250"')}
     ${field('ipi', 'IPI', lead.ipi, 'text', 'inputmode="numeric" maxlength="250"')}
     ${field('society', 'Sociedade de gestão coletiva', lead.society, 'text', 'placeholder="Ex.: UBC, ABRAMUS" maxlength="250"')}
@@ -354,7 +357,7 @@ function linkList(value) {
 }
 
 async function showDetail(id) {
-  const { lead, activity, recoveries } = await api('leads/' + id);
+  const { lead, activity, can_delete } = await api('leads/' + id);
   const pairs = [['Nome completo', e(lead.name)], ['Nome artístico', e(lead.artist)], ['IPI', e(lead.ipi)], ['Sociedade de gestão coletiva', e(lead.society)],
     ['E-mail', e(lead.email)], ['Telefone / WhatsApp', e(lead.phone)],
     ['País', e(lead.country)], ['Gênero musical', e(lead.genre)], ['Representante', e(repName(lead.rep))],
@@ -362,11 +365,12 @@ async function showDetail(id) {
     ['Estimativa da Handa', money(lead.estimate)], ['Origem', e(lead.source)], ['Cadastrado em', at(lead.created)],
     ['Atualizado em', at(lead.updated)], ['Plataformas / links', linkList(lead.links)], ['Notas', e(lead.notes)]];
   if (lead.legacyStage) pairs.push(['Etapa antes da migração', e(lead.legacyStage)]);
+  if (isManager() && lead.commission_rep) pairs.push(['Comissão de', e(repName(lead.commission_rep))]);
   pairs.push(['Próximo contato', date(lead.next_contact)], ['Nota do próximo contato', e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${stageBadge(lead.stage)} <button class="secondary" data-action="edit" data-id="${id}">Editar lead</button>
     ${isManager() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} Registrar recebimento</button>` : ''}
-    ${!recoveries.length ? `<button class="danger" data-action="delete" data-id="${id}">Excluir lead</button>` : ''}
+    ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">Excluir lead</button>` : ''}
   </div><dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   <section class="history"><h3>Histórico de atividades</h3><form data-form="note" data-id="${id}">
     ${textarea('note', 'Adicionar nota', '', 5000)}<button class="secondary">Salvar nota</button><p class="form-error" role="alert"></p>

@@ -122,6 +122,36 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.equal(rafael.recoveries.find(r => r.id === recovery).paid_on, '2024-03-01');
   assert.equal(rafael.recoveries.find(r => r.id === recovery).payment_reference, 'TED-001');
   assert.equal(rafael.recoveries.find(r => r.id === newRecovery).commission, 125_000);
+  const { id: transferred } = await req('leads', { method: 'POST', data: { name: 'Artista reatribuído', rep: 2 } , status: 201 });
+  const transferPath = 'leads/' + transferred;
+  await req(transferPath, { method: 'PATCH', data: { rep: 3 } });
+  assert.equal((await req(transferPath)).lead.commission_rep, null);
+  await req(transferPath, { user: 3, method: 'PATCH', data: { stage: 'signed' } });
+  assert.equal((await req(transferPath)).lead.commission_rep, 3);
+  const originalReceipt = { ...payout, lead: transferred, amount: 10000, status: 'paid', paid_on: '2024-03-01', payment_reference: 'Contrato 3' };
+  await req('recoveries', { method: 'POST', data: originalReceipt, status: 201 });
+  await req(transferPath, { method: 'PATCH', data: { rep: 2 } });
+  await req('recoveries', { method: 'POST', data: { ...originalReceipt, amount: 20000, payment_reference: 'Contrato 4' }, status: 201 });
+  assert.equal((await req(transferPath)).lead.commission_rep, 3);
+  await req(transferPath, { user: 3, status: 404 });
+  const followUp = await req(transferPath, { user: 2 });
+  assert.equal('commission_rep' in followUp.lead, false);
+  assert.deepEqual(followUp.recoveries, []);
+  assert.equal(followUp.can_delete, false);
+  assert.ok(!(await req('bootstrap', { user: 2 })).recoveries.some(row => row.lead === transferred));
+  const signingRep = await req('bootstrap', { user: 3 });
+  assert.deepEqual(signingRep.recoveries.filter(row => row.limited), [
+    { limited: true, artist: 'Artista reatribuído', amount: 10000, commission: 1250 },
+    { limited: true, artist: 'Artista reatribuído', amount: 20000, commission: 2500 },
+  ]);
+  assert.equal(signingRep.commissionTotals.paid, 103750);
+  const managerReceipts = (await req('bootstrap')).recoveries.filter(row => row.lead === transferred);
+  assert.deepEqual(managerReceipts.map(row => row.rep), [3, 3]);
+  const { id: reSigned } = await req('leads', { method: 'POST', data: { name: 'Artista com novo contrato', rep: 2, stage: 'signed' }, status: 201 });
+  await req('leads/' + reSigned, { method: 'PATCH', data: { rep: 3, stage: 'prospecting' } });
+  assert.equal((await req('leads/' + reSigned)).lead.commission_rep, null);
+  await req('leads/' + reSigned, { method: 'PATCH', data: { stage: 'claim' } });
+  assert.equal((await req('leads/' + reSigned)).lead.commission_rep, 3);
   await req(path, { user: 3, method: 'PATCH', data: { stage: 'prospecting' }, status: 409 });
   await req(path, { user: 3, method: 'PATCH', data: { stage: 'artist_paid' } });
   await req(path, { method: 'DELETE', status: 409 });
@@ -151,6 +181,7 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
     ALTER TABLE leads DROP COLUMN society;
     ALTER TABLE leads DROP COLUMN workflow_stage;
     ALTER TABLE leads DROP COLUMN is_demo;
+    ALTER TABLE leads DROP COLUMN commission_rep;
     ALTER TABLE recoveries DROP COLUMN paid_on;
     ALTER TABLE recoveries DROP COLUMN payment_reference;
     UPDATE leads SET notes = 'Nota anterior' WHERE id = 8;
@@ -172,6 +203,7 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
   assert.equal(lead(8).ipi, '');
   assert.equal(lead(8).is_demo, 1);
   assert.equal(lead(10).stage, 'signed');
+  assert.equal(lead(10).commission_rep, lead(10).rep);
   assert.equal(lead(12).stage, 'lost');
   db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'claim' WHERE id = 8");
   previous.exec("UPDATE leads SET notes = 'Editado na versão anterior' WHERE id = 8");

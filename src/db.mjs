@@ -8,10 +8,12 @@ const legacyLabels = {
   proposal: 'Proposta enviada', negotiation: 'Negociação',
 };
 
-export function viewLead({ stage, workflow_stage, ...lead }) {
+export function viewLead({ stage, workflow_stage, commission_rep, ...lead }, manager = true) {
+  const workflow = workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting');
   return {
     ...lead,
-    stage: workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting'),
+    ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null } : {}),
+    stage: workflow,
     legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,
   };
 }
@@ -103,13 +105,15 @@ function migrateRecoveries(db) {
 function migrateLeads(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
   const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
-    is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''" };
+    is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
+    commission_rep: 'INTEGER REFERENCES users(id)' };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }
   if (!existing.has('is_demo')) {
     db.exec("UPDATE leads SET is_demo = 1 WHERE id IN (SELECT lead FROM activity WHERE body = 'Lead cadastrado na demonstração.')");
   }
+  if (!existing.has('commission_rep')) db.exec("UPDATE leads SET commission_rep = rep WHERE stage = 'signed'");
   db.exec(`
     CREATE TRIGGER IF NOT EXISTS leads_legacy_stage_changed
     AFTER UPDATE OF stage ON leads
@@ -143,12 +147,12 @@ function seed(db) {
   ];
   const insert = db.prepare(`INSERT INTO leads
     (name, artist, email, phone, country, genre, distributor, publisher, links, tracks, estimate, source, rep, notes, stage,
-    created, updated, is_demo) VALUES (?, ?, ?, '', ?, ?, ?, '', '', ?, ?, ?, ?, '', ?, datetime('now', ?), datetime('now', ?), 1)`);
+    created, updated, is_demo, commission_rep) VALUES (?, ?, ?, '', ?, ?, ?, '', '', ?, ?, ?, ?, '', ?, datetime('now', ?), datetime('now', ?), 1, ?)`);
   const log = db.prepare('INSERT INTO activity (lead, author, body, at) VALUES (?, ?, ?, datetime(\'now\', ?))');
   leads.forEach(([name, artist, country, genre, distributor, tracks, estimate, rep, stage], i) => {
     const days = `-${i + 2} days`;
     const { lastInsertRowid } = insert.run(name, artist, `artista${i + 1}@example.com`, country, genre,
-      distributor, tracks, estimate * 100, ['Indicação', 'Pesquisa própria', 'Evento'][i % 3], rep, stage, days, days);
+      distributor, tracks, estimate * 100, ['Indicação', 'Pesquisa própria', 'Evento'][i % 3], rep, stage, days, days, stage === 'signed' ? rep : null);
     log.run(lastInsertRowid, rep, 'Lead cadastrado na demonstração.', days);
   });
   const recover = db.prepare(`INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate)
@@ -160,8 +164,15 @@ function seed(db) {
 }
 
 export function getRecoveries(db, user) {
-  return db.prepare(`SELECT r.*, l.name, l.artist FROM recoveries r JOIN leads l ON l.id = r.lead
-    ${user.role === 'manager' ? '' : 'WHERE r.rep = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
+  return db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference,
+    COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
+    FROM recoveries r JOIN leads l ON l.id = r.lead
+    ${user.role === 'manager' ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
     .all(...(user.role === 'manager' ? [] : [user.id]))
     .map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
+}
+
+export function viewRecovery({ follow_up_rep, ...row }, user) {
+  if (user.role === 'manager' || follow_up_rep === user.id) return row;
+  return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission };
 }

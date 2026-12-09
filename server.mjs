@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
-import { getRecoveries, legacyStageFor, openDb, viewLead } from './src/db.mjs';
+import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
 import { hasSignedContract, normalizeSearch, stages, statuses } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 
@@ -35,7 +35,7 @@ const brazilDay = new Intl.DateTimeFormat('en-CA', {
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note'];
-const savedLeadFields = [...leadFields, 'stage', 'workflow_stage'];
+const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 
 function str(value, label, max = 250) {
@@ -106,13 +106,17 @@ function api(db, user, method, path, input) {
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
   if (is('GET', 'bootstrap')) {
+    const recoveries = getRecoveries(db, user);
+    const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
+    for (const row of recoveries) commissionTotals[row.status] += row.commission;
     return {
       user,
       reps: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
       managers: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'manager' ORDER BY id").all() : [],
       leads: (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
-        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id)).map(viewLead),
-      recoveries: getRecoveries(db, user),
+        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id)).map(row => viewLead(row, manager)),
+      recoveries: recoveries.map(row => viewRecovery(row, user)),
+      commissionTotals,
       rate: rate(),
     };
   }
@@ -129,9 +133,10 @@ function api(db, user, method, path, input) {
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
-      lead: old,
+      lead: viewLead(stored, manager),
       activity: db.prepare('SELECT a.*, u.name AS authorName FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
-      recoveries: getRecoveries(db, user).filter(r => r.lead === old.id),
+      recoveries: getRecoveries(db, user).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
+      can_delete: !db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
     };
   }
   if (old && match[2] === 'activity' && method === 'POST') {
@@ -165,7 +170,8 @@ function api(db, user, method, path, input) {
     if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
     const stageChanged = next.stage !== old?.stage;
     values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
-      stageChanged ? next.stage : stored.workflow_stage);
+      stageChanged ? next.stage : stored.workflow_stage,
+      hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null);
     return transaction(db, () => {
       if (stageChanged && old && !hasSignedContract(next.stage) &&
           db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
@@ -245,7 +251,7 @@ function api(db, user, method, path, input) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
       const id = existing ? existing.id : Number(db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(lead.id, lead.rep, amount, recovered, due, input.status, rate(), ...payment).lastInsertRowid);
+        .run(lead.id, viewLead(lead).commission_rep, amount, recovered, due, input.status, rate(), ...payment).lastInsertRowid);
       if (existing) db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
       log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');

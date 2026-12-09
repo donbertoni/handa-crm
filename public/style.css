@@ -170,8 +170,11 @@ tbody tr:hover { background: #fafbf9; }
 .due-heading { padding: 7px 16px; }
 .follow-ups { margin-bottom: 16px; }
 .follow-ups .due-list { max-height: 325px; overflow-y: auto; }
-.follow-ups .due-list li > span { min-width: 0; overflow-wrap: anywhere; }
-.follow-ups .due-list li > b { white-space: nowrap; }
+.follow-ups .due-list li { padding: 0; }
+.follow-up { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 44px; padding: 6px 0; }
+.follow-up > svg { flex: none; width: 16px; }
+.follow-up > span { min-width: 0; overflow-wrap: anywhere; }
+.follow-up > b { white-space: nowrap; }
 .settings { max-width: 620px; padding: 20px; }
 .settings form { display: grid; justify-items: start; gap: 12px; margin-top: 15px; }
 dialog { color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); width: min(700px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; }
@@ -249,6 +252,8 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
   .metric-top { margin-bottom: 8px; }
   .filters > .muted { margin-left: 0; }
   .search { max-width: none; flex-basis: 100%; }
+  .search, .search input, .filters select { min-height: 44px; }
+  .search { padding-block: 0; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .profile small { line-height: 1.35; }
   .field input, .field select, .field textarea, .primary, .secondary, .danger, .icon-button, .lead-card select, .lead-card .row-title, .earnings-table .text-button { min-height: 44px; }
