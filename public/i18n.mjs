@@ -16,6 +16,7 @@ export function preferredLocale(header = '') {
 const messages = {
   'Aprendizado ICP': ['Aprendizaje ICP', 'ICP learning'],
   'Pontuação ICP': ['Puntuación ICP', 'ICP score'],
+  'Pontuação desatualizada': ['Puntuación desactualizada', 'Outdated score'],
   'Filtrar por pontuação ICP': ['Filtrar por puntuación ICP', 'Filter by ICP score'],
   'Todas as pontuações': ['Todas las puntuaciones', 'All scores'],
   'Sem pontuação': ['Sin puntuación', 'Unscored'],

@@ -39,10 +39,9 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
     const { id } = insertLead.get(i < 3 ? 'signed' : 'lost', i < 3 ? 'high' : null);
     if (i < 3) db.prepare("INSERT INTO recoveries (lead, rep, amount, recovered, status, rate) VALUES (?, 3, 20000, '2026-01-01', 'paid', 800)").run(id);
   }
-  let finishScore;
-  const scoreResult = new Promise(resolve => { finishScore = resolve; });
+  const requests = [];
   const changed = { ...initialWeights, usAudience: 35, streaming: 20 };
-  const gemini = { model: 'mock-flash', score: () => scoreResult, suggest: async (outcomes, weights) => {
+  const gemini = { model: 'mock-flash', score: signals => new Promise(resolve => requests.push({ signals, resolve })), suggest: async (outcomes, weights) => {
     assert.deepEqual(weights, initialWeights);
     assert.deepEqual(outcomes, { usAudience: { high: { closed: 3, signed: 3, recovered: 3, meanRecoveredUSD: 200 },
       other: { closed: 3, signed: 0, recovered: 0, meanRecoveredUSD: 0 } } });
@@ -50,7 +49,7 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   } };
   const server = createApp(db, { gemini }).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(async () => { finishScore({ score: 65, reasons: ['catalog'] }); await new Promise(resolve => server.close(resolve)); db.close(); });
+  t.after(async () => { for (const request of requests) request.resolve({ score: 65, reasons: ['catalog'] }); await new Promise(resolve => server.close(resolve)); db.close(); });
   async function req(path, method = 'GET', cookie, body, expected = 200) {
     const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
       method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
@@ -66,9 +65,35 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   await req('icp/score', 'POST', partner, {}, 403);
   const created = (await req('leads', 'POST', partner, { name: 'New artist', tier: 'A' }, 201)).data;
   assert.equal((await req('leads/' + created.id, 'GET', partner)).data.lead.icp_score, null);
-  finishScore({ score: 65, reasons: ['catalog'] });
-  for (let i = 0; i < 20 && (await req('icp', 'GET', admin)).data.queued; i++) await setTimeout(10);
-  assert.equal((await req('leads/' + created.id, 'GET', partner)).data.lead.icp_score, 65);
+  const waitForRequest = async index => {
+    for (let i = 0; i < 50 && !requests[index]; i++) await setTimeout(10);
+    assert.ok(requests[index], 'Gemini received request ' + index);
+    return requests[index];
+  };
+  const finish = (request, score) => request.resolve({ score, reasons: ['catalog'] });
+  const waitForQueue = async () => {
+    for (let i = 0; i < 50 && (await req('icp', 'GET', admin)).data.queued; i++) await setTimeout(10);
+  };
+  const path = 'leads/' + created.id;
+  const leadState = async () => (await req(path, 'GET', partner)).data.lead;
+  finish(await waitForRequest(0), 65);
+  await waitForQueue();
+  assert.equal((await leadState()).icp_score, 65);
+  await req(path, 'PATCH', partner, { notes: 'Unrelated edit' });
+  assert.equal((await leadState()).icp_pending_revision, null);
+  await req(path, 'PATCH', partner, { tracks: 20 });
+  const pendingScore = await waitForRequest(1);
+  assert.equal(pendingScore.signals.catalogTracks, 20);
+  assert.ok((await leadState()).icp_pending_revision);
+  await req(path, 'PATCH', partner, { tracks: 30 });
+  finish(pendingScore, 70);
+  const newest = await waitForRequest(2);
+  assert.equal(newest.signals.catalogTracks, 30);
+  assert.equal((await leadState()).icp_score, 65);
+  finish(newest, 75);
+  await waitForQueue();
+  assert.equal((await leadState()).icp_score, 75);
+  assert.equal((await leadState()).icp_pending_revision, null);
   const first = (await req('icp/proposals', 'POST', gestor, {}, 201)).data.id;
   const pending = (await req('icp', 'GET', admin)).data;
   assert.equal(pending.version, 0);

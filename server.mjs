@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -92,7 +93,7 @@ async function transaction(db, fn) {
   }
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false } = {}) {
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -120,6 +121,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     db.prepare('INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, user.id, body, event, from, to, partner, requested);
   const touch = id => db.prepare('UPDATE leads SET updated = ? WHERE id = ?').run(timestamp(), id);
+  const invalidateScore = async id => {
+    await db.prepare('UPDATE leads SET icp_pending_revision = ? WHERE id = ?').run(randomUUID(), id);
+    scoreIds.add(id);
+  };
   const rates = () => db.prepare('SELECT rate, rate AS partner_sourced_pct, handa_fee_pct, handa_supplied_pct FROM settings WHERE id = 1').get();
   const validateOrigin = value => ['handa', 'partner'].includes(value) ? value : bad('Origem do lead inválida.');
   const is = (verb, route) => method === verb && path === '/api/' + route;
@@ -192,7 +197,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             const match = existing.find(lead => lead.id === target);
             const payload = target < 0 ? { ...match, ...fields } : fields;
             ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
-              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit }));
+              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit, scoreIds }));
             status = target ? 'updated' : 'imported';
             if (match) Object.assign(match, fields);
             else existing.push({ ...fields, id: id ?? -row.line });
@@ -235,6 +240,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, updated = ? WHERE id = ?`)
             .run(timestamp(), user.id, lead.rep, timestamp(), lead.id);
           await log(lead.id, 'Assinatura aprovada.', 'signing_approved', lead.stage, 'signed', lead.rep, lead.signing_requested_at);
+          await invalidateScore(lead.id);
         } else {
           const reason = str(input.reason ?? '', 'Motivo da rejeição', 500);
           if (!reason) bad('Informe o motivo da rejeição.');
@@ -376,8 +382,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
+        const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
+        if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
       } else {
         await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
+        scoreIds.add(id);
       }
       if (hasSignedContract(next.stage) && !hasSignedContract(old?.stage)) {
         await db.prepare("UPDATE leads SET signing_status = 'approved', signed_at = ?, approved_by = ?, signing_reason = NULL WHERE id = ?")
@@ -463,6 +472,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           .run(legacyStageFor(next), next, timestamp(), lead.id);
         await log(lead.id, 'Etapa atualizada automaticamente: ' + stageName(stage) + ' → ' + stageName(next),
           'stage', stage, next, lead.rep);
+        await invalidateScore(lead.id);
       } else {
         await touch(lead.id);
       }
@@ -492,9 +502,10 @@ export function createApp(store, {
     return row ? { version: row.id, weights: JSON.parse(row.weights) } : { version: 0, weights: initialWeights };
   };
   const pendingScores = new Set();
-  let scoring = false, failedScores = 0, proposing = false;
+  let scoring = false, activeScore = null, failedScores = 0, proposing = false;
+  const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
   function queueScores(ids) {
-    if (!gemini || !ids.length) return;
+    if (!gemini || !ids.size) return;
     for (const id of ids) pendingScores.add(id);
     if (scoring) return;
     scoring = true;
@@ -502,18 +513,21 @@ export function createApp(store, {
     void (async () => {
       while (pendingScores.size) {
         const id = pendingScores.values().next().value;
+        pendingScores.delete(id);
+        activeScore = id;
         try {
           const data = await withDatabase(async db => {
             const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-            return lead ? { signals: scoringSignal(lead), ...await currentWeights(db) } : null;
+            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision, ...await currentWeights(db) } : null;
           });
           if (!data) continue;
           const result = await gemini.score(data.signals, data.weights);
-          await withDatabase(db => db.prepare('UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?, icp_scored_at = ? WHERE id = ?')
-            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), id), true);
+          await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
+            icp_scored_at = ?, icp_pending_revision = NULL WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
+            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), id, data.revision), true);
         } catch {
           failedScores++;
-        } finally { pendingScores.delete(id); }
+        } finally { activeScore = null; }
       }
     })().finally(() => { scoring = false; });
   }
@@ -521,7 +535,7 @@ export function createApp(store, {
     if (!canReview(user.role)) forbid();
     if (method === 'GET' && path === '/api/icp') {
       return [200, await withDatabase(async db => ({
-        ...await currentWeights(db), available: Boolean(gemini), queued: pendingScores.size, failed: failedScores,
+        ...await currentWeights(db), available: Boolean(gemini), queued: queuedScores(), failed: failedScores,
         proposals: (await db.prepare('SELECT * FROM icp_proposals ORDER BY id DESC').all()).map(row => ({ ...row, weights: JSON.parse(row.weights) })),
       }))];
     }
@@ -532,8 +546,8 @@ export function createApp(store, {
         ? db.prepare('SELECT id FROM leads WHERE is_demo = 0 ORDER BY id').all()
         : db.prepare('SELECT id FROM leads WHERE id = ?').all(selected));
       if (selected != null && !rows.length) missing();
-      queueScores(rows.map(row => row.id));
-      return [202, { queued: pendingScores.size }];
+      queueScores(new Set(rows.map(row => row.id)));
+      return [202, { queued: queuedScores() }];
     }
     if (method === 'POST' && path === '/api/icp/proposals') {
       if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
@@ -640,6 +654,7 @@ export function createApp(store, {
           if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
           return send(...await icpRoute(session.user, method, path, input));
         }
+        const scoreIds = new Set();
         const result = await withDatabase(async db => {
           const session = await readSession(db, req);
           if (path === '/api/logout' && method === 'POST') {
@@ -664,12 +679,9 @@ export function createApp(store, {
             const manage = () => manageUsers(db, user, method, path, input);
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
+          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale, { scoreIds })];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
-        if (method === 'POST' && path === '/api/leads') queueScores([result[1].id]);
-        if (importing && input.commit === true && gemini) {
-          queueScores(result[1].results.filter(row => row.status === 'imported').map(row => row.id));
-        }
+        queueScores(scoreIds);
         return send(...result);
       }
       const file = publicFiles.get(path);

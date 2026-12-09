@@ -6,6 +6,7 @@ export const icpReasons = ['usAudience', 'streaming', 'catalog', 'ownership', 'g
 export const icpLeadTypes = {
   catalog_start_year: 'INTEGER', publishing_ownership: 'TEXT', audience_growth: 'TEXT',
   icp_score: 'INTEGER', icp_reasons: 'TEXT', icp_model: 'TEXT', icp_version: 'INTEGER', icp_scored_at: 'TEXT',
+  icp_pending_revision: 'TEXT',
 };
 const exact = (value, ...accepted) => accepted.includes(value) ? value : null;
 const textKey = value => normalizeSearch(typeof value === 'string' ? value : '');

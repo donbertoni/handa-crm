@@ -176,14 +176,17 @@ function filters(board = false) {
   </div>`;
 }
 
+const currentIcpScore = lead => lead.icp_pending_revision ? null : lead.icp_score;
+
 function matching(board = false) {
   const query = normalizeSearch(state.search);
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
     (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
-    (board || !state.icpFilter || (state.icpFilter === 'unscored' ? l.icp_score == null : l.icp_score != null && l.icp_score >= Number(state.icpFilter))));
-  if (!board && state.icpSort) rows.sort((a, b) => (Number(a.icp_score == null) - Number(b.icp_score == null)) ||
-    state.icpSort * (a.icp_score - b.icp_score));
+    (board || !state.icpFilter || (state.icpFilter === 'unscored' ? currentIcpScore(l) == null :
+      currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpFilter))));
+  if (!board && state.icpSort) rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
+    state.icpSort * (currentIcpScore(a) - currentIcpScore(b)));
   return rows;
 }
 
@@ -210,7 +213,7 @@ function leadResults() {
   return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th><th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${l.icp_score ?? '—'}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${l.icp_score ?? '—'}${l.icp_pending_revision && l.icp_score != null ? `<small>${t("Pontuação desatualizada")}</small>` : ''}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -654,7 +657,7 @@ async function showDetail(id) {
   if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
   if (lead.icp_score != null) {
     const labels = JSON.parse(lead.icp_reasons ?? '[]').map(reason => t(icpLabels[reason])).join(' · ');
-    pairs.push([t("Pontuação ICP"), `${lead.icp_score}/100 · ${e(labels)}<br><small>${e(lead.icp_model)} · v${lead.icp_version}</small>`]);
+    pairs.push([t("Pontuação ICP"), `${lead.icp_score}/100 · ${e(labels)}<br><small>${e(lead.icp_model)} · v${lead.icp_version}${lead.icp_pending_revision ? ' · ' + t("Pontuação desatualizada") : ''}</small>`]);
   }
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
