@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { canReview, hasSignedContract, normalizeSearch, parseUSD, saoPauloDay, stages, statuses, tiers } from './src/domain.mjs';
+import { audienceFields, canReview, enrichmentFields, hasSignedContract, normalizeSearch, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
@@ -36,6 +36,7 @@ const stageName = id => stages.find(([value]) => value === id)?.[1];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier', 'origin'];
+leadFields.push(...enrichmentFields);
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -311,6 +312,20 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       }
       if (field === 'rep') return next.rep;
       if (field === 'origin') return validateOrigin(next.origin);
+      if (audienceFields.some(([key]) => key === field)) return next[field] == null || next[field] === ''
+        ? null : integer(next[field], field === 'us_share_bps' ? 10000 : Number.MAX_SAFE_INTEGER, 'Valor');
+      if (socialFields.some(([key]) => key === field)) {
+        if (!next[field]) return null;
+        return publicUrl(next[field]) ?? bad('Informe um link público válido.');
+      }
+      if (field === 'enrichment_sources') {
+        const sources = str(next[field] ?? '', 'Campo', 10000).split(/\s+/).filter(Boolean);
+        if (sources.some(url => !publicUrl(url))) bad('Informe um link público válido.');
+        return sources.map(publicUrl).join('\n') || null;
+      }
+      if (field === 'us_potential') return !next[field] ? null :
+        ['low', 'medium', 'high'].includes(next[field]) ? next[field] : bad('Sinal de público nos EUA inválido.');
+      if (field === 'us_audience') return str(next[field] ?? '', 'Campo', 2000) || null;
       if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
       if (field === 'tier') {
         if (next.tier == null || next.tier === '') return null;

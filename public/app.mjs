@@ -1,4 +1,4 @@
-import { canReview, commission, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, commission, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, socialFields, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -433,6 +433,7 @@ function importPage() {
 
 const rateFields = [['handa_fee_pct', 'Taxa da Handa (%)'], ['partner_sourced_pct', 'Lead trazido pelo Partner (%)'], ['handa_supplied_pct', 'Lead indicado pela Handa (%)']];
 const originOptions = () => [['handa', t("Indicado pela Handa")], ['partner', t("Trazido pelo Partner")]];
+const usPotentialOptions = () => [['', t("Não definido")], ['low', t("Baixo")], ['medium', t("Médio")], ['high', t("Alto")]];
 
 function settings() {
   return title(t("Administração"), t("Configurações"), t("Gerencie o percentual aplicado às novas comissões.")) +
@@ -553,6 +554,14 @@ function leadForm(lead = {}) {
     ${textarea('contact_note', t("Nota do próximo contato"), lead.contact_note, 5000)}
     ${textarea('links', t("Plataformas / links (Spotify, catálogo etc.)"), lead.links, 2000)}
     ${textarea('notes', t("Notas"), lead.notes, 5000)}
+  </div></details>
+  <details class="optional-fields"><summary>${t("Público e perfis públicos")}</summary><div class="form-grid">
+    ${socialFields.map(([key, label]) => field(key, t(label), lead[key], 'url', 'maxlength="2000"')).join('')}
+    ${audienceFields.map(([key, label]) => field(key, t(label), key === 'us_share_bps' && lead[key] != null ? lead[key] / 100 : lead[key], 'number',
+      key === 'us_share_bps' ? 'min="0" max="100" step="0.01"' : 'min="0" step="1"')).join('')}
+    ${select('us_potential', t("Potencial nos EUA"), usPotentialOptions(), lead.us_potential ?? '')}
+    ${textarea('us_audience', t("Sinais de público nos EUA"), lead.us_audience, 2000)}
+    ${textarea('enrichment_sources', t("Links das fontes"), lead.enrichment_sources, 10000)}
   </div></details></div>${actions(t("Salvar artista"))}</form>`);
 }
 
@@ -593,6 +602,13 @@ async function showDetail(id) {
   if (lead.legacyStage) pairs.push([t("Etapa antes da migração"), e(lead.legacyStage)]);
   if (lead.tier) pairs.push([t("Tier"), tierBadge(lead.tier)]);
   if (lead.origin) pairs.push([t("Origem para comissão"), e(Object.fromEntries(originOptions())[lead.origin])]);
+  for (const [key, label] of socialFields) if (lead[key]) pairs.push([t(label), linkList(lead[key])]);
+  for (const [key, label] of audienceFields) if (lead[key] != null) {
+    pairs.push([t(label), number.format(key === 'us_share_bps' ? lead[key] / 100 : lead[key]) + (key === 'us_share_bps' ? '%' : '')]);
+  }
+  if (lead.us_potential) pairs.push([t("Potencial nos EUA"), e(Object.fromEntries(usPotentialOptions())[lead.us_potential])]);
+  if (lead.us_audience) pairs.push([t("Sinais de público nos EUA"), e(lead.us_audience)]);
+  if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
@@ -820,6 +836,11 @@ document.addEventListener('submit', async event => {
       data.tracks = data.tracks === '' ? null : Number(data.tracks);
       data.estimate = parseUSD(data.estimate, locale);
       data.next_contact = parseDate(data.next_contact);
+      for (const [field] of audienceFields) {
+        if (form.elements[field]?.validity.badInput) throw new Error(t("Informe um valor de público válido."));
+        if (field in data) data[field] = data[field] === '' ? null :
+          field === 'us_share_bps' ? Math.round(Number(data[field]) * 100) : Number(data[field]);
+      }
       if ('rep' in data) data.rep = Number(data.rep);
       const save = payload => api(id ? 'leads/' + id : 'leads', id ? 'PATCH' : 'POST', payload);
       try {

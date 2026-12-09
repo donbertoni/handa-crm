@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { canReview, commission, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
+import { audienceFields, canReview, commission, enrichmentFields, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -118,6 +118,9 @@ function migrateLeads(db) {
     signing_reason: 'TEXT', origin: "TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'))" };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
+  }
+  for (const name of enrichmentFields) if (!existing.has(name)) {
+    db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${audienceFields.some(([key]) => key === name) ? 'INTEGER' : 'TEXT'}`);
   }
   const setRank = db.prepare('UPDATE leads SET spreadsheet_rank = ? WHERE id = ?');
   for (const row of db.prepare("SELECT id, notes FROM leads WHERE COALESCE(TRIM(spreadsheet_rank), '') = '' AND notes LIKE '%Grupo / nicho:%'").all()) {

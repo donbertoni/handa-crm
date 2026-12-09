@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { hashPassword, normalizeEmail } from './auth.mjs';
+import { audienceFields, enrichmentFields } from './domain.mjs';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS users (
@@ -49,6 +50,7 @@ const schema = `
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS created TEXT;
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS fee_pct INTEGER;
   ALTER TABLE leads ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'));
+  ${enrichmentFields.map(name => `ALTER TABLE leads ADD COLUMN IF NOT EXISTS ${name} ${audienceFields.some(([key]) => key === name) ? 'BIGINT' : 'TEXT'};`).join('\n')}
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at BIGINT NOT NULL
   );

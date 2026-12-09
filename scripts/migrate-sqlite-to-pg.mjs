@@ -4,27 +4,34 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { openPostgres } from '../src/postgres.mjs';
-import { currentRole, spreadsheetRankFromNotes } from '../src/domain.mjs';
+import { currentRole, enrichmentFields, spreadsheetRankFromNotes } from '../src/domain.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
-  settings: ['id', 'rate'],
+  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
-    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason'],
+    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin', ...enrichmentFields],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
-  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created'],
+  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
 };
 
-const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(-5), ...tables.activity.slice(5)]);
-const receiptCreated = (table, column) => table === 'recoveries' && column === 'created';
+const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
+const optionalFields = new Map([
+  ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
+  ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
+  ...enrichmentFields.map(field => ['leads.' + field, null]),
+]);
 
 export async function snapshot(db, { columnsByTable = {} } = {}) {
   const data = {};
   for (const [table, columns] of Object.entries(tables)) {
-    const selection = columns.map(column => (addedFields.has(column) || receiptCreated(table, column)) &&
-      columnsByTable[table] && !columnsByTable[table].has(column) ? 'NULL AS ' + column : column);
-    data[table] = await db.prepare('SELECT ' + selection.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
+    const selection = columns.filter(column => !(columnsByTable[table] && !columnsByTable[table].has(column) &&
+      (optionalFields.has(table + '.' + column) || addedFields.has(column))));
+    const rows = await db.prepare('SELECT ' + selection.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
+    data[table] = rows.map(row => Object.fromEntries(columns.map(column => [
+      column, row[column] ?? optionalFields.get(table + '.' + column) ?? null,
+    ])));
   }
   return data;
 }
@@ -32,14 +39,15 @@ export async function snapshot(db, { columnsByTable = {} } = {}) {
 function snapshotValue(row, column, table) {
   if (column === 'spreadsheet_rank') return row[column]?.trim() || spreadsheetRankFromNotes(row.notes);
   if (column === 'role') return currentRole(row[column]);
-  if (addedFields.has(column) || receiptCreated(table, column)) return row[column] ?? null;
+  if (optionalFields.has(table + '.' + column)) return row[column] ?? optionalFields.get(table + '.' + column);
+  if (addedFields.has(column)) return row[column] ?? null;
   return row[column];
 }
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const snapshotFingerprint = data => 'v3:' + hash(Object.entries(tables).map(([table, columns]) => {
-  const fields = table === 'recoveries' && data.recoveries.every(receipt => receipt.created == null)
-    ? columns.filter(column => !receiptCreated(table, column)) : columns;
+  const fields = columns.filter(column => !optionalFields.has(table + '.' + column) ||
+    data[table].some(row => snapshotValue(row, column, table) !== optionalFields.get(table + '.' + column)));
   return data[table].map(row => fields.map(column => snapshotValue(row, column, table)));
 }));
 

@@ -14,6 +14,21 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Site oficial': ['Sitio oficial', 'Official website'],
+  'Visualizações no YouTube': ['Vistas de YouTube', 'YouTube views'],
+  'Ouvintes mensais no Spotify': ['Oyentes mensuales en Spotify', 'Spotify monthly listeners'],
+  'Ouvintes nos EUA': ['Oyentes en EE. UU.', 'US listeners'],
+  'Parcela do público nos EUA (%)': ['Proporción de público en EE. UU. (%)', 'US audience share (%)'],
+  'Sinais de público nos EUA': ['Señales de audiencia en EE. UU.', 'US audience signals'],
+  'Potencial nos EUA': ['Potencial en EE. UU.', 'US audience potential'],
+  'Links das fontes': ['Enlaces de fuentes', 'Source links'],
+  'Público e perfis públicos': ['Audiencia y perfiles públicos', 'Audience and public profiles'],
+  'Baixo': ['Bajo', 'Low'],
+  'Médio': ['Medio', 'Medium'],
+  'Alto': ['Alto', 'High'],
+  'Informe um link público válido.': ['Indica un enlace público válido.', 'Enter a valid public link.'],
+  'Sinal de público nos EUA inválido.': ['Señal de audiencia en EE. UU. no válida.', 'Invalid US audience signal.'],
+  'Informe um valor de público válido.': ['Indica una cifra de audiencia válida.', 'Enter a valid audience figure.'],
   'Edite os dados dos perfis.': ['Edita los datos de los perfiles.', 'Edit user profiles.'],
   'Editar minha conta': ['Editar mi cuenta', 'Edit my account'],
   'Editar perfil': ['Editar perfil', 'Edit profile'],
@@ -419,6 +434,8 @@ export function translate(locale, key, values = {}) {
 }
 
 const errorCodes = {
+  'Informe um link público válido.': 'invalid_public_url',
+  'Sinal de público nos EUA inválido.': 'invalid_us_audience',
   'Mantenha pelo menos um administrador ativo.': 'last_active_admin',
   'Origem do lead inválida.': 'invalid_lead_origin',
   'A comissão não pode ultrapassar a taxa da Handa.': 'commission_above_fee',
