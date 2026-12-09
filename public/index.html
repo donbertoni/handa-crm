@@ -15,15 +15,15 @@
 <body>
   <main id="auth" class="auth-screen"><p>Carregando…</p></main>
   <div class="shell" id="workspace" hidden>
-    <aside class="sidebar" aria-label="Menu principal">
-      <a class="brand" href="#"><img src="/icon-192.png" width="40" height="40" alt=""><span><b>Handa<span class="brand-dot">.</span></b><small>CRM · América Latina</small></span></a>
-      <span class="sidebar-label">Área de trabalho</span>
+    <aside id="sidebar" class="sidebar" aria-label="Menu principal">
+      <a class="brand" href="#"><img src="/icon-192.png" width="40" height="40" alt=""><span><b>Handa<span class="brand-dot">.</span></b><small id="workspace-brand">CRM · América Latina</small></span></a>
+      <span id="workspace-label" class="sidebar-label">Área de trabalho</span>
       <nav id="nav"></nav>
     </aside>
     <div class="workspace">
       <header class="topbar">
-        <span class="breadcrumb">Área de trabalho <span aria-hidden="true">/</span> <b id="breadcrumb"></b></span>
-        <div class="profile"><span class="avatar" id="avatar" aria-hidden="true"></span><span class="profile-label"><b id="account-name"></b><small id="account-role"></small></span><button class="secondary" data-action="logout">Sair</button></div>
+        <span class="breadcrumb"><span id="breadcrumb-root">Área de trabalho</span> <span aria-hidden="true">/</span> <b id="breadcrumb"></b></span>
+        <div class="profile"><span id="workspace-language"></span><span class="avatar" id="avatar" aria-hidden="true"></span><span class="profile-label"><b id="account-name"></b><small id="account-role"></small></span><button id="workspace-logout" class="secondary" data-action="logout">Sair</button></div>
       </header>
       <main id="main" tabindex="-1" aria-busy="true"><p>Carregando…</p></main>
     </div>

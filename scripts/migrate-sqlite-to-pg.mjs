@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { openPostgres } from '../src/postgres.mjs';
 
 export const tables = {
-  users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change'],
+  users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
   settings: ['id', 'rate'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
@@ -15,10 +15,11 @@ export const tables = {
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference'],
 };
 
-export async function snapshot(db) {
+export async function snapshot(db, { hasLocale = true } = {}) {
   const data = {};
   for (const [table, columns] of Object.entries(tables)) {
-    data[table] = await db.prepare('SELECT ' + columns.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
+    const selection = table === 'users' && !hasLocale ? columns.map(column => column === 'locale' ? 'NULL AS locale' : column) : columns;
+    data[table] = await db.prepare('SELECT ' + selection.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
   }
   return data;
 }
@@ -39,7 +40,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     }
     for (const [table, columns] of Object.entries(tables)) {
       const insert = db.prepare('INSERT INTO ' + table + ' (' + columns.join(', ') + ') VALUES (' + columns.map(() => '?').join(', ') + ')');
-      for (const row of data[table]) await insert.run(...columns.map(column => row[column]));
+      for (const row of data[table]) await insert.run(...columns.map(column => column === 'locale' ? row.locale ?? null : row[column]));
       if (table !== 'settings') {
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }
@@ -53,7 +54,8 @@ async function readSqlite(path) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec('BEGIN');
-    return await snapshot(db);
+    const hasLocale = db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'locale');
+    return await snapshot(db, { hasLocale });
   } finally {
     db.close();
   }

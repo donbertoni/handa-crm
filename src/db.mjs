@@ -77,7 +77,8 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
 
 function migrateUsers(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
-  const columns = { email: 'TEXT', password_hash: 'TEXT', active: 'INTEGER NOT NULL DEFAULT 0', must_change: 'INTEGER NOT NULL DEFAULT 1' };
+  const columns = { email: 'TEXT', password_hash: 'TEXT', active: 'INTEGER NOT NULL DEFAULT 0', must_change: 'INTEGER NOT NULL DEFAULT 1',
+    locale: "TEXT CHECK(locale IN ('pt-BR', 'es', 'en'))" };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec('ALTER TABLE users ADD COLUMN ' + name + ' ' + definition);
   }

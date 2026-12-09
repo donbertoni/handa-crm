@@ -45,11 +45,12 @@ export function formatDateEntry(input) {
   return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
 }
 
-export function parseDateEntry(input) {
+export function parseDateEntry(input, locale = 'pt-BR') {
   if (!input.trim()) return null;
   const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(input.trim());
-  if (!match) throw new Error('Informe as datas no formato dd/mm/aaaa.');
-  const [, day, month, year] = match;
+  if (!match) throw new Error(locale === 'en' ? 'Enter dates in MM/DD/YYYY format.' : 'Informe as datas no formato dd/mm/aaaa.');
+  const [, first, second, year] = match;
+  const [day, month] = locale === 'en' ? [second, first] : [first, second];
   return [year, month, day].join('-');
 }
 

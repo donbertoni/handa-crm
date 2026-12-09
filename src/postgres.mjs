@@ -7,6 +7,7 @@ const schema = `
     name TEXT NOT NULL, role TEXT NOT NULL,
     email TEXT UNIQUE, password_hash TEXT, active INTEGER NOT NULL DEFAULT 0, must_change INTEGER NOT NULL DEFAULT 1
   );
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT CHECK(locale IN ('pt-BR', 'es', 'en'));
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK(id = 1), rate INTEGER NOT NULL
   );

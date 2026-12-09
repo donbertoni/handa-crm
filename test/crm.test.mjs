@@ -67,6 +67,14 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
     return json;
   }
   await req('bootstrap', { user: 999, status: 401 });
+  const unauthorized = await fetch(base + 'bootstrap', { headers: { 'Accept-Language': 'es-MX' } });
+  assert.equal(unauthorized.headers.get('content-language'), 'es');
+  assert.deepEqual(await unauthorized.json(), { error: 'Inicia sesión para acceder al CRM.', code: 'authentication_required' });
+  await req('locale', { user: 2, method: 'PATCH', data: { locale: 'it' }, status: 400 });
+  await req('locale', { user: 2, method: 'PATCH', data: { locale: 'en' } });
+  assert.equal((await req('session', { user: 2 })).user.locale, 'en');
+  assert.equal((await req('users', { user: 2, status: 403 })).error, 'Only managers can perform this action.');
+  await req('locale', { user: 2, method: 'PATCH', data: { locale: 'pt-BR' } });
   assert.equal((await req('users')).length, 4);
   const manager = await req('bootstrap');
   assert.equal(manager.rate, 1000);

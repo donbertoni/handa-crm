@@ -17,7 +17,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     return elements.get(id);
   };
   try {
-    await Promise.all(['public/app.mjs', 'src/domain.mjs'].map(file =>
+    await Promise.all(['public/app.mjs', 'public/i18n.mjs', 'src/domain.mjs'].map(file =>
       cp(new URL('../' + file, import.meta.url), join(dir, file.split('/').pop()))));
     Map.groupBy = undefined;
     Object.defineProperties(globalThis, {
@@ -74,7 +74,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     return elements.get(id);
   };
   try {
-    await Promise.all(['public/app.mjs', 'src/domain.mjs'].map(file =>
+    await Promise.all(['public/app.mjs', 'public/i18n.mjs', 'src/domain.mjs'].map(file =>
       cp(new URL('../' + file, import.meta.url), join(dir, file.split('/').pop()))));
     Object.defineProperty(globalThis, 'document', { configurable: true, value: {
       getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener),

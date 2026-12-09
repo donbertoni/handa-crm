@@ -8,16 +8,18 @@ const derive = promisify(scrypt);
 const hour = 60 * 60 * 1000;
 const lifetime = 12 * hour;
 const cookieName = 'handa_session';
-const publicFields = 'id, name, email, role, active, must_change';
+const publicFields = 'id, name, email, role, active, must_change, locale';
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const temporary = () => randomBytes(18).toString('base64url');
 
 export class HttpError extends Error {
-  constructor(status, message, details = {}) {
-    super(message);
+  constructor(status, message, details = {}, field) {
+    super(field ? message.replace('{field}', field) : message);
     this.status = status;
     this.details = details;
+    this.messageKey = message;
+    this.field = field;
   }
 }
 
@@ -61,7 +63,7 @@ export async function readSession(db, req) {
   const token = cookieToken(req);
   if (!token || !/^[a-zA-Z0-9_-]{43}$/.test(token)) return null;
   const tokenHash = digest(token);
-  const user = await db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change
+  const user = await db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change, u.locale
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`).get(tokenHash, Date.now());
   return user ? { user, tokenHash } : null;

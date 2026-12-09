@@ -7,6 +7,7 @@ import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
 import { hasSignedContract, normalizeSearch, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
+import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
   'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
@@ -19,13 +20,14 @@ const publicFiles = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.mjs': ['app.mjs', 'text/javascript; charset=utf-8'],
   '/domain.mjs': ['domain.mjs', 'text/javascript; charset=utf-8'],
+  '/i18n.mjs': ['i18n.mjs', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
   '/icon-192.png': ['icon-192.png', 'image/png'],
   '/icon-512.png': ['icon-512.png', 'image/png'],
 }));
 
-const bad = message => { throw new HttpError(400, message); };
+const bad = (message, field) => { throw new HttpError(400, message, {}, field); };
 const forbid = () => { throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.'); };
 const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); };
 const stageName = id => stages.find(([value]) => value === id)?.[1];
@@ -40,20 +42,20 @@ const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Socie
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 
 function str(value, label, max = 250) {
-  if (typeof value !== 'string' || value.trim().length > max) bad(label + ' inválido.');
+  if (typeof value !== 'string' || value.trim().length > max) bad('{field} inválido.', label);
   return value.trim();
 }
 
 function integer(value, max, label, min = 0) {
-  if (!Number.isSafeInteger(value) || value < min || value > max) bad(label + ' inválido.');
+  if (!Number.isSafeInteger(value) || value < min || value > max) bad('{field} inválido.', label);
   return value;
 }
 
 function date(value, label) {
   if (value == null || value === '') return null;
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) bad(label + ' inválida.');
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) bad('{field} inválida.', label);
   const parsed = new Date(value);
-  if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0, 10) !== value) bad(label + ' inválida.');
+  if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0, 10) !== value) bad('{field} inválida.', label);
   return value;
 }
 
@@ -306,9 +308,10 @@ export function createApp(store, {
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
   return createServer(async (req, res) => {
+    let locale = preferredLocale(req.headers['accept-language']);
     for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
     const send = (status, data, cookie) => {
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Language': locale, 'Cache-Control': 'no-store',
         ...([413, 429].includes(status) ? { Connection: 'close' } : {}),
         ...(cookie ? { 'Set-Cookie': cookie } : {}) });
       res.end(JSON.stringify(data));
@@ -337,6 +340,7 @@ export function createApp(store, {
         const input = hasBody ? await body(req, maxBodyBytes) : {};
         if (path === '/api/login' && method === 'POST') {
           const result = await login(withDatabase, req, input, ip);
+          locale = result.user.locale ?? locale;
           return send(200, { user: result.user }, result.cookie);
         }
         const result = await withDatabase(async db => {
@@ -346,7 +350,14 @@ export function createApp(store, {
           }
           if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
           const { user } = session;
+          locale = user.locale ?? locale;
           if (path === '/api/session' && method === 'GET') return [200, { user }];
+          if (path === '/api/locale' && method === 'PATCH') {
+            if (!locales.includes(input.locale)) bad('Idioma inválido.');
+            await db.prepare('UPDATE users SET locale = ? WHERE id = ?').run(input.locale, user.id);
+            locale = input.locale;
+            return [200, { locale }];
+          }
           if (path === '/api/change-password' && method === 'POST') {
             const result = await changeInitialPassword(db, req, user, input, trustProxy);
             return [200, { user: result.user }, result.cookie];
@@ -366,7 +377,9 @@ export function createApp(store, {
       res.end(method === 'HEAD' ? undefined : bytes);
     } catch (error) {
       if (!(error instanceof HttpError)) console.error('Falha interna:', error.code ?? error.name);
-      send(error.status ?? 500, { error: error.status ? error.message : 'Não foi possível concluir a ação.', ...error.details });
+      const key = error.messageKey ?? 'Não foi possível concluir a ação.';
+      const values = error.field ? { field: translate(locale, error.field) } : {};
+      send(error.status ?? 500, { error: translate(locale, key, values), code: errorCode(key), ...error.details });
     }
   });
 }
