@@ -116,6 +116,9 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const decide = (cookie, decision, status, reason) => req(signing, { cookie, method: 'POST', status, data: { decision, reason } });
   await decide(rep.cookie, 'approve', 403);
   await decide(rep.cookie, 'request', 201);
+  const changeAssignedRole = () => req('users/' + repId, { cookie: manager.cookie, method: 'PATCH', status: 409,
+    data: { name: created.data.user.name, email: repEmail, role: 'gestor' } });
+  assert.equal((await changeAssignedRole()).data.code, 'partner_has_assigned_leads');
   await req('leads/' + newLead.data.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 }, status: 409 });
   await decide(gestor.cookie, 'reject', 400);
   await decide(gestor.cookie, 'reject', 201, 'Rever divisão');
@@ -134,6 +137,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('leads/' + signed.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 } });
   assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.signedContracts[0].artist, 'Novo contrato');
   await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });
+  assert.equal((await changeAssignedRole()).data.code, 'partner_has_assigned_leads');
 
   const userPath = 'users/' + repId;
   const profile = { name: 'Partner renomeado', email: repEmail, role: 'partner' };
