@@ -265,7 +265,9 @@ async function api(db, user, method, path, input) {
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
       const rank = value => stages.findIndex(([key]) => key === value);
       let next = stage;
-      if (hasSignedContract(stage) && recovered && rank(stage) < rank('commission_paid')) {
+      if (!existing && stage === 'commission_paid' && input.status === 'pending') {
+        next = 'recovered';
+      } else if (hasSignedContract(stage) && recovered && rank(stage) < rank('commission_paid')) {
         if (input.status === 'paid' &&
             !await db.prepare("SELECT 1 FROM recoveries WHERE lead = ? AND status <> 'paid'").get(lead.id)) {
           next = 'commission_paid';
