@@ -125,7 +125,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
     for (const item of metrics) {
       const prior = previous.find(row => row.field === item.field && row.source === job.source);
       const current = subject[item.field];
-      if (verificationFields.includes(item.field) && (current == null || current === '' || owners[item.field] === job.source) &&
+      const owned = owners[item.field] === job.source;
+      if (verificationFields.includes(item.field) && (owned || (item.value != null && (current == null || current === ''))) &&
           current !== item.value) {
         changed[item.field] = item.value;
         owners[item.field] = job.source;

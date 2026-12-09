@@ -51,6 +51,32 @@ test('chat usage is per account and cannot spend the worker half of a provider b
   assert.equal(await agent.spend('youtube', 500, staff), true);
 });
 
+test('no upcoming US shows clears an agent estimate and removes it from ICP without clearing manual values', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, us_potential)
+    VALUES (1, 'One', 'One', '', '', '', '', '', '', '', '', 1, '', 'new', 'medium'),
+           (2, 'Two', 'Two', '', '', '', '', '', '', '', '', 1, '', 'new', NULL)`);
+  let now = Date.UTC(2026, 0, 1), events = [{ venue: { country: 'United States' } }];
+  const adapters = createVerificationSources({ env: { BANDSINTOWN_APP_ID: 'test' }, request: async url =>
+    Response.json(new URL(url).pathname.endsWith('/events') ? events : { name: new URL(url).pathname.split('/').at(-1) }) });
+  const agent = createVerification({ read: fn => fn(db), write: fn => fn(db), now: () => now,
+    currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {}, adapters });
+  const lead = id => db.prepare('SELECT us_potential, icp_score FROM leads WHERE id = ?').get(id);
+  await agent.tick();
+  await agent.tick();
+  assert.equal(lead(2).us_potential, 'medium');
+  assert.ok(lead(2).icp_score > 0);
+  now += 8 * 86400000;
+  events = [];
+  await agent.tick();
+  await agent.tick();
+  assert.equal(lead(1).us_potential, 'medium');
+  assert.equal(lead(2).us_potential, null);
+  assert.equal(lead(2).icp_score, null);
+  assert.equal(db.prepare("SELECT value FROM verification_evidence WHERE target = '2' AND field = 'us_potential' ORDER BY verified_at DESC LIMIT 1").get().value, 'null');
+});
+
 test('public adapters account for quota and do not substitute for missing ICP metrics', async () => {
   assert.ok(Object.values(createVerificationSources({ env: {} })).every(adapter => !adapter.available));
   let clock = Date.UTC(2026, 0, 1);

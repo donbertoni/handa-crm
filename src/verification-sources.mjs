@@ -153,7 +153,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         if (!Array.isArray(result)) throw new Error('provider');
         const events = result.filter(row => ['united states', 'united states of america', 'us', 'usa'].includes(normalized(row.venue?.country)));
         return [...numberMetric('us_events', events.length, identity.url),
-          ...(events.length ? metric('us_potential', events.length >= 3 ? 'high' : 'medium', identity.url, 'estimated') : [])];
+          { field: 'us_potential', value: events.length ? (events.length >= 3 ? 'high' : 'medium') : null,
+            url: identity.url, method: 'estimated' }];
       },
     },
   };

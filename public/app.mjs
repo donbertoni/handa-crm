@@ -562,7 +562,7 @@ function verificationView(data, history = false) {
   const entries = signals => signals.map(row => {
     const url = publicUrl(row.url);
     const source = verificationSources[row.source];
-    const value = typeof row.value === 'number' ? number.format(row.value) :
+    const value = row.value == null ? t("Não definido") : typeof row.value === 'number' ? number.format(row.value) :
       row.field === 'us_potential' ? Object.fromEntries(usPotentialOptions())[row.value] : row.value;
     return `<li><strong>${t(verificationFields[row.field])}:</strong> ${e(value)} · ${t(row.method === 'estimated' ? "Estimado pelo agente" : "Verificado pelo agente")}
       · ${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(source)}</a>` : e(source)} · ${e(at(row.verified_at))}</li>`;
