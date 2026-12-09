@@ -1,12 +1,12 @@
 import { hasSignedContract, normalizeSearch, spreadsheetRanks, stages } from './domain.mjs';
 
-export const icpFeatures = ['usAudience', 'streaming', 'catalog', 'ownership', 'growth'];
-export const initialWeights = { usAudience: 30, streaming: 25, catalog: 20, ownership: 15, growth: 10 };
-export const icpReasons = ['usAudience', 'streaming', 'catalog', 'ownership', 'growth', 'insufficient'];
+export const initialWeights = { usAudience: 30, streaming: 30, catalog: 15, ownership: 10, growth: 5, tier: 10 };
+export const icpFeatures = Object.keys(initialWeights);
+export const icpReasons = [...icpFeatures, 'insufficient'];
 export const icpLeadTypes = {
   catalog_start_year: 'INTEGER', publishing_ownership: 'TEXT', audience_growth: 'TEXT',
   icp_score: 'INTEGER', icp_reasons: 'TEXT', icp_model: 'TEXT', icp_version: 'INTEGER', icp_scored_at: 'TEXT',
-  icp_pending_revision: 'TEXT',
+  icp_pending_revision: 'TEXT', icp_evidence: 'TEXT',
 };
 const exact = (value, ...accepted) => accepted.includes(value) ? value : null;
 const textKey = value => normalizeSearch(typeof value === 'string' ? value : '');
@@ -39,35 +39,47 @@ export function scoringSignal(lead, year = new Date().getUTCFullYear()) {
   };
 }
 
-const minimumSignalGroups = 2;
-export const signalGroups = signals => ({
-  usAudience: signals.usListeners != null || signals.usShareBps != null || signals.usPotential != null,
-  streaming: signals.youtubeViews != null || signals.spotifyMonthlyListeners != null,
-  catalog: signals.catalogTracks != null || signals.catalogAgeYears != null,
-  ownership: signals.publishingOwnership != null,
-  growth: signals.audienceGrowth != null,
-});
-const strongSignals = signals => [
-  ...(signals.youtubeViews >= 10_000_000 || signals.spotifyMonthlyListeners >= 100_000 ? ['streaming'] : []),
-  ...(signals.usListeners >= 10_000 || signals.usShareBps >= 1500 ? ['usAudience'] : []),
-  ...(signals.catalogTracks >= 100 && signals.catalogAgeYears >= 3 ? ['catalog'] : []),
+const evidenceFields = [
+  'youtubeViews', 'spotifyMonthlyListeners', 'usListeners', 'usShareBps', 'usPotential',
+  'catalogTracks', 'catalogAgeYears', 'publishingOwnership', 'audienceGrowth', 'tier', 'spreadsheetRank',
 ];
-export function enoughEvidence(signals) {
-  return Object.values(signalGroups(signals)).filter(Boolean).length >= minimumSignalGroups || strongSignals(signals).length > 0;
+const scale = (value, target, power = 1) => value == null ? null : 0.95 * Math.min(1, Math.log1p(value) / Math.log1p(target)) ** power;
+const combine = (...values) => {
+  const measured = values.filter(value => value != null).sort((a, b) => b - a);
+  return measured.length < 2 ? measured[0] ?? null : measured[0] * 0.75 + measured[1] * 0.25;
+};
+const tierPrior = ({ tier, spreadsheetRank }) => {
+  if (!tier && !spreadsheetRank) return null;
+  const rank = Number(spreadsheetRank?.slice(-1) ?? 2);
+  return (tier === 'A' || (!tier && spreadsheetRank?.startsWith('Tier')) ? 0.95 : 0.65) - (rank - 1) * 0.05;
+};
+export function scoringResult(signals, weights = initialWeights, modelReasons = []) {
+  const usMeasured = combine(scale(signals.usListeners, 100_000), scale(signals.usShareBps, 2500));
+  const factors = {
+    usAudience: usMeasured ?? ({ low: 0.25, medium: 0.6, high: 0.9 })[signals.usPotential] ?? null,
+    streaming: combine(scale(signals.spotifyMonthlyListeners, 8_000_000, 2), scale(signals.youtubeViews, 2_000_000_000, 2)),
+    catalog: combine(scale(signals.catalogTracks, 120), scale(signals.catalogAgeYears, 15)),
+    ownership: ({ self: 0.95, independent: 0.75, major: 0.15 })[signals.publishingOwnership] ?? null,
+    growth: ({ declining: 0.2, stable: 0.55, growing: 0.95 })[signals.audienceGrowth] ?? null,
+    tier: tierPrior(signals),
+  };
+  const configured = Object.fromEntries(icpFeatures.map(key => [key, weights[key] ?? initialWeights[key]]));
+  const available = icpFeatures.filter(key => factors[key] != null);
+  const total = Object.values(configured).reduce((sum, weight) => sum + weight, 0);
+  const measured = available.reduce((sum, key) => sum + configured[key], 0);
+  const coverage = total > 0 ? Math.round(100 * measured / total) : 0;
+  const confidence = coverage >= 65 ? 'high' : coverage >= 35 ? 'medium' : 'low';
+  const evidence = { confidence, coverage, missing: evidenceFields.filter(key => signals[key] == null) };
+  if (factors.streaming == null && factors.usAudience == null) return { score: null, reasons: ['insufficient'], evidence };
+  const effective = measured > 0 ? configured : initialWeights;
+  const denominator = available.reduce((sum, key) => sum + effective[key], 0);
+  const contribution = key => factors[key] * effective[key];
+  const ranked = available.filter(key => effective[key] > 0).sort((a, b) => contribution(b) - contribution(a));
+  const reasons = [...new Set([...modelReasons.filter(key => ranked.includes(key)), ...ranked])].slice(0, 3);
+  return { score: Math.round(100 * available.reduce((sum, key) => sum + contribution(key), 0) / denominator), reasons, evidence };
 }
-export function scoringResult(result, signals, weights) {
-  if (result.reasons.includes('insufficient')) return { score: null, reasons: ['insufficient'] };
-  if (!signals || !weights) return result;
-  const strong = strongSignals(signals);
-  if (strong.length !== 1 || Object.values(signalGroups(signals)).filter(Boolean).length !== 1) return result;
-  const key = strong[0];
-  const partial = Math.round(weights[key] / 2);
-  return result.score < partial ? { score: partial, reasons: [key] } : result;
-}
-export function assessment(signals, result) {
-  const { score, reasons } = scoringResult(result);
-  return { score, reasons, verdict: score == null ? 'insufficient' : score >= 70 ? 'high' : score >= 50 ? 'medium' : 'low',
-    verify: Object.entries(signalGroups(signals)).filter(([, measured]) => !measured).map(([key]) => key) };
+export function assessment(result) {
+  return { ...result, verdict: result.score == null ? 'insufficient' : result.score >= 70 ? 'high' : result.score >= 40 ? 'medium' : 'low' };
 }
 
 export function learningSummary(leads) {
@@ -77,6 +89,7 @@ export function learningSummary(leads) {
     catalog: s => s.catalogTracks >= 30 && s.catalogAgeYears >= 3,
     ownership: s => ['self', 'independent'].includes(s.publishingOwnership),
     growth: s => s.audienceGrowth === 'growing',
+    tier: s => s.tier === 'A',
   };
   const outcomes = leads.flatMap(lead => {
     const signals = scoringSignal(lead);
@@ -142,13 +155,13 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', request = f
   return {
     model,
     async score(signals, weights) {
-      const result = await call('Rate 0–100 the fit for mechanical royalty recovery using the supplied weights. Favor US/international streaming, older and larger catalogs, songwriter-owned or independent publishing, and recent growth. Credit evidenced factors independently; never assume unknown factors are negative. A single strong measured signal earns nonzero partial credit on its own (for example, at least 10 million YouTube views indicates strong streaming and earns a share of the streaming weight even if every other factor is unknown). Do not infer US audience or ownership from streaming. Return up to three reason codes for the strongest evidenced factors, or insufficient only when the profile lacks usable evidence.', { signals, weights }, scoreSchema);
+      const result = await call('Assess mechanical royalty recovery using only the supplied signals and weights. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.', { signals, weights }, scoreSchema);
       if (safeNumber(result.score, 100) == null || !Array.isArray(result.reasons) || !result.reasons.length ||
         result.reasons.length > 3 || result.reasons.some(reason => !icpReasons.includes(reason))) throw new Error('Invalid Gemini score');
       return { score: result.score, reasons: [...new Set(result.reasons)] };
     },
     async suggest(outcomes, weights) {
-      const result = await call('Propose nonnegative integer weights totaling exactly 100 for the five mechanical royalty recovery factors. Use only the aggregated signed/lost and recovery cohorts. Do not treat missing cohorts as zero. Avoid overfitting. Include a short rationale in Portuguese, Spanish, and English separated by line breaks.', { outcomes, weights }, weightsSchema);
+      const result = await call('Propose nonnegative integer weights totaling exactly 100 for the six mechanical royalty recovery factors. Use only the aggregated signed/lost and recovery cohorts. Do not treat missing cohorts as zero. Avoid overfitting. Include a short rationale in Portuguese, Spanish, and English separated by line breaks.', { outcomes, weights }, weightsSchema);
       if (!result.weights || Object.keys(result.weights).length !== icpFeatures.length ||
         icpFeatures.some(key => safeNumber(result.weights[key], 100) == null) ||
         Object.values(result.weights).reduce((sum, value) => sum + value, 0) !== 100 ||

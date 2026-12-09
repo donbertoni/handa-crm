@@ -10,7 +10,7 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, normali
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
-import { assessment, createGemini, enoughEvidence, initialWeights, learningSummary, scoringResult, scoringSignal } from './src/icp.mjs';
+import { assessment, createGemini, initialWeights, learningSummary, scoringResult, scoringSignal } from './src/icp.mjs';
 import { documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -503,13 +503,25 @@ export function createApp(store, {
   }
   const currentWeights = async db => {
     const row = await db.prepare("SELECT id, weights FROM icp_proposals WHERE status = 'approved' ORDER BY id DESC LIMIT 1").get();
-    return row ? { version: row.id, weights: JSON.parse(row.weights) } : { version: 0, weights: initialWeights };
+    if (!row) return { version: 0, weights: initialWeights };
+    const weights = JSON.parse(row.weights);
+    if (!('tier' in weights)) {
+      const entries = Object.entries(weights).map(([key, value]) => [key, Math.round(value * 0.9)]);
+      const largest = entries.reduce((a, b) => a[1] >= b[1] ? a : b);
+      largest[1] += 90 - entries.reduce((sum, [, value]) => sum + value, 0);
+      return { version: row.id, weights: { ...Object.fromEntries(entries), tier: 10 } };
+    }
+    return { version: row.id, weights };
   };
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
   const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
-  const evaluate = async (signals, weights) => enoughEvidence(signals)
-    ? scoringResult(await gemini.score(signals, weights), signals, weights) : { score: null, reasons: ['insufficient'] };
+  const evaluate = async (signals, weights) => {
+    const result = scoringResult(signals, weights);
+    if (result.score == null) return result;
+    const model = await gemini.score(signals, weights);
+    return scoringResult(signals, weights, model.reasons);
+  };
   function queueScores(ids) {
     if (!gemini || !ids.size) return;
     for (const id of ids) pendingScores.add(id);
@@ -529,8 +541,8 @@ export function createApp(store, {
           if (!data) continue;
           const result = await evaluate(data.signals, data.weights);
           await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
-            icp_scored_at = ?, icp_pending_revision = NULL WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
-            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), id, data.revision), true);
+            icp_scored_at = ?, icp_evidence = ?, icp_pending_revision = NULL WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
+            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), JSON.stringify(result.evidence), id, data.revision), true);
         } catch {
           failedScores++;
         } finally { activeScore = null; }
@@ -544,7 +556,7 @@ export function createApp(store, {
       const lead = await withDatabase(db => db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
       if (!lead || (!canReview(user.role) && lead.rep !== user.id)) missing();
       if (!lead.icp_reasons) return [200, { unscored: true }];
-      return [200, { ...assessment(scoringSignal(viewLead(lead)), { score: lead.icp_score, reasons: JSON.parse(lead.icp_reasons) }),
+      return [200, { ...assessment({ score: lead.icp_score, reasons: JSON.parse(lead.icp_reasons), evidence: JSON.parse(lead.icp_evidence ?? 'null') }),
         version: lead.icp_version, stale: Boolean(lead.icp_pending_revision) }];
     }
     if (method === 'POST' && path === '/api/icp/assess') {
@@ -553,12 +565,12 @@ export function createApp(store, {
       assessing = true;
       try {
         const signals = scoringSignal(Object.fromEntries([
-          'genre', 'country', 'youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'us_potential',
+          'tier', 'spreadsheet_rank', 'genre', 'country', 'youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'us_potential',
           'tracks', 'catalog_start_year', 'publishing_ownership', 'audience_growth',
         ].map(field => [field, input[field]])));
         const { weights, version } = await withDatabase(currentWeights);
         const result = await evaluate(signals, weights).catch(() => { throw new HttpError(503, 'A pontuação ICP não está disponível.'); });
-        return [200, { ...assessment(signals, result), version }];
+        return [200, { ...assessment(result), version }];
       } finally { assessing = false; }
     }
     if (!canReview(user.role)) forbid();

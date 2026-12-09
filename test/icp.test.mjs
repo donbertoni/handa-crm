@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
-import { createGemini, enoughEvidence, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { createGemini, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 
 test('Gemini sees only allowlisted ICP signals, never identifiable data', async () => {
   const pii = 'private-name@example.test';
@@ -17,6 +17,7 @@ test('Gemini sees only allowlisted ICP signals, never identifiable data', async 
     const payload = JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
     assert.equal(payload.signals.youtubeViews, 100000);
     assert.equal(payload.signals.usListeners, 1000);
+    assert.equal(payload.signals.tier, 'A');
     assert.equal(payload.signals.country, null);
     assert.equal(payload.signals.genre, null);
     assert.deepEqual(payload.weights, initialWeights);
@@ -25,12 +26,25 @@ test('Gemini sees only allowlisted ICP signals, never identifiable data', async 
   assert.deepEqual(await gemini.score(scoringSignal(lead), initialWeights), { score: 72, reasons: ['streaming'] });
 });
 
-test('insufficient evidence is distinct from zero and a lone strong signal gets partial credit', () => {
-  assert.equal(enoughEvidence(scoringSignal({ youtube_views: 39646 })), false);
+test('ICP normalizes over measured factors and exposes coverage and missing evidence', () => {
+  assert.equal(scoringResult(scoringSignal({ tier: 'A', tracks: 120 })).score, null);
+  assert.equal(scoringResult(scoringSignal({ youtube_views: 0 })).score, 0);
   const strong = scoringSignal({ youtube_views: 29482486 });
-  assert.equal(enoughEvidence(strong), true);
-  assert.deepEqual(scoringResult({ score: 0, reasons: ['streaming'] }, strong, initialWeights), { score: 13, reasons: ['streaming'] });
-  assert.deepEqual(scoringResult({ score: 0, reasons: ['insufficient'] }, strong, initialWeights), { score: null, reasons: ['insufficient'] });
+  const single = scoringResult(strong, initialWeights, ['insufficient', 'ownership']);
+  assert.equal(single.score, 61);
+  assert.deepEqual(single.reasons, ['streaming']);
+  assert.equal(single.evidence.confidence, 'low');
+  assert.equal(single.evidence.coverage, 30);
+  assert.ok(!single.evidence.missing.includes('youtubeViews'));
+  const topLead = { tier: 'A', spreadsheet_rank: 'Tier 1', spotify_monthly_listeners: 5_000_000, us_listeners: 50_000 };
+  const top = scoringResult(scoringSignal(topLead));
+  assert.ok(top.score >= 75 && top.score <= 95);
+  assert.equal(top.evidence.confidence, 'high');
+  assert.equal(top.evidence.coverage, 70);
+  for (const field of ['catalogTracks', 'publishingOwnership', 'audienceGrowth']) assert.ok(top.evidence.missing.includes(field));
+  const weakCatalog = scoringResult(scoringSignal({ ...topLead, tracks: 1 }));
+  assert.ok(weakCatalog.score < top.score);
+  assert.equal(weakCatalog.evidence.coverage, 85);
 });
 
 test('scoring is nonblocking and reviewers alone can propose, reject and approve weights', async t => {
@@ -48,7 +62,7 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
     if (i < 3) db.prepare("INSERT INTO recoveries (lead, rep, amount, recovered, status, rate) VALUES (?, 3, 20000, '2026-01-01', 'paid', 800)").run(id);
   }
   const requests = [];
-  const changed = { ...initialWeights, usAudience: 35, streaming: 20 };
+  const changed = { ...initialWeights, usAudience: 35, streaming: 25 };
   const gemini = { model: 'mock-flash', score: signals => new Promise(resolve => requests.push({ signals, resolve })), suggest: async (outcomes, weights) => {
     assert.deepEqual(weights, initialWeights);
     assert.deepEqual(outcomes, { usAudience: { high: { closed: 3, signed: 3, recovered: 3, meanRecoveredUSD: 200 },
@@ -86,7 +100,10 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   const leadState = async () => (await req(path, 'GET', partner)).data.lead;
   finish(await waitForRequest(0), 65);
   await waitForQueue();
-  assert.equal((await leadState()).icp_score, 65);
+  const expected = tracks => scoringResult(scoringSignal({ tier: 'A', youtube_views: 1000, tracks }));
+  const firstScore = await leadState();
+  assert.equal(firstScore.icp_score, expected(10).score);
+  assert.deepEqual(JSON.parse(firstScore.icp_evidence), expected(10).evidence);
   await req(path, 'PATCH', partner, { notes: 'Unrelated edit' });
   assert.equal((await leadState()).icp_pending_revision, null);
   await req(path, 'PATCH', partner, { tracks: 20 });
@@ -97,10 +114,10 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   finish(pendingScore, 70);
   const newest = await waitForRequest(2);
   assert.equal(newest.signals.catalogTracks, 30);
-  assert.equal((await leadState()).icp_score, 65);
+  assert.equal((await leadState()).icp_score, expected(10).score);
   finish(newest, 75);
   await waitForQueue();
-  assert.equal((await leadState()).icp_score, 75);
+  assert.equal((await leadState()).icp_score, expected(30).score);
   assert.equal((await leadState()).icp_pending_revision, null);
   const first = (await req('icp/proposals', 'POST', gestor, {}, 201)).data.id;
   const pending = (await req('icp', 'GET', admin)).data;
@@ -116,7 +133,7 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   assert.equal(approved.version, second);
   assert.deepEqual(approved.weights, changed);
   assert.deepEqual(approved.proposals.map(row => row.status), ['approved', 'rejected']);
-  const sparse = await req('icp/assess', 'POST', partner, { youtube_views: 39646, name: 'secret@example.test' });
+  const sparse = await req('icp/assess', 'POST', partner, { tier: 'A', name: 'secret@example.test' });
   assert.equal(sparse.data.score, null);
   assert.equal(sparse.data.verdict, 'insufficient');
   const publicArtist = req('icp/assess', 'POST', partner, { youtube_views: 29482486, name: 'secret@example.test',
@@ -126,8 +143,10 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   assert.equal(prospectRequest.signals.genre, null);
   assert.ok(!JSON.stringify(prospectRequest.signals).includes('secret@example.test'));
   prospectRequest.resolve({ score: 0, reasons: ['streaming'] });
-  assert.equal((await publicArtist).data.score, 10);
-  assert.equal((await req('icp/explain/' + created.id, 'GET', partner)).data.score, 75);
+  assert.equal((await publicArtist).data.score, 61);
+  const explanation = (await req('icp/explain/' + created.id, 'GET', partner)).data;
+  assert.equal(explanation.score, expected(30).score);
+  assert.deepEqual(explanation.evidence, expected(30).evidence);
   db.prepare('UPDATE leads SET rep = 1 WHERE id = ?').run(created.id);
   await req('icp/explain/' + created.id, 'GET', partner, null, 404);
 });
