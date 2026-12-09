@@ -5,12 +5,61 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
+import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification, getVerification, verificationQuotaColumns } from '../src/verification.mjs';
+
+test('rights backfill preview uses public terms and saved MBIDs without changing evidence, quota, manual IPIs or ICP', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const label = '46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage,
+      segment, business_type, ipi, icp_score)
+    VALUES (?, ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'new', ?, ?, ?, 85)`);
+  insert.run('Private Artist One', 'Public Stage', 'https://musicbrainz.org/artist/' + artist, 'b2c', null, '00000000123');
+  insert.run('Private Artist Two', '', '', 'b2c', null, '');
+  insert.run('Public Record Label', '', '', 'b2b', 'label', '');
+  const day = '2026-01-01';
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES ('musicbrainz', 1, 100, ?, 10)").run(day);
+  const state = () => ['leads', 'agent_sources', 'verification_evidence'].map(table => db.prepare('SELECT * FROM ' + table).all());
+  const before = state(), requests = [];
+  let clock = Date.parse(day), status = 200;
+  const now = () => clock;
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,
+    wait: async ms => { clock += ms; }, request: async raw => {
+      const url = new URL(raw);
+      requests.push([url.pathname, url.searchParams.get('query'), now()]);
+      if (status !== 200) return new Response(null, { status });
+      if (url.pathname.endsWith(artist)) return Response.json({ ipis: ['00000000001'], isnis: ['0000000107280584'],
+        relations: [{ work: { id: 'work-1', iswcs: [] } }] });
+      if (url.pathname.endsWith('/label')) return Response.json({ labels: [{ country: 'BR', name: 'Public Record Label', id: label }] });
+      return Response.json({ ipis: [] });
+    },
+  });
+  const run = () => previewRights(fn => fn(db), musicbrainz, now);
+  const result = await run();
+  assert.deepEqual(requests.map(([path, query]) => [path, query]), [
+    ['/ws/2/artist/' + artist, null], ['/ws/2/label', 'label:"Public Record Label" AND country:BR'],
+    ['/ws/2/label/' + label, null],
+  ]);
+  assert.ok(requests.every((row, index) => !index || row[2] - requests[index - 1][2] >= 1100));
+  assert.deepEqual(result, { mode: 'preview', day, leads: 3, requests: 3, ipiFound: 1, isniFound: 1,
+    ipiNotFound: 1, leadsWithWorksMissingIswc: 1, worksMissingIswc: 1, noRightsEvidence: 1, top10: [
+      { id: 1, name: 'Public Stage', signals: 2, ipiMissing: false, ipiUnlinked: true, worksWithoutIswc: 1 },
+      { id: 3, name: 'Public Record Label', signals: 1, ipiMissing: true, ipiUnlinked: false, worksWithoutIswc: 0 },
+    ] });
+  assert.deepEqual(state(), before);
+  status = 503;
+  await assert.rejects(run(), /HTTP 503/);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(state(), before);
+});
 
 test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
   const dir = mkdtempSync(join(tmpdir(), 'handa-agent-migrate-'));

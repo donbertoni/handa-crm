@@ -203,7 +203,9 @@ A API limita cada IP a 300 solicitações por janela de 5 minutos. Corpos JSON a
 
 O agente BDR consulta IPI/CAE, ISNI e lacunas de ISWC pelo MusicBrainz quando `MUSICBRAINZ_USER_AGENT` está configurado. As evidências são separadas do IPI manual e não alteram a nota ICP. As consultas ao ECADnet, ISWC-Net e The MLC são links para uso manual.
 
-Após um backup privado com modo `600`, execute `node scripts/backfill-musicbrainz-rights.mjs --apply` para consultar os leads reais existentes que ainda não têm essa evidência. Defina `MUSICBRAINZ_USER_AGENT` e `DATABASE_URL` ou `HANDA_DB` (apenas um). O script não é executado no deploy, usa a cota do agente e não edita os campos dos leads.
+Defina `MUSICBRAINZ_USER_AGENT` e `DATABASE_URL` ou `HANDA_DB` (apenas um). Execute `node scripts/backfill-musicbrainz-rights.mjs --preview` para consultar os leads reais sem alterar o banco. A prévia para no primeiro erro da fonte, informa o total de requisições, reserva cota para a aplicação e não envia nomes legais de artistas. Ela não registra o consumo no banco: some o total da prévia (e de outras consultas não contabilizadas do mesmo dia) ao consumo do agente antes de aplicar.
+
+Só após uma prévia completa e um novo backup privado com modo `600`, execute `node scripts/backfill-musicbrainz-rights.mjs --apply` para consultar os leads que ainda não têm essa evidência. O script não é executado no deploy e não edita os campos dos leads.
 
 ## Backup do banco
 
