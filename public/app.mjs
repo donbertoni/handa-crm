@@ -34,6 +34,7 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
 const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '' };
+let navigation = 0;
 
 const paths = {
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -428,6 +429,7 @@ function settings() {
 }
 
 function showAuth(user = null, message = '') {
+  navigation++;
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null });
@@ -655,18 +657,24 @@ document.addEventListener('click', async event => {
   if (button.classList.contains('brand') || button.dataset.page) {
     event.preventDefault();
     if (!state.data) return;
-    if (['users', 'reports'].includes(button.dataset.page)) {
-      try {
-        if (button.dataset.page === 'users') await loadUsers();
-        else await loadReport(state.reportFilters ?? {});
-      } catch (error) {
-        toast(error.message);
-        return;
-      }
+    const page = button.dataset.page || pages()[0][0];
+    const request = ++navigation;
+    try {
+      const [data, users, report] = await Promise.all([
+        api('bootstrap'),
+        page === 'users' ? api('users') : null,
+        page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
+      ]);
+      if (request !== navigation) return;
+      state.data = data;
+      if (users) state.users = users;
+      if (report) state.report = report;
+      state.page = page;
+      render();
+      main.focus({ preventScroll: true });
+    } catch (error) {
+      if (request === navigation) toast(error.message);
     }
-    state.page = button.dataset.page || '';
-    render();
-    main.focus({ preventScroll: true });
     return;
   }
   const { action, id, lead } = button.dataset;
@@ -724,7 +732,11 @@ document.addEventListener('click', async event => {
       showDialog(t("Rejeitar assinatura"), `<form class="dialog-form" data-form="reject-signing" data-id="${id}">
         <div class="form-content">${textarea('reason', t("Motivo da rejeição"), '', 500)}</div>${actions(t("Rejeitar"))}</form>`);
     }
-    if (action === 'edit') leadForm(state.data.leads.find(l => l.id === Number(id)));
+    if (action === 'edit') {
+      const [{ lead: freshLead }, data] = await Promise.all([api('leads/' + id), api('bootstrap')]);
+      state.data = data;
+      leadForm(freshLead);
+    }
     if (action === 'recovery') recoveryForm(state.data.recoveries.find(r => r.id === Number(id)), Number(lead));
     if (action === 'delete' && confirm(t("Excluir este lead e o histórico de atividades?"))) {
       await api('leads/' + id, 'DELETE');

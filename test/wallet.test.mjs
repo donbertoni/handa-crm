@@ -31,8 +31,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     globalThis.fetch = async path => ({
       ok: true,
       json: async () => path.endsWith('/session') ? { user } : {
-        user, leads, reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
-        recoveries,
+        user, leads: [...leads], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
+        recoveries: [...recoveries],
       },
     });
     await import(pathToFileURL(join(dir, 'app.mjs')));
@@ -53,6 +53,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Pendente · a receber/);
     assert.match(node('main').innerHTML, /Previsto · estimativa/);
     recoveries.length = 0;
+    await go('wallet');
     for (const [locale, hint] of [
       ['pt-BR', 'Disponível quando um lead chegar a Contrato assinado.'],
       ['en', 'Available once a lead reaches Contract signed.'],
@@ -89,6 +90,8 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const manager = { id: 6, name: 'Outra gerente', role: 'admin' };
   const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'partner', active: 1 };
   const reps = [];
+  const leads = [];
+  let leadDetail;
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
       querySelector() {}, showModal() { this.open = true; }, innerHTML: '' });
@@ -108,7 +111,8 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       }
       return { ok: true, json: async () => ({
         '/api/session': { user },
-        '/api/bootstrap': { user, leads: [], reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
+        '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
+        '/api/leads/10': { lead: leadDetail, activity: [] },
         '/api/users': [user, ...reps],
       })[path] };
     };
@@ -120,7 +124,16 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'users' });
     const form = { querySelector: () => ({}), dataset: { form: 'new-user' }, values: rep };
     await listeners.get('submit')({ target: { closest: () => form }, preventDefault() {} });
+    leads.push({ id: 10, name: 'Artista recém-enviado', rep: rep.id, stage: 'splits_confirmed', signing_status: 'pending',
+      updated: '2026-03-10 12:00:00', signing_requested_at: '2026-03-10 12:00:00' });
+    await click({ page: 'approvals' });
+    assert.match(node('main').innerHTML, /Artista recém-enviado/);
     await click({ page: 'leads' });
+    assert.match(node('main').innerHTML, /Artista recém-enviado/);
+    leadDetail = { ...leads[0], stage: 'signed', commission_rep: rep.id };
+    await click({ action: 'edit', id: '10' });
+    assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);
+    assert.match(node('dialog').innerHTML, /A comissão continua com Nova representante/);
     await click({ action: 'new' });
     assert.match(node('dialog').innerHTML, /<option value="5">Nova representante<\/option>/);
     assert.match(node('dialog').innerHTML, /<option value="6">Outra gerente<\/option>/);
