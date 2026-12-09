@@ -26,10 +26,12 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   const bootstrap = { user, leads: [lead], reps: [], managers: [], recoveries: [], markets: ['BR'] };
   const row = { id: 'fixture', country: 'BR', payload: { name: 'New Artist', segment: 'b2c' },
     evaluation: { unscored: true }, verification: { evidence: [{ ...evidence[2], value: { ipis: [], isnis: [], worksWithoutIswc: 0 } }] } };
+  const chat = { turns: [], candidates: [], result: { draft: { artist: 'Chat Artist' }, evaluation: { unscored: true },
+    evidence: [{ ...evidence[2], value: { ipis: ['00000000077'], isnis: ['0000000123486830'], worksWithoutIswc: 2 } }] } };
   const globals = {
     document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; } },
     fetch: async path => Response.json(path === '/api/leads/1' ? { lead, activity: [], verification: { evidence } } :
-      path.startsWith('/api/bdr?') ? [row] : path === '/api/bdr/chat' ? { turns: [], candidates: [] } : bootstrap),
+      path.startsWith('/api/bdr?') ? [row] : path === '/api/bdr/chat' ? chat : bootstrap),
   };
   for (const [key, value] of Object.entries(globals)) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -66,6 +68,12 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   assert.match(queue, /IPI não encontrado/);
   assert.doesNotMatch(queue, /IPI não vinculado no MusicBrainz/);
   expectLinks(queue);
+  for (const [value, signal] of [['pt-BR', 'Obras sem ISWC no MusicBrainz: 2'],
+    ['en', 'Works without ISWC in MusicBrainz: 2'], ['es', 'Obras sin ISWC en MusicBrainz: 2']]) {
+    await handlers.change({ target: { dataset: { locale: '' }, value } });
+    const chatHtml = element('main').innerHTML.split('class="bdr-item"')[0];
+    for (const label of ['00000000077', '0000000123486830', signal]) assert.ok(chatHtml.includes(label), label);
+  }
 });
 
 test('royalty recovery signals are translated in all three locales', () => {

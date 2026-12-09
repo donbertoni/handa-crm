@@ -762,6 +762,8 @@ function bdrChat() {
     ${chat.quotaSources?.length ? `<p>${t("Cota diária esgotada.")} ${e(chat.quotaSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
     ${result ? `<div role="status"><h3>${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
       ${verificationView({ evidence: result.evidence })}
+      ${result.evidence?.some(row => row.source === 'musicbrainz' && row.field === 'musicbrainz_rights')
+        ? royaltySignals(result.draft, { evidence: result.evidence }) : ''}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
         `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
       ${result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
