@@ -83,14 +83,14 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     });
   }
 
-  async function runMarket(run, sources, leads) {
+  async function searchMarket(run, sources, leads) {
     const counts = emptyCounts();
     const seeds = [...new Set(leads.filter(row => marketCode(row.country) === run.country)
       .map(row => scoringSignal(row).genre).filter(Boolean))].slice(0, 5);
     const term = [...seeds, ''][Math.floor(now() / dayMs) % (seeds.length + 1)];
     const market = (run.country === 'BR' ? brazil : markets).of(run.country);
     const profiles = [];
-    let searched = 0;
+    let searched = 0, attempted = false;
     for (const source of sources.filter(source => adapters[source].discover)) {
       try {
         for (const profile of await adapters[source].discover({ country: run.country, term, market }, spend)) {
@@ -101,9 +101,17 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           else if (!group.some(row => row.source === source && row.id === profile.id)) group.push({ ...profile, source });
         }
         searched++;
-      } catch { counts.issues++; }
+        attempted = true;
+      } catch (error) {
+        if (error.message !== 'budget') attempted = true;
+        counts.issues++;
+      }
     }
     counts.found = profiles.length;
+    return { counts, profiles, attempted, status: searched ? 'completed' : 'error' };
+  }
+
+  async function studyMarket(run, sources, { counts, profiles }) {
     const identities = await read(bdrIdentities);
     const weights = await read(currentWeights);
     for (const group of profiles) {
@@ -143,7 +151,6 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       if (status === 'queued_without_model') queueBdr();
       else if (Object.hasOwn(counts, status)) counts[status]++;
     }
-    return { counts, status: searched ? 'completed' : 'error' };
   }
 
   async function tick() {
@@ -168,20 +175,32 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       if (!ordered.length) return false;
       const leads = await read(db => db.prepare(`SELECT country, genre FROM leads WHERE is_demo = 0 AND icp_score IS NOT NULL
         AND genre <> '' ORDER BY icp_score DESC, id`).all());
-      for (const country of ordered) {
-        if (iso(now()).slice(0, 10) !== day) break;
-        const run = { id: randomUUID(), day, country };
-        const claimed = await write(db => db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
-          VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO NOTHING RETURNING id`)
-          .get(run.id, day, country, iso(now())));
-        if (!claimed) continue;
-        let result;
-        try { result = await runMarket(run, sources, leads); }
+      const batch = await write(async db => {
+        const runs = [];
+        for (const country of ordered) {
+          const run = { id: randomUUID(), day, country };
+          const claimed = await db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+            VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO NOTHING RETURNING id`)
+            .get(run.id, day, country, iso(now()));
+          if (claimed) runs.push(run);
+        }
+        return runs;
+      });
+      const searches = [];
+      for (const run of batch) {
+        const result = iso(now()).slice(0, 10) === day ? await searchMarket(run, sources, leads) : null;
+        if (result?.attempted) searches.push({ run, result });
+        else await write(db => db.prepare("DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").run(run.id));
+      }
+      for (const { run, result } of searches) {
+        const { counts } = result;
+        let { status } = result;
+        try { await studyMarket(run, sources, result); }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
-          result = { counts: { ...emptyCounts(), issues: 1 }, status: 'error' };
+          counts.issues++;
+          status = 'error';
         }
-        const { counts, status } = result;
         await write(db => db.prepare(`UPDATE bdr_discovery_runs SET found = ?, duplicate = ?, below_threshold = ?,
           issues = ?, finished = ?, status = ? WHERE id = ? AND status = 'running'`)
           .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, iso(now()), status, run.id));

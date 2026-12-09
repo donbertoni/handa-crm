@@ -132,3 +132,34 @@ test('discovery and chat share a quota ceiling that leaves half for verification
   assert.equal(await agent.spend('youtube', 204), true);
   assert.equal(await agent.spend('youtube', 1), false);
 });
+
+test('market searches get quota before studies and budget-only skips can retry the same day', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const now = () => Date.UTC(2026, 0, 1);
+  const read = fn => fn(db);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const events = [];
+  const adapters = { youtube: { available: true, async discover({ country }, spend) {
+    if (!await spend('youtube', 100)) throw Error('budget');
+    events.push('search ' + country);
+    return [{ id: country, name: 'Artist ' + country, url: 'https://www.youtube.com/@' + country }];
+  }, async fetch(identity, spend) {
+    events.push('study ' + identity.id);
+    if (!await spend('youtube', 100)) throw Error('budget');
+    return [];
+  } } };
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now });
+  await verification.configure('youtube', true, 808);
+  const agent = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights,
+    enabledMarkets: () => ['BR', 'MX', 'CL'], now });
+  await agent.tick();
+  assert.deepEqual(events.map(event => event.split(' ')[0]), ['search', 'search', 'study', 'study']);
+  const first = events.filter(event => event.startsWith('search')).map(event => event.slice(7));
+  assert.equal((await agent.settings()).runs.length, 2);
+  const skipped = ['BR', 'MX', 'CL'].find(country => !first.includes(country));
+  await verification.configure('youtube', true, 1608);
+  await agent.tick();
+  assert.deepEqual(events.slice(4), ['search ' + skipped, 'study ' + skipped]);
+  assert.equal((await agent.settings()).runs.length, 3);
+});
