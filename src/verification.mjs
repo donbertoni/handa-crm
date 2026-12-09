@@ -5,7 +5,9 @@ import { linkedMusicBrainz, musicBrainzRightsTarget, resolveVerification, verifi
 const hasMusicBrainzRights = `EXISTS (SELECT 1 FROM verification_evidence
   WHERE kind = 'lead' AND target = CAST(leads.id AS TEXT) AND source = 'musicbrainz' AND field = 'musicbrainz_rights')`;
 const discoveryPayloadForBackfill = `(SELECT b.payload FROM bdr_candidates b JOIN bdr_discovery_runs d ON d.id = b.run_id
-  WHERE b.lead = leads.id AND b.status = 'approved' ORDER BY b.id LIMIT 1) AS discovery_payload`;
+  JOIN activity a ON a.lead = b.lead AND a.event = 'bdr_discovery_approved:' || b.id
+  WHERE b.lead = leads.id AND b.status = 'approved' AND a.at >= leads.created
+  ORDER BY a.at DESC, a.id DESC LIMIT 1) AS discovery_payload`;
 export const readBackfillLeads = db => db.prepare(`SELECT id, name, artist, segment, business_type, country, links, enrichment_sources,
   ipi, CASE WHEN ${hasMusicBrainzRights} THEN 1 ELSE 0 END AS has_rights, ${discoveryPayloadForBackfill}
   FROM leads WHERE is_demo = 0 ORDER BY id`).all();

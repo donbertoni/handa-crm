@@ -206,6 +206,7 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.ok(requests.some(row => row.signal.country === 'BR' && row.signal.spotifyMonthlyListeners === 360000));
   await request('bdr/' + pending.id + '/approve', first, 403, {});
   const approved = await request('bdr/' + pending.id + '/approve', gestor, 201, {});
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE lead = ? AND event LIKE 'bdr_discovery_approved:%'").get(approved.id).n, 0);
   await request('leads/' + approved.id, null, 401);
   await request('leads/' + approved.id, first, 404);
   const saved = (await request('leads/' + approved.id, admin, 200)).lead;
@@ -349,7 +350,12 @@ test('the BDR queue prioritizes publishers and recovery evidence without changin
   assert.deepEqual(queue.map(row => row.id), [publisher.id, recovery.id, higher.id]);
   assert.ok(queue[1].evaluation.score < queue[2].evaluation.score);
   assert.equal(queue[1].evaluation.score, before);
+  db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+    VALUES ('discovery', '2026-01-01', 'BR', '2026-01-01T00:00:00Z', 'completed')`).run();
+  db.prepare("UPDATE bdr_candidates SET run_id = 'discovery', model = 'fixture' WHERE id = ?").run(publisher.id);
   const { id } = await request('bdr/' + publisher.id + '/approve', gestor, 201, {});
+  const approval = db.prepare("SELECT at FROM activity WHERE lead = ? AND event = ?").get(id, 'bdr_discovery_approved:' + publisher.id);
+  assert.ok(approval.at >= db.prepare('SELECT created FROM leads WHERE id = ?').get(id).created);
   const { lead } = await request('leads/' + id, admin, 200);
   assert.equal(lead.publisher_profile, 'independent_publisher');
   assert.equal(lead.global_subpublishing, 'none');

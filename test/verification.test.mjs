@@ -81,7 +81,7 @@ test('rights backfill accepts a same-name stage name only from the approved disc
     (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment)
     VALUES (?, ?, '', '', 'BR', '', '', '', '', ?, 1, '', 'new', 'b2c')`);
   insert.run('public Stage', '  PUBLIC   STAGE  ', 'BDR');
-  insert.run('Private Manual', 'Private Manual', 'BDR');
+  insert.run('Deleted Profile', 'Deleted Profile', 'BDR');
   insert.run('Old Public Stage!', 'Old Public Stage', 'BDR');
   insert.run('Private Imported', 'Private Imported', 'Import');
   const day = '2026-01-01';
@@ -91,8 +91,20 @@ test('rights backfill accepts a same-name stage name only from the approved disc
   const approve = db.prepare(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, status, lead, created)
     VALUES (?, ?, 'BR', ?, '{}', 'approved', ?, ?)`);
   approve.run('public', 'discovery', JSON.stringify({ name: 'Public Stagé', artist: 'Public Stagé' }), 1, day);
+  approve.run('a-stale', 'discovery', JSON.stringify({ name: 'Stale Public Name' }), 1, day);
+  approve.run('deleted', 'discovery', JSON.stringify({ name: 'Deleted Profile' }), 2, day);
   approve.run('edited', 'discovery', JSON.stringify({ name: 'Old Public Stage', artist: 'Old Public Stage' }), 3, day);
   approve.run('uploaded', 'manual-upload', JSON.stringify({ name: 'Private Imported', artist: 'Private Imported' }), 4, day);
+  const mark = db.prepare(`INSERT INTO activity (lead, author, body, event, at)
+    VALUES (?, 1, 'Fixture approval', 'bdr_discovery_approved:' || ?, ?)`);
+  mark.run(1, 'a-stale', '2000-01-01 00:00:00');
+  mark.run(1, 'public', '2099-01-01 00:00:00');
+  mark.run(2, 'deleted', '2099-01-01 00:00:00');
+  mark.run(3, 'edited', '2099-01-01 00:00:00');
+  db.exec(`DELETE FROM leads WHERE id = 2;
+    INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES (2, 'Deleted Profile', 'Deleted Profile', '', '', 'BR', '', '', '', '', 'BDR', 1, '', 'new')`);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity WHERE lead = 2').get().n, 0);
   const queries = [];
   const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
   const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,

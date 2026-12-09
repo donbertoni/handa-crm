@@ -141,7 +141,7 @@ async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
   return true;
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, verificationAgent } = {}) {
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, discoveryId, verificationAgent } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -211,7 +211,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       }
       const candidate = JSON.parse(row.payload);
       if (excludedPublisher(candidate)) bad('Editora excluída da prospecção BDR.');
-      if (!row.model && await db.prepare('SELECT 1 FROM bdr_discovery_runs WHERE id = ?').get(row.run_id)) {
+      const discovery = await db.prepare('SELECT 1 FROM bdr_discovery_runs WHERE id = ?').get(row.run_id);
+      if (!row.model && discovery) {
         throw new HttpError(409, 'Explicação do ICP pendente.');
       }
       const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
@@ -221,7 +222,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       try {
         created = await api(db, user, 'POST', '/api/leads', {
           ...bdrLeadFields(candidate), rep, origin: 'handa',
-        }, locale, { scoreIds, bdr: true });
+        }, locale, { scoreIds, bdr: true, discoveryId: discovery ? id : undefined });
       } catch (error) {
         if (!(error instanceof HttpError) || error.status !== 409 || !error.details.existing) throw error;
         await db.prepare("UPDATE bdr_candidates SET status = 'duplicate', decision_reason = ?, decided_by = ? WHERE id = ?")
@@ -659,7 +660,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
               : saved.stage !== 'prospecting') await invalidateScore(id);
           }
         }
-        await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
+        await log(id, 'Lead cadastrado · ' + stageName(next.stage),
+          discoveryId ? 'bdr_discovery_approved:' + discoveryId : 'stage', null, next.stage, next.rep);
         if (!bdr && !seeded) scoreIds.add(id);
       }
       if (hasSignedContract(next.stage) && !hasSignedContract(old?.stage)) {

@@ -207,6 +207,8 @@ Defina `MUSICBRAINZ_USER_AGENT` e `DATABASE_URL` ou `HANDA_DB` (apenas um). Exec
 
 Só após uma prévia completa e um novo backup privado com modo `600`, execute `node scripts/backfill-musicbrainz-rights.mjs --apply` para consultar os leads que ainda não têm essa evidência. O script não é executado no deploy e não edita os campos dos leads.
 
+A exceção da descoberta exige um vínculo de aprovação no histórico do lead atual. Aprovações anteriores sem esse vínculo não autorizam a busca por nomes iguais.
+
 ## Backup do banco
 
 `node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.
