@@ -44,6 +44,10 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
     if (events[0]?.from) return [{ to: events[0].from, at: lead.created }, ...events];
     return events.length ? events : [{ to: lead.stage === 'prospecting' ? 'prospecting' : null, at: lead.created }];
   }
+  const firstSignings = new Map([...transitions].flatMap(([id, events]) => {
+    const first = events.find(event => hasSignedContract(event.to) && !hasSignedContract(event.from));
+    return first ? [[id, first]] : [];
+  }));
   const conversion = ordered.map((stage, index) => {
     let entered = 0, advanced = 0;
     const durations = [];
@@ -70,10 +74,10 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
     const approvalTimes = [];
     let approvals = 0, rejections = 0;
     for (const lead of all.values()) {
-      const events = timeline(lead);
-      const signed = events.find(event => hasSignedContract(event.to) && !hasSignedContract(event.from));
-      const signedAt = lead.signed_at ?? signed?.at;
-      if ((lead.commission_rep ?? signed?.partner ?? lead.rep) === owner.id && inPeriod(signedAt)) signingTimes.push(days(lead.created, signedAt));
+      const signed = firstSignings.get(lead.id);
+      if (signed && (signed.partner ?? lead.commission_rep ?? lead.rep) === owner.id && inPeriod(signed.at)) {
+        signingTimes.push(days(lead.created, signed.at));
+      }
       for (const row of entries.get(lead.id) ?? []) {
         if (row.partner_id !== owner.id || !inPeriod(row.at)) continue;
         if (row.event === 'contact') contactLeads.add(lead.id);

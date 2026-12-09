@@ -64,3 +64,20 @@ test('reporting at 22:00 BRT counts activity on the São Paulo date without shif
   assert.deepEqual(filtered.leads.map(row => row.id), [1]);
   assert.deepEqual(filtered.recoveries.map(row => row.id), [1]);
 });
+
+test('contract KPIs count the first historical signing once, for its Partner rather than the latest signing owner', () => {
+  const at = date => `2026-03-${date} 12:00:00`;
+  const data = {
+    leads: [{ id: 1, rep: 2, stage: 'signed', commission_rep: 2, created: at('01'), signed_at: at('14') }],
+    activity: [
+      { lead: 1, at: at('05'), from_stage: 'splits_confirmed', to_stage: 'signed', partner_id: 1 },
+      { lead: 1, at: at('07'), from_stage: 'signed', to_stage: 'prospecting', partner_id: 2 },
+      { lead: 1, at: at('14'), from_stage: 'splits_confirmed', to_stage: 'signed', partner_id: 2 },
+    ],
+    partners: [{ id: 1, name: 'Ana' }, { id: 2, name: 'Luiza' }], recoveries: [],
+  };
+  const stats = filters => buildReport(data, { today: '2026-03-20', ...filters }).partners.map(row => [row.contracts, row.days]);
+  assert.deepEqual(stats({}), [[1, 4], [0, null]]);
+  assert.deepEqual(stats({ to: '2026-03-05', partner: 1 }), [[1, 4]]);
+  assert.deepEqual(stats({ from: '2026-03-14' }), [[0, null], [0, null]]);
+});
