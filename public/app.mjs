@@ -45,6 +45,7 @@ const paths = {
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
+  icp: '<path d="m3 17 6-6 4 4 7-8m-5 0h5v5"/>',
   import: '<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
