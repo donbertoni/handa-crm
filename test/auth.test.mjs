@@ -165,6 +165,16 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('session', { cookie: resetInitial.cookie, status: 401 });
   await login(changedEmail, reset.data.temporaryPassword, 401);
 
+  const promotionProfile = { name: 'Partner promovido', email: 'promotion@example.test', role: 'partner' };
+  const promotionAccount = await req('users', { cookie: manager.cookie, method: 'POST', status: 201, data: promotionProfile });
+  const promotionId = promotionAccount.data.user.id;
+  const promotionLead = await req('leads', { cookie: manager.cookie, method: 'POST', status: 201,
+    data: { name: 'Lead do Partner promovido', rep: promotionId } });
+  const promoted = await req('users/' + promotionId, { cookie: manager.cookie, method: 'PATCH',
+    data: { ...promotionProfile, role: 'admin' } });
+  assert.equal(promoted.data.user.role, 'admin');
+  assert.equal((await req('leads/' + promotionLead.data.id, { cookie: manager.cookie })).data.lead.rep, promotionId);
+
   for (let i = 0; i < 5; i++) await login('ninguém@example.com', 'incorreta', 401);
   await login('ninguém@example.com', 'incorreta', 429);
   const path = { method: 'POST', data: { email: 'ninguém@example.com', password: 'incorreta' } };

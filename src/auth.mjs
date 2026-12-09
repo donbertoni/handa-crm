@@ -157,7 +157,7 @@ export async function manageUsers(db, manager, method, path, input) {
     }
     if (await db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     if (role !== 'admin') await keepAdmin();
-    if (target.role === 'partner' && role !== 'partner' &&
+    if (target.role === 'partner' && role === 'gestor' &&
         await db.prepare('SELECT 1 FROM leads WHERE rep = ? LIMIT 1').get(target.id)) {
       throw new HttpError(409, 'Reatribua os leads deste Partner antes de alterar o perfil.');
     }
