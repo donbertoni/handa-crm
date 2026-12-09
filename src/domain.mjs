@@ -20,15 +20,19 @@ export const commission = (cents, basisPoints = 1000) =>
 
 export const normalizeSearch = value => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 
-export function parseUSD(input) {
+export function parseUSD(input, locale = 'pt-BR') {
   const value = input.trim();
   if (!value) return null;
   if (/R\$|\bBRL\b|\breais\b/i.test(value)) throw new Error('Informe valores em dólares (US$).');
   const raw = value.replace(/^(?:US)?\$\s*/i, '');
+  const commaGroups = /^\d{1,3}(?:,\d{3})+$/;
+  if (locale !== 'en' && commaGroups.test(raw)) {
+    throw new Error('Para valores inteiros, use 1.234 ou 1234.');
+  }
   let parts;
   if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw) || /^\d+,\d{1,2}$/.test(raw)) {
     parts = raw.replace(/\./g, '').split(',');
-  } else if (/^\d+(?:\.\d{1,2})?$/.test(raw) || /^\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(raw)) {
+  } else if (/^\d+(?:\.\d{1,2})?$/.test(raw) || /^\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(raw) || commaGroups.test(raw)) {
     parts = raw.replace(/,/g, '').split('.');
   } else {
     throw new Error('Informe um valor em dólares com até duas casas decimais (ex.: 1.234,56).');

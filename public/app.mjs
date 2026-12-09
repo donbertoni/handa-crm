@@ -559,7 +559,7 @@ document.addEventListener('submit', async event => {
     if (key === 'lead') {
       if (form.elements.tracks.validity.badInput) throw new Error(t("Informe um número inteiro de faixas."));
       data.tracks = data.tracks === '' ? null : Number(data.tracks);
-      data.estimate = parseUSD(data.estimate);
+      data.estimate = parseUSD(data.estimate, locale);
       data.next_contact = parseDate(data.next_contact);
       if ('rep' in data) data.rep = Number(data.rep);
       const save = payload => api(id ? 'leads/' + id : 'leads', id ? 'PATCH' : 'POST', payload);
@@ -578,7 +578,7 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'recovery') {
       if ('lead' in data) data.lead = Number(data.lead);
-      data.amount = parseUSD(data.amount);
+      data.amount = parseUSD(data.amount, locale);
       data.recovered = parseDate(data.recovered);
       data.due = parseDate(data.due);
       data.paid_on = data.status === 'paid' ? parseDate(data.paid_on) : null;

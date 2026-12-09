@@ -81,6 +81,15 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.deepEqual(stages.map(([, label]) => label), ['Prospecção', 'Verificação feita', 'Splits confirmados',
     'Contrato assinado', 'Registro/claim', 'Valor recuperado', 'Pago ao artista', 'Comissão paga', 'Perdido']);
   const camila = await req('bootstrap', { user: 2 });
+  const moneyPath = 'leads/' + camila.leads[0].id;
+  await req('locale', { user: 2, method: 'PATCH', data: { locale: 'en' } });
+  await req(moneyPath, { user: 2, method: 'PATCH', data: { estimate: '1,234' } });
+  assert.equal((await req(moneyPath, { user: 2 })).lead.estimate, 123400);
+  await req('locale', { user: 2, method: 'PATCH', data: { locale: 'es' } });
+  const ambiguous = await req(moneyPath, { user: 2, method: 'PATCH', data: { estimate: '1,234' }, status: 400 });
+  assert.equal(ambiguous.code, 'ambiguous_dollar_amount');
+  assert.match(ambiguous.error, /usa 1\.234 o 1234/);
+  await req('locale', { user: 2, method: 'PATCH', data: { locale: 'pt-BR' } });
   assert.ok(camila.leads.length > 0 && camila.leads.length < manager.leads.length);
   assert.ok(camila.leads.every(l => l.rep === 2));
   assert.ok(camila.recoveries.every(r => r.rep === 2));

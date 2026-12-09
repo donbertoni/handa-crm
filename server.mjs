@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { hasSignedContract, normalizeSearch, stages, statuses, tiers } from './src/domain.mjs';
+import { hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -91,7 +91,11 @@ async function transaction(db, fn) {
   }
 }
 
-async function api(db, user, method, path, input) {
+async function api(db, user, method, path, input, locale) {
+  const dollars = value => {
+    if (typeof value !== 'string') return value;
+    try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
+  };
   const manager = user.role === 'manager';
   const getLead = async id => {
     const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
@@ -163,7 +167,8 @@ async function api(db, user, method, path, input) {
     if (!stageName(next.stage)) bad('Etapa inválida.');
     const values = leadFields.map(field => {
       if (field === 'tracks' || field === 'estimate') {
-        return next[field] == null ? null : integer(next[field], field === 'tracks' ? 1000000 : 1000000000000, 'Valor');
+        const value = field === 'estimate' ? dollars(next[field]) : next[field];
+        return value == null ? null : integer(value, field === 'tracks' ? 1000000 : 1000000000000, 'Valor');
       }
       if (field === 'rep') return next.rep;
       if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
@@ -233,7 +238,7 @@ async function api(db, user, method, path, input) {
     const lead = await getLead(existing?.lead ?? integer(input.lead, Number.MAX_SAFE_INTEGER, 'Lead', 1));
     const { stage, commission_rep } = viewLead(lead);
     if (!existing && !hasSignedContract(stage)) bad('O contrato precisa estar assinado.');
-    const amount = integer(input.amount, 1000000000000, 'Valor em US$', 1);
+    const amount = integer(dollars(input.amount), 1000000000000, 'Valor em US$', 1);
     const recovered = date(input.recovered, 'Data de recebimento');
     const due = date(input.due, 'Data de vencimento');
     const paidOn = date(input.paid_on, 'Data do pagamento') ?? (existing?.status === 'paid' ? existing.paid_on : null);
@@ -366,7 +371,7 @@ export function createApp(store, {
           if (path === '/api/users' || path.startsWith('/api/users/')) {
             return [path === '/api/users' && method === 'POST' ? 201 : 200, await manageUsers(db, user, method, path, input)];
           }
-          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input)];
+          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
         }, ['POST', 'PATCH', 'DELETE'].includes(method));
         return send(...result);
       }

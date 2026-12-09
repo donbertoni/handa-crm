@@ -24,4 +24,7 @@ test('interface e erros têm traduções em português, espanhol e inglês', asy
   assert.equal(parseDateEntry('12/07/2026', 'en'), '2026-12-07');
   assert.equal(parseDateEntry('12/07/2026', 'es'), '2026-07-12');
   for (const value of ['1.234,56', '1234,56', '1234.56', 'US$ 1,234.56']) assert.equal(parseUSD(value), 123456);
+  assert.equal(parseUSD('1,234', 'en'), 123400);
+  assert.equal(parseUSD('12,345,678', 'en'), 1234567800);
+  for (const locale of ['pt-BR', 'es']) assert.throws(() => parseUSD('1,234', locale), /1\.234 ou 1234/);
 });
