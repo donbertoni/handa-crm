@@ -39,6 +39,29 @@ async function setup(t, options = {}) {
   return { db, request, admin, gestor, first, second, base: 'http://127.0.0.1:' + server.address().port };
 }
 
+test('changing the public lead identity clears rights evidence and supersedes in-flight lookup claims', async t => {
+  const { db, request, admin } = await setup(t, { verificationAdapters: {} });
+  const link = 'https://musicbrainz.org/artist/5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const nextLink = 'https://musicbrainz.org/artist/46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const { id } = await request('leads', admin, 201, { name: 'Legal Name Fixture', artist: 'Stage One', country: 'BR', links: link, ipi: '00000000234', rep: 3 });
+  const at = '2026-01-01T00:00:00.000Z';
+  const rights = { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'] }, url: link, method: 'listed', verified_at: at };
+  await addVerificationEvidence(db, 'lead', id, [rights, { ...rights, field: 'musicbrainz_releases', value: 5 }]);
+  db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status, claim)
+    VALUES ('lead', ?, 'musicbrainz', ?, 'running', 'old-claim')`).run(String(id), at);
+  await request('leads/' + id, admin, 200, { links: link + ' https://example.test/' }, 'PATCH');
+  assert.equal((await request('leads/' + id, admin, 200)).verification.evidence.length, 2);
+  for (const update of [{ artist: 'Stage Two' }, { links: nextLink }]) {
+    await request('leads/' + id, admin, 200, update, 'PATCH');
+    const detail = await request('leads/' + id, admin, 200);
+    assert.equal(detail.lead.ipi, '00000000234');
+    assert.deepEqual(detail.verification.evidence.map(row => row.field), ['musicbrainz_releases']);
+    assert.deepEqual(detail.verification.jobs, [{ source: 'musicbrainz', status: 'queued', error: null, last_run: null }]);
+    assert.equal(db.prepare('SELECT claim FROM verification_jobs WHERE target = ?').get(String(id)).claim, null);
+    await addVerificationEvidence(db, 'lead', id, [rights]);
+  }
+});
+
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
   const { db, request, admin, gestor, first } = await setup(t);
   const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };

@@ -267,6 +267,10 @@ export function createVerification({ read, write, adapters, currentWeights, with
           metrics = await adapter.rightsLookup(subject, spend);
           if (metrics.length) status = 'verified';
         }
+        if (subject && profile && job.kind === 'lead' && job.source === 'musicbrainz' &&
+            !(subject.segment === 'b2b' ? labelId : linkedMusicBrainz(subject, 'artist'))) {
+          metrics = metrics.filter(item => item.field !== 'musicbrainz_rights');
+        }
       } catch (failure) {
         error = limitedError(failure);
         status = error === 'budget' ? 'deferred' : 'error';
