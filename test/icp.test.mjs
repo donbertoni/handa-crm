@@ -163,6 +163,14 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   const explanation = (await req('icp/explain/' + created.id, 'GET', partner)).data;
   assert.equal(explanation.score, expected(30).score);
   assert.deepEqual(explanation.evidence, expected(30).evidence);
+  db.prepare('UPDATE leads SET icp_formula_version = ?, icp_score = 7 WHERE id = ?').run(icpFormulaVersion - 1, created.id);
+  assert.equal((await req('icp/explain/' + created.id, 'GET', partner)).data.stale, true);
+  await req('icp/score', 'POST', admin, {}, 202);
+  for (let i = 4; i <= 7; i++) finish(await waitForRequest(i), 0);
+  await waitForQueue();
+  const refreshed = await leadState();
+  assert.equal(refreshed.icp_formula_version, icpFormulaVersion);
+  assert.notEqual(refreshed.icp_score, 7);
   db.prepare('UPDATE leads SET rep = 1 WHERE id = ?').run(created.id);
   await req('icp/explain/' + created.id, 'GET', partner, null, 404);
   const legacyWeights = { usAudience: 30, streaming: 25, catalog: 20, ownership: 15, growth: 10 };
@@ -177,25 +185,31 @@ test('scoring is nonblocking and reviewers alone can propose, reject and approve
   assert.deepEqual(legacyApproved.proposals[0].weights, legacyPreview);
 });
 
-test('server startup queues old formula scores and excludes them from current ranking while pending', async t => {
+test('server startup queues both unversioned and previous-version scores while hiding them from current ranking', async t => {
   const db = openDb(':memory:');
   db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes,
     stage, youtube_views, icp_score, icp_reasons)
     VALUES ('Old formula', '', '', '', '', '', '', '', '', '', 1, '', 'prospecting', 29482486, 13, '["streaming"]')`).run();
   const [{ id }] = db.prepare("SELECT id FROM leads WHERE name = 'Old formula'").all();
-  let resolveScore, start;
+  const { id: previous } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes,
+    stage, youtube_views, icp_score, icp_reasons, icp_formula_version)
+    VALUES ('Previous formula', '', '', '', '', '', '', '', '', '', 1, '', 'prospecting', 29482486, 13, '["streaming"]', ?) RETURNING id`)
+    .get(icpFormulaVersion - 1);
+  let resolveScore, start, calls = 0;
   const started = new Promise(resolve => { start = resolve; });
-  const server = createApp(db, { gemini: { model: 'fixture', score: () => new Promise(resolve => {
+  const server = createApp(db, { gemini: { model: 'fixture', score: () => ++calls > 1 ? { reasons: ['streaming'] } : new Promise(resolve => {
     resolveScore = resolve;
     start();
   }) } }).listen(0, '127.0.0.1');
   t.after(async () => { resolveScore?.({ reasons: ['streaming'] }); await new Promise(resolve => server.close(resolve)); db.close(); });
   await started;
-  const current = () => db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  const current = (leadId = id) => db.prepare('SELECT * FROM leads WHERE id = ?').get(leadId);
   assert.equal(viewLead(current()).icp_pending_revision, 'formula');
+  assert.equal(viewLead(current(previous)).icp_pending_revision, 'formula');
   resolveScore({ reasons: ['streaming'] });
-  for (let i = 0; i < 50 && current().icp_formula_version !== icpFormulaVersion; i++) await setTimeout(10);
+  for (let i = 0; i < 50 && current(previous).icp_formula_version !== icpFormulaVersion; i++) await setTimeout(10);
   assert.equal(current().icp_formula_version, icpFormulaVersion);
+  assert.equal(current(previous).icp_formula_version, icpFormulaVersion);
   assert.equal(viewLead(current()).icp_pending_revision, null);
   assert.equal(current().icp_score, 61);
 });
