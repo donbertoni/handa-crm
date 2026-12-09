@@ -1,4 +1,4 @@
-import { canReview, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { canReview, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -326,7 +326,7 @@ const reportValue = (value, format) => value == null ? '' :
   format === 'percent' ? number.format(Math.round(value * 1000) / 10) + '%' :
   format === 'decimal' ? number.format(Math.round(value * 10) / 10) :
   format === 'stage' ? t(names[value]) : format === 'status' ? t(Object.fromEntries(statuses)[value]) :
-  format === 'date' ? dateEntry(value.slice(0, 10)) : format === 'owner' ? repName(value) : value;
+  format === 'date' ? dateEntry(saoPauloDate(value)) : format === 'owner' ? repName(value) : value;
 
 function reportRows(group) {
   if (group === 'funnel') return state.report.conversion;

@@ -79,3 +79,7 @@ const saoPauloCalendar = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
 });
 export const saoPauloDay = (date = new Date()) => saoPauloCalendar.format(date);
+const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+export const crmDateMillis = value => Date.parse(value.replace(' ', 'T') +
+  (dateOnly.test(value) || /(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? '' : 'Z'));
+export const saoPauloDate = value => !value || dateOnly.test(value) ? value : saoPauloDay(crmDateMillis(value));

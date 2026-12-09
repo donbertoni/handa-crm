@@ -92,6 +92,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const reps = [];
   const leads = [];
   let leadDetail;
+  let download;
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
       querySelector() {}, showModal() { this.open = true; }, innerHTML: '' });
@@ -102,6 +103,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       cp(new URL('../' + file, import.meta.url), join(dir, file.split('/').pop()))));
     Object.defineProperty(globalThis, 'document', { configurable: true, value: {
       getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener),
+      createElement: () => ({ click() { download = { url: this.href, filename: this.download }; } }),
     } });
     globalThis.FormData = class { constructor(form) { return Object.entries(form.values); } };
     globalThis.fetch = async (path, { method }) => {
@@ -113,6 +115,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/session': { user },
         '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
         '/api/leads/10': { lead: leadDetail, activity: [] },
+        '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
+          { id: 10, name: 'Artista recém-enviado', created: '2026-03-10 01:00:00', next_contact: '2026-03-10' },
+        ] },
         '/api/users': [user, ...reps],
       })[path] };
     };
@@ -137,6 +142,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ action: 'new' });
     assert.match(node('dialog').innerHTML, /<option value="5">Nova representante<\/option>/);
     assert.match(node('dialog').innerHTML, /<option value="6">Outra gerente<\/option>/);
+    await click({ page: 'reports' });
+    await click({ action: 'report-export', id: 'leads' });
+    assert.equal(download.filename, 'handa-leads.csv');
+    const csv = await (await originalFetch(download.url)).text();
+    assert.match(csv, /;"10\/03\/2026";"";"09\/03\/2026"\r?$/m);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;
