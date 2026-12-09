@@ -100,6 +100,7 @@ function api(db, user, method, path, input) {
     return {
       user,
       reps: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
+      managers: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'manager' ORDER BY id").all() : [],
       leads: (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
         : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id)).map(viewLead),
       recoveries: getRecoveries(db, user),

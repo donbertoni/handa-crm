@@ -26,7 +26,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     globalThis.fetch = async path => ({
       ok: true,
       json: async () => path.endsWith('/session') ? { user } : {
-        user, leads: [], reps: [], rate: 1000,
+        user, leads: [], reps: [], managers: [user], rate: 1000,
         recoveries: [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
           due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' }],
       },
@@ -60,6 +60,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const elements = new Map();
   const listeners = new Map();
   const user = { id: 1, name: 'João Bertoni', role: 'manager' };
+  const manager = { id: 6, name: 'Outra gerente', role: 'manager' };
   const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'rep', active: 1 };
   const reps = [];
   const node = id => {
@@ -81,7 +82,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       }
       return { ok: true, json: async () => ({
         '/api/session': { user },
-        '/api/bootstrap': { user, leads: [], reps: reps.slice(), rate: 1000, recoveries: [] },
+        '/api/bootstrap': { user, leads: [], reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
         '/api/users': [user, ...reps],
       })[path] };
     };
@@ -96,6 +97,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'leads' });
     await click({ action: 'new' });
     assert.match(node('dialog').innerHTML, /<option value="5">Nova representante<\/option>/);
+    assert.match(node('dialog').innerHTML, /<option value="6">Outra gerente<\/option>/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;

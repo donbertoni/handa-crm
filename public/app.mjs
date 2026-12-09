@@ -38,8 +38,9 @@ const options = (choices, current) => choices.map(([id, label]) =>
 const stageBadge = stage => `<span class="pill stage-${e(stage)}">${e(names[stage])}</span>`;
 const statusBadge = status => `<span class="pill status-${e(status)}">${e(Object.fromEntries(statuses)[status])}</span>`;
 const empty = label => `<div class="empty">${e(label)}</div>`;
-const repName = id => id === state.data.user.id ? state.data.user.name : state.data.reps.find(rep => rep.id === id)?.name ?? '—';
-const repOptions = () => [...(isManager() ? [state.data.user] : []), ...state.data.reps].map(({ id, name }) => [id, name]);
+const owners = () => [...state.data.managers, ...state.data.reps];
+const repName = id => id === state.data.user.id ? state.data.user.name : owners().find(rep => rep.id === id)?.name ?? '—';
+const repOptions = () => owners().map(({ id, name }) => [id, name]);
 const isManager = () => state.data.user.role === 'manager';
 const title = (tag, name, description, action = '') => `<section class="page-heading"><div><p class="eyebrow"><i></i> ${tag}</p><h1>${name}</h1><p class="subtitle">${description}</p></div>${action}</section>`;
 const stat = (label, value, caption, glyph) => `<article class="metric"><div class="metric-top"><span>${label}</span><i>${icon(glyph)}</i></div><strong>${value}</strong><small>${caption}</small></article>`;
