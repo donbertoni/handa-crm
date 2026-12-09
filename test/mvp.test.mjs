@@ -272,6 +272,22 @@ test('approved WhatsApp destination must remain valid on the lead', async t => {
   await request(base + '/drafts/' + key, first, 200, { action: 'sent' }, 'PATCH');
 });
 
+test('approved email survives capitalization and whitespace changes, but not a new address', async t => {
+  const { db, request, admin, first } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() { return { body: 'Mensagem', model: 'fixture' }; } },
+  });
+  const { id } = await request('leads', first, 201, { name: 'Email fixture', country: 'BR', email: 'CONTACT@example.test' });
+  const base = 'sdr/leads/' + id;
+  const { id: key } = await request(base + '/drafts', first, 201, { kind: 'first_contact' });
+  await request(base + '/drafts/' + key, admin, 200, { action: 'approve', channel: 'email' }, 'PATCH');
+  const update = db.prepare('UPDATE leads SET email = ? WHERE id = ?');
+  update.run('  contact@EXAMPLE.TEST  ', id);
+  const [row] = (await request(base, first, 200)).drafts;
+  assert.equal(row.destination, 'CONTACT@example.test');
+  update.run('different@example.test', id);
+  assert.equal((await request(base, first, 200)).drafts[0].destination, null);
+});
+
 test('Partners can request and log approved drafts only on their own lead', async t => {
   const { db, request, admin, gestor, first, second } = await setup(t, {
     verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },
