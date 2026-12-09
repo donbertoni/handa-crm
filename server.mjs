@@ -186,12 +186,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             const target = matches[0];
             const fields = target ? mapped : { ...importPayload(row.values, mapping, defaults, owners, locale), name: candidate.name };
             const match = existing.find(lead => lead.id === target);
-            if (match && target < 0) fields.name ??= match.name;
+            const payload = target < 0 ? { ...match, ...fields } : fields;
             ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
-              { ...fields, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit }));
+              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit }));
             status = target ? 'updated' : 'imported';
             if (match) Object.assign(match, fields);
-            else existing.push({ ...candidate, id: id ?? -row.line });
+            else existing.push({ ...fields, id: id ?? -row.line });
           }
         } catch (failure) {
           if (!(failure instanceof HttpError)) throw failure;

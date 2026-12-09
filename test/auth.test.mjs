@@ -92,6 +92,8 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await upload(undefined, {}, 401);
   const preview = await upload(manager.cookie, {});
   assert.deepEqual(preview.data.totals, { imported: 1, updated: 0, skipped: 1, failed: 1 });
+  const updatePreview = await upload(manager.cookie, { policy: 'update' });
+  assert.deepEqual(updatePreview.data.totals, { imported: 1, updated: 1, skipped: 0, failed: 1 });
   assert.equal(db.prepare("SELECT count(*) AS n FROM leads WHERE email = 'water@example.test'").get().n, 0);
   const imported = await upload(manager.cookie, { commit: true, policy: 'update' });
   assert.deepEqual(imported.data.totals, { imported: 1, updated: 1, skipped: 0, failed: 1 });
