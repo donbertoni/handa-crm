@@ -51,7 +51,7 @@ export const verificationQuotaColumns = [
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
 const chatQuota = { partner: 300, staff: 1000 };
-export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count'];
+export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count', 'publisher_work_count'];
 export const leadVerificationOwners = lead => JSON.parse(lead?.verification_owners ?? '{}');
 export const evidenceOwners = (items, subject) => Object.fromEntries(items.filter(item =>
   verificationFields.includes(item.field) && item.value != null && item.value === subject[item.field])
