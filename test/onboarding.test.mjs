@@ -10,9 +10,9 @@ import { validCpf } from '../src/onboarding.mjs';
 
 const password = 'synthetic fixture password';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB1sAAAAASUVORK5CYII=';
-async function pdfFixture(title) {
+async function pdfFixture(title, pages = 1) {
   const doc = await PDFDocument.create();
-  doc.addPage().drawText(title, { x: 40, y: 500 });
+  for (let i = 0; i < pages; i++) doc.addPage().drawText(title, { x: 40, y: 500 });
   return Buffer.from(await doc.save()).toString('base64');
 }
 
@@ -106,6 +106,13 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   assert.equal(signed.receipt.preparedByteLength, original.length);
   assert.equal(signed.receipt.reference, matchingPdf.reference);
   await req(matchPath, 'PATCH', gestor, { decision: 'approve', verified: true });
+  const longAgreement = await req('documents/versions', 'POST', gestor,
+    { kind: 'partner_agreement', label: '100-page agreement', pdf: await pdfFixture('Long agreement', 100) });
+  const long = { ...gov, code: await invite(), email: 'long@example.test', agreement: longAgreement.id };
+  const longPdf = await req('onboarding/prepare', 'POST', null, long);
+  assert.equal((await PDFDocument.load(Buffer.from(longPdf.pdf, 'base64'))).getPageCount(), 101);
+  await req('onboarding/submit', 'POST', null, { ...long, pdf: await pdfFixture('Too many extra pages', 107) }, 400);
+  await req('onboarding/submit', 'POST', null, { ...long, pdf: await pdfFixture('Allowed extra pages', 106) });
   const revoked = await invite();
   const current = (await req('documents', 'GET', gestor)).invites[0];
   await req('documents/invites/' + current.id, 'DELETE', gestor);

@@ -51,11 +51,13 @@ const latest = (db, kind, withPdf = false) => db.prepare(`SELECT ${columns}${wit
 const document = (db, id) => db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id);
 const submissionFields = 'id, agreement, playbook, name, email, method, submitted_at, status, reason, reviewed_at, account';
 
-async function readPdf(bytes) {
+const maxTemplatePages = 100;
+const govExtraPages = 5;
+async function readPdf(bytes, maxPages = maxTemplatePages) {
   if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) invalid();
   try {
     const doc = await PDFDocument.load(bytes, { updateMetadata: false });
-    if (doc.getPageCount() < 1 || doc.getPageCount() > 100) invalid();
+    if (doc.getPageCount() < 1 || doc.getPageCount() > maxPages) invalid();
     return doc;
   } catch { invalid(); }
 }
@@ -160,10 +162,12 @@ export async function publicOnboarding(db, action, input, context) {
       throw new HttpError(409, 'Baixe novamente o contrato preenchido.');
     }
     bytes = base64(input.pdf, maxDocumentBytes);
-    await readPdf(bytes);
+    const preparedBytes = Buffer.from(invite.gov_pdf, 'base64');
+    const preparedPdf = await readPdf(preparedBytes, maxTemplatePages + 1);
+    await readPdf(bytes, preparedPdf.getPageCount() + govExtraPages);
     if (sha(bytes) === invite.gov_hash) throw new HttpError(400, 'Envie o PDF assinado.');
     receipt.preparedSha256 = invite.gov_hash;
-    receipt.preparedByteLength = Buffer.from(invite.gov_pdf, 'base64').length;
+    receipt.preparedByteLength = preparedBytes.length;
     receipt.contentMatches = bytes.length > receipt.preparedByteLength &&
       sha(bytes.subarray(0, receipt.preparedByteLength)) === receipt.preparedSha256;
     receipt.hash = sha(JSON.stringify(receipt));
