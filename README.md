@@ -27,6 +27,8 @@ O funil segue as etapas da pesquisa, de **Prospecção** a **Comissão paga**. A
 
 As permissões são verificadas no servidor. Use HTTPS fora do localhost para proteger as credenciais e a sessão. A interface pode ser instalada pelo navegador quando servida em HTTPS ou localhost; não funciona offline. Não há integração com a Handa ou com sistemas de pagamento.
 
+O servidor escuta em `127.0.0.1` por padrão. Use `HOST=0.0.0.0` somente quando a infraestrutura exigir, atrás de um proxy HTTPS e sem acesso público direto à porta do Node.
+
 ## Importação privada de planilhas
 
 O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado autorizado:
