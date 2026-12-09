@@ -119,6 +119,7 @@ const messages = {
   'Registre os valores recuperados e acompanhe os repasses à equipe.': ['Registra los importes recuperados y consulta los pagos al equipo.', 'Record recovered amounts and track team payouts.'],
   'Acompanhe suas comissões por artista e os pagamentos previstos.': ['Consulta tus comisiones por artista y los pagos previstos.', 'Track commissions by artist and upcoming payments.'],
   'Registrar recebimento': ['Registrar cobro', 'Record recovery'],
+  'Disponível quando um lead chegar a Contrato assinado.': ['Disponible cuando un lead llegue a Contrato firmado.', 'Available once a lead reaches Contract signed.'],
   'Como sua comissão funciona': ['Cómo funciona tu comisión', 'How your commission works'],
   'Comissão estimada, ainda não recebida': ['Comisión estimada, aún no recibida', 'Estimated commission, not yet received'],
   'A Handa recebeu; a comissão ainda não foi paga': ['Handa cobró; la comisión aún no se ha pagado', 'Handa received funds; commission has not been paid'],

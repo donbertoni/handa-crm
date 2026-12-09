@@ -216,6 +216,8 @@ function boardResults() {
 function wallet() {
   const manager = isManager();
   const { recoveries, leads, rate, commissionTotals } = state.data;
+  const recoveryHint = manager && !leads.some(lead => hasSignedContract(lead.stage))
+    ? t("Disponível quando um lead chegar a Contrato assinado.") : '';
   const sum = status => commissionTotals[status];
   const today = localCalendarDay();
   const pending = recoveries.filter(r => r.status === 'pending' && r.due);
@@ -248,7 +250,8 @@ function wallet() {
     `<li>${icon('calendar')} <span><strong>${e(row.artist || row.name)}</strong><small>${date(row.due)}</small></span><b>${money(row.commission)}</b></li>`).join('')}</ul>` : empty(fallback);
   return title(t("Royalties mecânicos"), manager ? t("Recebimentos") : t("Meus ganhos"),
     manager ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
-    manager ? `<button class="primary" data-action="recovery" ${leads.some(l => hasSignedContract(l.stage)) ? '' : 'disabled'}>${icon('plus')} ${t("Registrar recebimento")}</button>` : '') +
+    manager ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
+      ${recoveryHint ? `<p id="recovery-entry-hint">${e(recoveryHint)}</p>` : ''}</div>` : '') +
     (manager ? '' : `<aside class="commission-note">${icon('wallet')} <p><strong>${t("Como sua comissão funciona")}</strong>${commissionNote}</p></aside>`) +
     `<div class="grid metrics three">
       ${stat(t("Previsto"), money(sum('expected')), t("Comissão estimada, ainda não recebida"), 'calendar')}
@@ -257,7 +260,7 @@ function wallet() {
     </div>
     <div class="grid overview wallet"><section class="panel table-panel"><div class="panel-heading"><div><h2>${t("Comissões por artista")}</h2><p>${t("Calculadas sobre o valor recuperado para o artista.")}</p></div></div>
       ${recoveries.length ? `<table class="earnings-table${manager ? ' earnings-manager' : ''}" role="table"><thead><tr>${columns.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>` :
-        empty(manager ? t("Nenhum recebimento registrado.") : t("Você ainda não tem comissões registradas.") + ' ' + commissionNote)}
+        empty(manager ? [t("Nenhum recebimento registrado."), recoveryHint].filter(Boolean).join(' ') : t("Você ainda não tem comissões registradas.") + ' ' + commissionNote)}
     </section><section class="panel"><div class="panel-heading"><div><h2>${t("Próximos vencimentos")}</h2><p>${t("Datas informadas no CRM, sem calendário fixo.")}</p></div></div>
       <h3 class="due-heading">${t("Pendente · a receber")}</h3>
       ${dueList(upcoming, t("Nenhum pagamento pendente a vencer."))}

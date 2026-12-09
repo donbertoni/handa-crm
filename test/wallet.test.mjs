@@ -12,6 +12,11 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
   const elements = new Map();
   const listeners = new Map();
   const user = { id: 1, name: 'João Bertoni', role: 'manager' };
+  const leads = [];
+  const recoveries = [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
+    due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' },
+  { id: 2, lead: 11, artist: 'Artista anterior', rep: 2, amount: 10000, recovered: '2024-02-01',
+    due: null, status: 'paid', rate: 1000, commission: 1000, paid_on: null }];
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, innerHTML: '' });
     return elements.get(id);
@@ -26,11 +31,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     globalThis.fetch = async path => ({
       ok: true,
       json: async () => path.endsWith('/session') ? { user } : {
-        user, leads: [], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
-        recoveries: [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
-          due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' },
-        { id: 2, lead: 11, artist: 'Artista anterior', rep: 2, amount: 10000, recovered: '2024-02-01',
-          due: null, status: 'paid', rate: 1000, commission: 1000, paid_on: null }],
+        user, leads, reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
+        recoveries,
       },
     });
     await import(pathToFileURL(join(dir, 'app.mjs')));
@@ -50,6 +52,23 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Data não registrada/);
     assert.match(node('main').innerHTML, /Pendente · a receber/);
     assert.match(node('main').innerHTML, /Previsto · estimativa/);
+    recoveries.length = 0;
+    for (const [locale, hint] of [
+      ['pt-BR', 'Disponível quando um lead chegar a Contrato assinado.'],
+      ['en', 'Available once a lead reaches Contract signed.'],
+      ['es', 'Disponible cuando un lead llegue a Contrato firmado.'],
+    ]) {
+      await listeners.get('change')({ target: { dataset: { locale: '' }, value: locale } });
+      const rendered = node('main').innerHTML;
+      assert.ok(rendered.includes(`data-action="recovery" disabled title="${hint}" aria-describedby="recovery-entry-hint"`));
+      assert.ok(rendered.includes(`<p id="recovery-entry-hint">${hint}</p>`));
+      assert.ok(rendered.match(/<div class="empty">([^<]+)<\/div>/)[1].includes(hint));
+    }
+    leads.push({ stage: 'signed' });
+    await go('wallet');
+    assert.match(node('main').innerHTML, /data-action="recovery">/);
+    assert.doesNotMatch(node('main').innerHTML, /recovery-entry-hint/);
+    await listeners.get('change')({ target: { dataset: { locale: '' }, value: 'pt-BR' } });
     await listeners.get('click')({ target: { closest: () => ({ classList: { contains: () => false }, dataset: { action: 'logout' } }) } });
     assert.match(node('auth').innerHTML, /class="brand"><svg[^>]+aria-hidden="true"/);
   } finally {
