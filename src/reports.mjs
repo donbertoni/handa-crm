@@ -133,11 +133,9 @@ export function buildPerformance(data, filters, user) {
   });
   if (user.role !== 'partner') return { partners: rows, team: null };
   const metrics = ['leads', 'contracts', 'conversion', 'overdue', 'recovered', 'commission', 'days', 'icp'];
-  const active = rows.filter(row => row.active);
+  const teammates = rows.filter(row => row.active && row.id !== user.id);
   const team = Object.fromEntries(metrics.map(key => {
-    const values = active.flatMap(row => row[key] != null && (
-      ['conversion', 'days', 'icp'].includes(key) || row[key] > 0 || (key === 'commission' && row.recovered > 0)
-    ) ? [row[key]] : []);
+    const values = teammates.map(row => row[key]).filter(value => value != null);
     return [key, values.length >= 3 ? average(values) : null];
   }));
   return { partners: rows.filter(row => row.id === user.id), team: Object.values(team).some(value => value != null) ? team : null };

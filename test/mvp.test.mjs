@@ -124,10 +124,12 @@ test('Performance isolates Partner identities and filters period and market', as
   const third = await request('login', null, 200, { email: 'third@example.test', password: 'long fixture password' });
   await request('leads', second, 201, { name: 'Second BR lead', country: 'BR' });
   await request('leads', third, 201, { name: 'Third BR lead', country: 'BR' });
+  assert.equal((await request('performance?country=BR', first, 200)).team, null);
+  db.prepare("INSERT INTO users (name, role, active, must_change) VALUES ('fourth', 'partner', 1, 0)").run();
   const { team } = await request('performance?country=BR', first, 200);
-  assert.equal(team.leads, 1);
-  assert.equal(team.conversion, 0);
-  assert.equal(team.recovered, null);
+  assert.equal(team.leads, 2 / 3);
+  assert.equal(team.conversion, null);
+  assert.equal(team.recovered, 0);
   db.prepare("UPDATE users SET active = 0 WHERE name = 'third'").run();
   assert.equal((await request('performance?country=BR', first, 200)).team, null);
   assert.equal((await request('performance?from=2000-01-01&to=2001-01-01', first, 200)).partners[0].leads, 0);
