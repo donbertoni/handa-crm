@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
 import { marketCode } from './domain.mjs';
 import { latestInstruction, redactTranscript } from './meetings.mjs';
+import { handaDraft, handaKnowledgeVersion } from './sdr-handa.mjs';
 
 export const sdrTables = {
   sdr_drafts: ['id', 'lead', 'kind', 'parent', 'status', 'language', 'classification', 'subject', 'body', 'model',
@@ -104,17 +105,25 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
         publicSignals: { catalogTracks: lead.tracks, catalogReleases: lead.catalog_release_count,
           rosterSize: lead.roster_size, distributionMarkets: lead.distribution_markets, youtubeViews: lead.youtube_views } }, instruction.instruction);
     } catch {}
-    const subject = text(output?.subject, 160), body = text(output?.body, 5000);
-    if ((!subject || !body) && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
+    const body = text(output?.body, 2500);
+    if (!body && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
     return write(async db => {
       const fresh = await prepare(db, id, kind, parent, classification, partner);
-      if (fresh.country !== country) bad('O mercado do lead mudou. Tente novamente.', 409);
+      if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type) {
+        bad('O perfil do lead mudou. Tente novamente.', 409);
+      }
+      const senderId = actor ?? (fresh.parent ? (await db.prepare('SELECT sent_by FROM sdr_drafts WHERE id = ?').get(fresh.parent))?.sent_by : null);
+      const sender = senderId == null ? null : await db.prepare('SELECT name, role, market FROM users WHERE id = ?').get(senderId);
+      const message = handaDraft({ body, kind, classification: data.classification, language, country, segment: lead.segment,
+        businessType: lead.business_type, sender });
       const key = randomUUID();
       await db.prepare(`INSERT INTO sdr_drafts
         (id, lead, kind, parent, status, language, classification, subject, body, model, instruction_version, created_at, created_by)
         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(key, id, kind, fresh.parent, language, data.classification, subject ?? '', body ?? '', output?.model ?? null, instruction.version, instant(), actor);
-      await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', data.classification);
+        .run(key, id, kind, fresh.parent, language, data.classification, message.subject, message.body, output?.model ?? null, instruction.version, instant(), actor);
+      await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', {
+        classification: data.classification, knowledgeVersion: handaKnowledgeVersion, instructionVersion: instruction.version,
+      });
       if (kind === 'reply' && partner == null) {
         const canceled = await db.prepare("UPDATE sdr_drafts SET status = 'discarded' WHERE lead = ? AND kind = 'follow_up' AND status IN ('draft', 'approved') RETURNING id").all(id);
         for (const row of canceled) await audit(db, row.id, actor, 'discard');

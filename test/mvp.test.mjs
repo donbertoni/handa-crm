@@ -198,6 +198,7 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
     gemini: { async draft(input) { prompts.push(input); return { subject: 'Hola', body: 'Mensaje', model: 'fixture' }; } },
     collectPublicContacts: async urls => urls.map(source => ({ source, kind: 'email', value: 'booking@example.test' })),
   });
+  db.prepare("UPDATE users SET market = 'AR' WHERE id = 2").run();
   const { id } = await request('leads', admin, 201, { name: 'Private legal name', artist: 'Public Artist',
     notes: 'Private notes', country: 'MX', rep: 3 });
   const lead = 'leads/' + id, base = 'sdr/' + lead, drafts = base + '/drafts';
@@ -216,6 +217,8 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.equal(prompts[0].publicName, 'Public Artist');
   assert.equal(prompts[0].language, 'es');
   assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
+  assert.match((await request(base, gestor, 200)).drafts[0].body,
+    /Descubre gratis si tienes regalías por cobrar: https:\/\/handa\.app\/#check\n\nAtentamente,\ngestor - Gerencia de Handa — Argentina$/);
   const draft = drafts + '/' + key;
   const decide = (body, status = 200) => request(draft, gestor, status, body, 'PATCH');
   await decide({ action: 'sent' }, 409);
@@ -270,6 +273,7 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   assert.equal(pending.drafts[0].status, 'draft');
   assert.equal(pending.drafts[0].destination, undefined);
   assert.deepEqual(pending.contacts, []);
+  assert.match(pending.drafts[0].body, /Att,\nfirst - Representante da Handa — Brasil$/);
   await request(draft, admin, 200, { action: 'approve', channel: 'email' }, 'PATCH');
   const approved = await request(base, first, 200);
   assert.equal(approved.drafts[0].destination, 'manual@example.test');
@@ -285,6 +289,24 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   await request('leads/' + id, admin, 200, { rep: 4 }, 'PATCH');
   await request(base, first, 404);
   assert.equal((await request(base, second, 200)).drafts.length, 3);
+});
+
+test('SDR uses the official Handa offer and does not pass through invented model claims', async t => {
+  const { request, admin } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft(lead) {
+      assert.equal(lead.publicName, 'Fixture label');
+      assert.equal(lead.segment, 'b2b');
+      assert.equal(lead.businessType, 'label');
+      return { subject: 'Solução B2C', body: 'Oferecemos distribuição e otimização de catálogo.' };
+    } },
+  });
+  const { id } = await request('leads', admin, 201, { name: 'Fixture label', country: 'BR', segment: 'b2b', business_type: 'label' });
+  await request(`sdr/leads/${id}/drafts`, admin, 201, { kind: 'first_contact' });
+  const { drafts: [draft], events: [event] } = await request('sdr/leads/' + id, admin, 200);
+  assert.doesNotMatch(draft.subject + draft.body, /b2b|b2c|distribuição|otimização/i);
+  assert.match(draft.body, /execução pública e direitos mecânicos.*obras do catálogo e dos compositores/);
+  assert.match(draft.body, /Descubra gratuitamente se você tem royalties a receber: https:\/\/handa\.app\/#check\n\nAtt,\nJoão Bertoni - LATAM Manager of Handa$/);
+  assert.deepEqual(JSON.parse(event.details), { classification: null, knowledgeVersion: 1, instructionVersion: 0 });
 });
 
 test('public contacts check robots, spend per fetch, and keep only labeled professional links', async () => {

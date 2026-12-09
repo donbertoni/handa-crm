@@ -7,6 +7,22 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb, viewLead } from '../src/db.mjs';
 import { assessment, createGemini, createLlm, icpFormulaVersion, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 
+test('Gemini SDR always receives the localized Handa knowledge before market guidance', async () => {
+  const seen = [];
+  const gemini = createGemini({ key: 'test', request: async (_url, options) => {
+    const { systemInstruction, contents } = JSON.parse(options.body);
+    const payload = JSON.parse(contents[0].parts[0].text);
+    seen.push([payload.language, systemInstruction.parts[0].text]);
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ subject: 'unused', body: payload.openings[0] }) }] } }] });
+  } });
+  for (const language of ['pt-BR', 'es', 'en']) await gemini.draft({ language, kind: 'first_contact' }, 'Fixture market guidance');
+  for (const [[language, prompt], phrase] of seen.map((entry, i) => [entry, ['direitos mecânicos', 'derechos mecánicos', 'mechanical rights'][i]])) {
+    assert.ok(prompt.includes(phrase), language);
+    assert.match(prompt, /^Handa official knowledge v1.*https:\/\/handa\.app\/#check/);
+    assert.ok(prompt.endsWith('Approved market guidance: Fixture market guidance'));
+  }
+});
+
 test('Gemini sees only allowlisted ICP signals, never identifiable data', async () => {
   const pii = 'private-name@example.test';
   const lead = { name: pii, email: pii, phone: pii, instagram_url: pii, notes: pii, contracts: pii,
