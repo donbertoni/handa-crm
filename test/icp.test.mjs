@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb, viewLead } from '../src/db.mjs';
-import { assessment, createGemini, icpFormulaVersion, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { assessment, createGemini, createLlm, icpFormulaVersion, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 
 test('Gemini sees only allowlisted ICP signals, never identifiable data', async () => {
   const pii = 'private-name@example.test';
@@ -24,6 +24,43 @@ test('Gemini sees only allowlisted ICP signals, never identifiable data', async 
     return Response.json({ candidates: [{ content: { parts: [{ text: '{"score":72,"reasons":["streaming"]}' }] } }] });
   } });
   assert.deepEqual(await gemini.score(scoringSignal(lead), initialWeights), { score: 72, reasons: ['streaming'] });
+});
+
+test('Gemini ICP uses the fallback during a per-model daily quota cooldown and records the actual model', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const primary = 'gemini-3.5-flash-lite', fallback = 'gemini-3.1-flash-lite';
+  const requests = [];
+  const llm = createLlm({ gemini: { key: 'fixture', wait: async ms => t.mock.timers.tick(ms), request: async url => {
+    const model = url.split('/').at(-1).split(':')[0];
+    requests.push(model);
+    return requests.length === 1 ? Response.json({ error: { details: [
+      { violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] },
+      { retryDelay: '48234s' },
+    ] } }, { status: 429 }) : Response.json({ candidates: [{ content: { parts: [{ text: '{"score":72,"reasons":["streaming"]}' }] } }] });
+  } } });
+  const signals = scoringSignal({ youtube_views: 50000000 });
+  const expected = { score: 72, reasons: ['streaming'], model: fallback };
+  assert.deepEqual(await llm.score(signals, initialWeights), expected);
+  t.mock.timers.tick(120000);
+  assert.deepEqual(await llm.score(signals, initialWeights), expected);
+  assert.deepEqual(requests, [primary, fallback, fallback]);
+  await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini HTTP 429/);
+  assert.deepEqual(requests, [primary, fallback, fallback]);
+  t.mock.timers.tick(48234000);
+  assert.deepEqual(await llm.score(signals, initialWeights), { ...expected, model: primary });
+  assert.deepEqual(requests, [primary, fallback, fallback, primary]);
+});
+
+test('Gemini ICP falls back on transient service unavailability', async () => {
+  const requests = [];
+  const llm = createLlm({ gemini: { key: 'fixture', wait: async () => {}, request: async url => {
+    requests.push(url.split('/').at(-1).split(':')[0]);
+    return requests.length === 1 ? new Response(null, { status: 503 }) :
+      Response.json({ candidates: [{ content: { parts: [{ text: '{"score":70,"reasons":["streaming"]}' }] } }] });
+  } } });
+  const result = await llm.score(scoringSignal({ youtube_views: 50000000 }), initialWeights);
+  assert.deepEqual(requests, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+  assert.deepEqual(result, { score: 70, reasons: ['streaming'], model: 'gemini-3.1-flash-lite' });
 });
 
 test('ICP normalizes over measured factors and exposes coverage and missing evidence', () => {
