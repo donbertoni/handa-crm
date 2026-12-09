@@ -52,6 +52,15 @@ test('assessment keeps legacy insufficient evidence distinct from a measured zer
   assert.equal(assessment({ score: 0, reasons: ['streaming'] }).verdict, 'low');
 });
 
+test('evidence with zero approved weight does not fall back to the default weights', () => {
+  const signals = scoringSignal({ youtube_views: 29482486, tier: 'A' });
+  const weights = { usAudience: 20, streaming: 0, catalog: 50, ownership: 20, growth: 10, tier: 0 };
+  const result = scoringResult(signals, weights);
+  assert.equal(result.score, null);
+  assert.deepEqual(result.reasons, ['insufficient']);
+  assert.equal(result.evidence.coverage, 0);
+});
+
 test('scoring is nonblocking and reviewers alone can propose, reject and approve weights', async t => {
   const db = openDb(':memory:');
   const password = 'local test password';

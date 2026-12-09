@@ -79,13 +79,11 @@ export function scoringResult(signals, weights = initialWeights, modelReasons = 
   const coverage = total > 0 ? Math.round(100 * measured / total) : 0;
   const confidence = coverage >= 65 ? 'high' : coverage >= 35 ? 'medium' : 'low';
   const evidence = { confidence, coverage, missing: evidenceFields.filter(key => signals[key] == null) };
-  if (factors.streaming == null && factors.usAudience == null) return { score: null, reasons: ['insufficient'], evidence };
-  const effective = measured > 0 ? configured : initialWeights;
-  const denominator = available.reduce((sum, key) => sum + effective[key], 0);
-  const contribution = key => factors[key] * effective[key];
-  const ranked = available.filter(key => effective[key] > 0).sort((a, b) => contribution(b) - contribution(a));
+  if (measured === 0 || (factors.streaming == null && factors.usAudience == null)) return { score: null, reasons: ['insufficient'], evidence };
+  const contribution = key => factors[key] * configured[key];
+  const ranked = available.filter(key => configured[key] > 0).sort((a, b) => contribution(b) - contribution(a));
   const reasons = [...new Set([...modelReasons.filter(key => ranked.includes(key)), ...ranked])].slice(0, 3);
-  return { score: Math.round(100 * available.reduce((sum, key) => sum + contribution(key), 0) / denominator), reasons, evidence };
+  return { score: Math.round(100 * available.reduce((sum, key) => sum + contribution(key), 0) / measured), reasons, evidence };
 }
 export function assessment(result) {
   if (result.reasons.includes('insufficient')) return { ...result, score: null, verdict: 'insufficient' };
