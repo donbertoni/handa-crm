@@ -71,6 +71,15 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   await request('leads', first, 201, { name: 'Regular pipeline lead', country: 'MX', spotify_monthly_listeners: 9010 });
   for (let i = 0; i < 25 && !requests.some(row => row.signal.spotifyMonthlyListeners === 9010); i++) await setTimeout(10);
   assert.equal(requests.find(row => row.signal.spotifyMonthlyListeners === 9010)?.guidance, 'Updated fixture guidance');
+  const prePipeline = await request('icp/assess', first, 200, { country: 'MX', spotify_monthly_listeners: 9020 });
+  const verified = await request('leads', first, 201, { name: 'Already verified artist', country: 'MX', stage: 'verified',
+    spotify_monthly_listeners: 9020, evaluationId: prePipeline.evaluationId });
+  for (let i = 0; i < 25 && !requests.some(row => row.signal.spotifyMonthlyListeners === 9020 && row.signal.stage === 'verified'); i++) await setTimeout(10);
+  assert.ok(requests.some(row => row.signal.spotifyMonthlyListeners === 9020 && row.signal.stage === 'verified'));
+  const verifiedLead = (await request('leads/' + verified.id, first, 200)).lead;
+  assert.equal(verifiedLead.icp_pending_revision, null);
+  assert.equal(verifiedLead.icp_score, prePipeline.score);
+  assert.equal(JSON.parse(verifiedLead.icp_snapshot).signals.stage, null);
   await request('leads', first, 400, { name: 'Replay', country: 'MX', evaluationId: evaluation.evaluationId });
   assert.equal((await request('reports?country=BR', admin, 200)).leads.length, 0);
 

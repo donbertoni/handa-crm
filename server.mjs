@@ -517,9 +517,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
           await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
           const { signals } = JSON.parse(evaluation.snapshot);
-          if (seeded && signals) {
-            const saved = scoringSignal(Object.fromEntries(leadFields.map((field, i) => [field, values[i]])));
-            if (JSON.stringify(saved) !== JSON.stringify(signals)) await invalidateScore(id);
+          if (seeded) {
+            const saved = scoringSignal({ ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage });
+            if (signals ? JSON.stringify(saved) !== JSON.stringify({ ...signals, stage: signals.stage ?? 'prospecting' })
+              : saved.stage !== 'prospecting') await invalidateScore(id);
           }
         }
         await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
