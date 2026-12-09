@@ -19,7 +19,7 @@ test('calcula 10% sobre royalties recuperados e arredonda centavos', () => {
 });
 
 test('converte valores em dólar com vírgula ou ponto sem aceitar reais', () => {
-  for (const value of ['1.234,56', '1234,56', '1234.56', 'US$ 1.234,56', '$1234.56']) assert.equal(parseUSD(value), 123456);
+  for (const value of ['1.234,56', '1234,56', '1234.56', 'US$ 1.234,56', '$1234.56', 'US$ 1,234.56']) assert.equal(parseUSD(value), 123456);
   assert.equal(parseUSD('4250,75'), 425075);
   assert.equal(parseUSD('9.999.999.999,99'), 999999999999);
   assert.equal(parseUSD(''), null);
@@ -111,7 +111,11 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   await req(recoveryPath, { method: 'PATCH', data: paid, status: 400 });
   await req(recoveryPath, { method: 'PATCH', data: { ...paid, paid_on: '2099-07-12' }, status: 400 });
   await req(recoveryPath, { method: 'PATCH', data: { ...paid, paid_on: '2024-03-01', payment_reference: 'TED-001' } });
-  const { id: newRecovery } = await req('recoveries', { method: 'POST', data: payout, status: 201 });
+  const repeatedPayment = { ...paid, paid_on: '2024-03-01', payment_reference: 'TED-001', force: true };
+  assert.match((await req('recoveries', { method: 'POST', data: repeatedPayment, status: 409 })).error, /referência de transação/);
+  assert.equal((await req('recoveries', { method: 'POST', data: payout, status: 409 })).duplicateReceipt, true);
+  await req(recoveryPath, { method: 'PATCH', data: repeatedPayment });
+  const { id: newRecovery } = await req('recoveries', { method: 'POST', data: { ...payout, force: true }, status: 201 });
   const rafael = await req('bootstrap', { user: 3 });
   assert.equal(rafael.recoveries.find(r => r.id === recovery).commission, 100_000);
   assert.equal(rafael.recoveries.find(r => r.id === recovery).status, 'paid');
@@ -160,7 +164,7 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
   assert.deepEqual(db.prepare('SELECT id, name, notes, estimate, rep, stage FROM leads ORDER BY id').all(), before);
   assert.deepEqual(db.prepare('SELECT * FROM activity ORDER BY id').all(), activity);
   assert.deepEqual(db.prepare('SELECT * FROM recoveries ORDER BY id').all().map(row => ({ ...row })),
-    recoveries.map(row => ({ ...row, paid_on: null, payment_reference: null })));
+    recoveries.map(row => ({ ...row, paid_on: row.status === 'paid' ? row.due : null, payment_reference: null })));
   assert.equal(db.prepare('SELECT rate FROM settings').get().rate, 1250);
   const lead = id => viewLead(db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
   assert.equal(lead(8).legacyStage, 'Proposta enviada');

@@ -220,7 +220,7 @@ function api(db, user, method, path, input) {
     const amount = integer(input.amount, 1000000000000, 'Valor em US$', 1);
     const recovered = date(input.recovered, 'Data de recebimento');
     const due = date(input.due, 'Data de vencimento');
-    const paidOn = date(input.paid_on, 'Data do pagamento');
+    const paidOn = date(input.paid_on, 'Data do pagamento') ?? (existing?.status === 'paid' ? existing.paid_on : null);
     const reference = str(input.payment_reference ?? '', 'Referência da transação', 250) || null;
     if (!statuses.some(([id]) => id === input.status)) bad('Status inválido.');
     if (input.status !== 'expected' && !recovered) bad('Informe a data de recebimento.');
@@ -230,12 +230,20 @@ function api(db, user, method, path, input) {
     if (recovered && input.status === 'expected') bad('Use Pendente ou Pago quando a Handa já recebeu o valor.');
     if (due && recovered && due < recovered) bad('A previsão de pagamento não pode ser anterior à data do recebimento.');
     if (input.status === 'paid') {
-      if (!paidOn) bad('Informe a data do pagamento da comissão.');
-      if (paidOn > today) bad('A data do pagamento da comissão não pode ser futura.');
-      if (paidOn < recovered) bad('A data do pagamento da comissão não pode ser anterior à data do recebimento.');
+      if (!paidOn && existing?.status !== 'paid') bad('Informe a data do pagamento da comissão.');
+      if (paidOn && paidOn > today) bad('A data do pagamento da comissão não pode ser futura.');
+      if (paidOn && paidOn < recovered) bad('A data do pagamento da comissão não pode ser anterior à data do recebimento.');
     }
     return transaction(db, () => {
       const payment = input.status === 'paid' ? [paidOn, reference] : [null, null];
+      const other = existing?.id ?? 0;
+      if (payment[1] && db.prepare('SELECT 1 FROM recoveries WHERE payment_reference = ? AND id != ?').get(payment[1], other)) {
+        throw new HttpError(409, 'Esta referência de transação já pertence a outro recebimento.');
+      }
+      if (input.force !== true && (!existing || amount !== existing.amount || recovered !== existing.recovered) &&
+        db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS ? AND id != ?').get(lead.id, amount, recovered, other)) {
+        throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
+      }
       const id = existing ? existing.id : Number(db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(lead.id, lead.rep, amount, recovered, due, input.status, rate(), ...payment).lastInsertRowid);
       if (existing) db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')

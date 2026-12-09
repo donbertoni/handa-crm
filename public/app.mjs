@@ -8,7 +8,7 @@ const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: '
 const number = new Intl.NumberFormat('pt-BR');
 const dateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' });
 const timestamp = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-const money = value => value == null ? '—' : currency.format(value / 100);
+const money = value => value == null ? '—' : `<span class="money">${currency.format(value / 100)}</span>`;
 const date = value => value ? dateFormat.format(new Date(value + 'T00:00:00Z')) : 'Não definido';
 const at = value => timestamp.format(new Date(value.replace(' ', 'T') + 'Z'));
 const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
@@ -57,6 +57,7 @@ async function api(path, method = 'GET', body) {
     const error = new Error(data.error || 'Não foi possível concluir a ação.');
     error.status = response.status;
     if (response.status === 409 && data.existing) error.existing = data.existing;
+    if (response.status === 409 && data.duplicateReceipt) error.duplicateReceipt = true;
     if (response.status === 401 && state.data) showAuth(null, 'Sua sessão expirou. Entre novamente.');
     throw error;
   }
@@ -336,7 +337,7 @@ function recoveryForm(row = {}, selectedLead) {
     ${dateField('due', 'Previsão de pagamento', row.due)}
     ${select('status', 'Status', statuses, row.status || 'expected')}
     </div><div class="form-grid payment-fields" ${row.status === 'paid' ? '' : 'hidden'}>
-    ${dateField('paid_on', 'Data do pagamento da comissão *', row.paid_on)}
+    ${dateField('paid_on', 'Data do pagamento da comissão', row.paid_on)}
     ${field('payment_reference', 'Referência da transação (opcional)', row.payment_reference, 'text', 'maxlength="250"')}
     </div><p class="muted">Datas no formato dd/mm/aaaa. Se não houver previsão confirmada, deixe a previsão de pagamento em branco.</p></div>${actions('Salvar recebimento')}</form>`);
 }
@@ -527,7 +528,14 @@ document.addEventListener('submit', async event => {
       data.recovered = parseDateEntry(data.recovered);
       data.due = parseDateEntry(data.due);
       data.paid_on = data.status === 'paid' ? parseDateEntry(data.paid_on) : null;
-      await api(id ? 'recoveries/' + id : 'recoveries', id ? 'PATCH' : 'POST', data);
+      const save = payload => api(id ? 'recoveries/' + id : 'recoveries', id ? 'PATCH' : 'POST', payload);
+      try {
+        await save(data);
+      } catch (error) {
+        if (!error.duplicateReceipt) throw error;
+        if (!confirm(error.message + ' Salvar mesmo assim?')) return;
+        await save({ ...data, force: true });
+      }
       dialog.close();
     }
     if (key === 'settings') {

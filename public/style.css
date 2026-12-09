@@ -82,12 +82,14 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .dashboard-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .metrics.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .metric, .panel { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-.metric { padding: 16px 17px 18px; }
+.metric { padding: 16px 17px 18px; container-type: inline-size; }
 .metric-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 13px; color: var(--text-muted); font-weight: 650; font-size: 12px; }
 .metric-top i { color: var(--accent-fg); background: var(--accent); display: grid; place-items: center; border-radius: 9px; width: 34px; height: 34px; flex: none; }
 .metric-top svg { width: 17px; height: 17px; }
 .metric strong { display: block; font-size: clamp(20px, 2.25vw, 32px); line-height: 1.15; letter-spacing: -.038em; overflow-wrap: anywhere; }
 .metric small { display: block; margin-top: 8px; line-height: 1.4; }
+.money { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.metric .money { font-size: clamp(10px, 8cqi, 26px); }
 .overview { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 .overview.wallet { grid-template-columns: minmax(0, 2.2fr) minmax(245px, 1fr); }
 .commission-note { display: flex; gap: 11px; align-items: flex-start; border: 1px solid var(--border); border-radius: var(--radius); padding: 13px 16px; background: var(--accent); color: var(--accent-fg); margin-bottom: 16px; line-height: 1.5; }
@@ -138,7 +140,9 @@ tbody tr:hover { background: #fafbf9; }
 .earnings-table { table-layout: fixed; position: relative; }
 .earnings-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding: 10px; }
 .earnings-manager th:nth-child(2) { width: 13%; }
-.earnings-manager th:nth-child(3) { width: 14%; }
+.earnings-manager th:nth-child(3) { width: 17%; }
+.earnings-manager th:nth-child(4) { width: 15%; }
+.earnings-table .money { font-size: 11px; letter-spacing: -.02em; }
 .earnings-manager th:nth-child(7) { width: 8%; }
 .earnings-manager th:last-child { width: 7%; }
 .mobile-heading { display: none; }
@@ -251,6 +255,8 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
   .icon-button { min-width: 44px; }
   .optional-fields summary { min-height: 44px; }
   .table-wrap .row-title { min-height: 44px; }
+}
+@media (max-width: 940px) {
   .earnings-table, .earnings-table tbody { display: block; }
   .earnings-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .earnings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px; border-top: 1px solid var(--border); }

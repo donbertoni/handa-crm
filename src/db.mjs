@@ -59,8 +59,8 @@ export function openDb(file) {
   try {
     migrateUsers(db);
     migrateLeads(db);
-    migrateRecoveries(db);
     if (!db.prepare('SELECT 1 FROM settings').get()) seed(db);
+    migrateRecoveries(db);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -91,6 +91,13 @@ function migrateRecoveries(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(recoveries)').all().map(column => column.name));
   if (!existing.has('paid_on')) db.exec('ALTER TABLE recoveries ADD COLUMN paid_on TEXT');
   if (!existing.has('payment_reference')) db.exec('ALTER TABLE recoveries ADD COLUMN payment_reference TEXT');
+  db.exec(`
+    UPDATE recoveries SET paid_on = CASE
+      WHEN due BETWEEN recovered AND date('now', '-3 hours') THEN due
+      WHEN recovered <= date('now', '-3 hours') THEN recovered
+    END
+    WHERE status = 'paid' AND paid_on IS NULL AND recovered IS NOT NULL
+  `);
 }
 
 function migrateLeads(db) {

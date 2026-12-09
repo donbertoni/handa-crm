@@ -27,8 +27,8 @@ export function parseUSD(input) {
   let parts;
   if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw) || /^\d+,\d{1,2}$/.test(raw)) {
     parts = raw.replace(/\./g, '').split(',');
-  } else if (/^\d+(?:\.\d{1,2})?$/.test(raw)) {
-    parts = raw.split('.');
+  } else if (/^\d+(?:\.\d{1,2})?$/.test(raw) || /^\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(raw)) {
+    parts = raw.replace(/,/g, '').split('.');
   } else {
     throw new Error('Informe um valor em dólares com até duas casas decimais (ex.: 1.234,56).');
   }
