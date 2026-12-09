@@ -97,12 +97,13 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
   return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)), recoveries: receipts };
 }
 
-export function buildPerformance(data, filters, user) {
+export function buildPerformance(data, filters) {
   const months = new Map();
   const month = value => day(value)?.slice(0, 7);
   const intoPeriod = value => day(value) && (!filters.from || day(value) >= filters.from) && (!filters.to || day(value) <= filters.to);
-  const leads = new Map(data.leads.filter(lead => !filters.country || marketCode(lead.country) === filters.country).map(lead => [lead.id, lead]));
-  const rows = data.partners.map(partner => {
+  const leads = new Map(data.leads.filter(lead => marketCode(lead.country) === filters.country).map(lead => [lead.id, lead]));
+  const owners = new Set(Array.from(leads.values(), lead => lead.rep));
+  const rows = data.partners.filter(partner => owners.has(partner.id)).map(partner => {
     const report = buildReport(data, { ...filters, partner: partner.id });
     const result = report.partners[0];
     const open = key => {
@@ -131,12 +132,5 @@ export function buildPerformance(data, filters, user) {
       months: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, row]) => ({ month, ...row })),
     };
   });
-  if (user.role !== 'partner') return { partners: rows, team: null };
-  const metrics = ['leads', 'contracts', 'conversion', 'overdue', 'days', 'icp'];
-  const teammates = rows.filter(row => row.active && row.id !== user.id);
-  const team = Object.fromEntries(metrics.map(key => {
-    const values = teammates.map(row => row[key]).filter(value => value != null);
-    return [key, values.length >= 3 ? average(values) : null];
-  }));
-  return { partners: rows.filter(row => row.id === user.id), team: Object.values(team).some(value => value != null) ? team : null };
+  return { country: filters.country, partners: rows };
 }
