@@ -535,7 +535,8 @@ export function createApp(store, {
           }
           if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
           if (path === '/api/users' || path.startsWith('/api/users/')) {
-            return [path === '/api/users' && method === 'POST' ? 201 : 200, await manageUsers(db, user, method, path, input)];
+            const manage = () => manageUsers(db, user, method, path, input);
+            return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
           return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));

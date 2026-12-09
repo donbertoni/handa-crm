@@ -14,6 +14,13 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Edite os dados dos perfis.': ['Edita los datos de los perfiles.', 'Edit user profiles.'],
+  'Editar minha conta': ['Editar mi cuenta', 'Edit my account'],
+  'Editar perfil': ['Editar perfil', 'Edit profile'],
+  'Alterar o e-mail ou o perfil encerra as sessões dessa conta.': ['Cambiar el correo o el perfil cierra las sesiones de esa cuenta.', 'Changing the email or role signs this account out.'],
+  'Salvar perfil': ['Guardar perfil', 'Save profile'],
+  'Perfil salvo. Entre novamente.': ['Perfil guardado. Vuelve a iniciar sesión.', 'Profile saved. Sign in again.'],
+  'Mantenha pelo menos um administrador ativo.': ['Mantén al menos un administrador activo.', 'Keep at least one active administrator.'],
   'Taxa da Handa (%)': ['Tarifa de Handa (%)', 'Handa fee (%)'],
   'Lead trazido pelo Partner (%)': ['Lead aportado por el Partner (%)', 'Partner-sourced lead (%)'],
   'Lead indicado pela Handa (%)': ['Lead asignado por Handa (%)', 'Handa-supplied lead (%)'],
@@ -412,6 +419,7 @@ export function translate(locale, key, values = {}) {
 }
 
 const errorCodes = {
+  'Mantenha pelo menos um administrador ativo.': 'last_active_admin',
   'Origem do lead inválida.': 'invalid_lead_origin',
   'A comissão não pode ultrapassar a taxa da Handa.': 'commission_above_fee',
   'Cada célula CSV deve ter até 5.000 caracteres.': 'import_cell_limit',

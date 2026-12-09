@@ -104,7 +104,7 @@ function pages() {
     ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
     ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
     ['settings', t("Configurações")],
-    ...(isAdmin() ? [['import', t("Importar leads")], ['users', t("Usuários")]] : []),
+    ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
   ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
 }
 
@@ -477,12 +477,24 @@ async function loadUsers() {
 }
 
 function users() {
-  return title(t("Administração"), t("Usuários"), t("Crie contas, desative acessos e gere senhas temporárias."), `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>`) +
+  return title(t("Administração"), t("Usuários"), isAdmin() ? t("Crie contas, desative acessos e gere senhas temporárias.") : t("Edite os dados dos perfis."),
+    isAdmin() ? `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>` : '') +
     `<section class="panel"><div class="table-wrap"><table class="users-table" role="table"><thead><tr><th>${t("Nome")}</th><th>${t("E-mail")}</th><th>${t("Perfil")}</th><th>${t("Acesso")}</th><th>${t("Ações")}</th></tr></thead>
     <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}</td>
-    <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>${user.id === state.data.user.id ? t("Sua conta") :
-      `<div class="user-actions"><button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
-        ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">${t("Desativar")}</button>` : ''}</div>`}</td></tr>`).join('')}</tbody></table></div></section>`;
+    <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>
+      <div class="user-actions"><button class="secondary" data-action="edit-user" data-id="${user.id}">${user.id === state.data.user.id ? t("Editar minha conta") : t("Editar perfil")}</button>
+        ${isAdmin() && user.id !== state.data.user.id ? `<button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
+        ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">${t("Desativar")}</button>` : ''}` : ''}</div></td></tr>`).join('')}</tbody></table></div></section>`;
+}
+
+function editUserForm(user) {
+  if (!user) return;
+  showDialog(t("Editar perfil"), `<form class="dialog-form" data-form="edit-user" data-id="${user.id}" novalidate>
+    <div class="form-content"><div class="form-grid">
+    ${field('name', t("Nome completo *"), user.name, 'text', 'maxlength="250"')}
+    ${field('email', t("E-mail da conta *"), user.email, 'email', 'maxlength="254"')}
+    ${select('role', t("Perfil"), ['partner', 'gestor', 'admin'].map(role => [role, roleLabel(role)]), user.role)}
+    </div><p>${t("Alterar o e-mail ou o perfil encerra as sessões dessa conta.")}</p></div>${actions(t("Salvar perfil"))}</form>`);
 }
 
 function userForm(user) {
@@ -702,6 +714,7 @@ document.addEventListener('click', async event => {
       showAuth();
     }
     if (action === 'new-user') userForm();
+    if (action === 'edit-user') editUserForm(state.users?.find(user => user.id === Number(id)));
     if (action === 'reset-user') userForm(state.users.find(user => user.id === Number(id)));
     if (action === 'disable-user' && confirm(t("Desativar o acesso deste usuário?"))) {
       await api('users/' + id, 'PATCH', { active: false });
@@ -787,6 +800,17 @@ document.addEventListener('submit', async event => {
       const path = key === 'new-user' ? 'users' : 'users/' + id + '/reset-password';
       const result = await api(path, 'POST', data);
       temporaryPassword(result);
+      await loadUsers();
+      await refresh();
+      return;
+    }
+    if (key === 'edit-user') {
+      const { sessionRevoked } = await api('users/' + id, 'PATCH', data);
+      if (sessionRevoked && Number(id) === state.data.user.id) {
+        showAuth(null, t("Perfil salvo. Entre novamente."));
+        return;
+      }
+      dialog.close();
       await loadUsers();
       await refresh();
       return;

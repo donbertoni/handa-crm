@@ -77,7 +77,8 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const gestor = await change(gestorInitial.cookie, 'senha pessoal do gestor');
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.leads.length, 12);
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.recoveries.length, 4);
-  await req('users', { cookie: gestor.cookie, status: 403 });
+  await req('users', { cookie: gestor.cookie });
+  await req('users', { cookie: gestor.cookie, method: 'POST', data: {}, status: 403 });
   assert.equal((await req('settings', { cookie: gestor.cookie })).data.rate, 1000);
   await req('settings', { cookie: gestor.cookie, method: 'PUT', data: { rate: 1200 } });
   assert.equal((await req('settings', { cookie: manager.cookie })).data.rate, 1200);
@@ -135,12 +136,24 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });
 
   const userPath = 'users/' + repId;
+  const profile = { name: 'Partner renomeado', email: repEmail, role: 'partner' };
+  await req(userPath, { cookie: rep.cookie, method: 'PATCH', data: profile, status: 403 });
+  await req(userPath, { cookie: gestor.cookie, method: 'PATCH', data: profile });
+  assert.equal((await req('session', { cookie: rep.cookie })).data.user.name, profile.name);
+  const adminPath = 'users/' + manager.data.user.id;
+  const ownProfile = { name: 'Bertoni', email, role: 'admin' };
+  await req(adminPath, { cookie: manager.cookie, method: 'PATCH', data: { ...ownProfile, role: 'partner' }, status: 409 });
+  await req(adminPath, { cookie: manager.cookie, method: 'PATCH', data: ownProfile });
+  assert.equal((await req('session', { cookie: manager.cookie })).data.user.name, 'Bertoni');
+  const changedEmail = 'partner-updated@example.test';
+  await req(userPath, { cookie: gestor.cookie, method: 'PATCH', data: { ...profile, email: changedEmail } });
+  await req('session', { cookie: rep.cookie, status: 401 });
   const reset = await req(userPath + '/reset-password', { cookie: manager.cookie, method: 'POST', data: {} });
   await req('session', { cookie: rep.cookie, status: 401 });
-  const resetInitial = await login(repEmail, reset.data.temporaryPassword);
+  const resetInitial = await login(changedEmail, reset.data.temporaryPassword);
   await req(userPath, { cookie: manager.cookie, method: 'PATCH', data: { active: false } });
   await req('session', { cookie: resetInitial.cookie, status: 401 });
-  await login(repEmail, reset.data.temporaryPassword, 401);
+  await login(changedEmail, reset.data.temporaryPassword, 401);
 
   for (let i = 0; i < 5; i++) await login('ninguém@example.com', 'incorreta', 401);
   await login('ninguém@example.com', 'incorreta', 429);
