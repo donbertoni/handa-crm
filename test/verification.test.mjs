@@ -25,7 +25,11 @@ test('rights backfill preview uses public terms and saved MBIDs without changing
   insert.run('Private Artist One', 'Public Stage', 'https://musicbrainz.org/artist/' + artist, 'b2c', null, '00000000123');
   insert.run('Private Artist Two', '', '', 'b2c', null, '');
   insert.run('Public Record Label', '', '', 'b2b', 'label', '');
+  insert.run('Private Artist Three', '  PRIVATE   ARTIST THREE  ', '', 'b2c', null, '');
+  insert.run('Private Artist Four', 'Already Verified Stage', '', 'b2c', null, '');
   const day = '2026-01-01';
+  db.prepare(`INSERT INTO verification_evidence (id, kind, target, source, field, value, url, verified_at, method)
+    VALUES ('saved', 'lead', '5', 'musicbrainz', 'musicbrainz_rights', '{}', '', ?, 'listed')`).run(day);
   db.prepare("INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES ('musicbrainz', 1, 100, ?, 10)").run(day);
   const state = () => ['leads', 'agent_sources', 'verification_evidence'].map(table => db.prepare('SELECT * FROM ' + table).all());
   const before = state(), requests = [];
@@ -49,8 +53,9 @@ test('rights backfill preview uses public terms and saved MBIDs without changing
     ['/ws/2/label/' + label, null],
   ]);
   assert.ok(requests.every((row, index) => !index || row[2] - requests[index - 1][2] >= 1100));
-  assert.deepEqual(result, { mode: 'preview', day, leads: 3, requests: 3, ipiFound: 1, isniFound: 1,
-    ipiNotFound: 1, leadsWithWorksMissingIswc: 1, worksMissingIswc: 1, noRightsEvidence: 1, top10: [
+  assert.deepEqual(result, { mode: 'preview', day, leads: 5, skippedAlreadyVerified: 1, skippedNoPublicTerm: 2,
+    requests: 3, ipiFound: 1, isniFound: 1,
+    ipiNotFound: 1, leadsWithWorksMissingIswc: 1, worksMissingIswc: 1, noRightsEvidence: 0, top10: [
       { id: 1, name: 'Public Stage', signals: 2, ipiMissing: false, ipiUnlinked: true, worksWithoutIswc: 1 },
       { id: 3, name: 'Public Record Label', signals: 1, ipiMissing: true, ipiUnlinked: false, worksWithoutIswc: 0 },
     ] });
@@ -59,6 +64,14 @@ test('rights backfill preview uses public terms and saved MBIDs without changing
   await assert.rejects(run(), /HTTP 503/);
   assert.equal(requests.length, 4);
   assert.deepEqual(state(), before);
+  const agent = createVerification({ adapters: { musicbrainz }, read: fn => fn(db), write: fn => fn(db), now });
+  for (const id of [2, 4, 5]) assert.equal(await agent.backfillLeadRights(id), false);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(state(), before);
+  status = 200;
+  assert.equal(await agent.backfillLeadRights(1), true);
+  assert.deepEqual(requests[4].slice(0, 2), ['/ws/2/artist/' + artist, null]);
+  assert.deepEqual(state()[0], before[0]);
 });
 
 test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
@@ -346,7 +359,7 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
     ipis: ['00000000005'], isnis: ['0000000107280584'], worksWithoutIswc: 0,
   }, url: labelUrl, method: 'listed', verified_at: new Date(clock).toISOString() }]);
   assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 7);
-  assert.equal(await agent.backfillLeadRights(1), true);
+  assert.equal(await agent.backfillLeadRights(1), false);
   assert.equal((await getVerification(db, 'lead', 1, true)).evidence.length, 1);
 });
 
