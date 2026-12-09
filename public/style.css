@@ -85,12 +85,17 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .import-totals { padding: 0 16px 16px; }
 .import-totals span { background: var(--accent); color: var(--accent-fg); border-radius: 20px; padding: 5px 10px; }
 @media print {
+  @page report { size: landscape; }
   body { background: white; }
-  body:has(.report-section) :is(button:not(th button), nav, .report-filters, .report-exports, #toast, #account-role, #language) { display: none !important; }
+  .shell:has(.report-section) { display: block; min-height: 0; page: report; }
+  body:has(.report-section) :is(.sidebar, .topbar, nav, button:not(th button), .report-filters, .report-exports, #toast) { display: none !important; }
+  .shell:has(.report-section) main { width: 100%; max-width: none; margin: 0; padding: 0; }
   .report-section .table-wrap { overflow: visible; }
-  .report-table { min-width: 0; font-size: 9px; }
+  .report-table { min-width: 0; table-layout: auto; }
   .report-table :is(th, td) { white-space: normal; padding: 4px; overflow-wrap: anywhere; }
-  .report-table th button { min-height: 0; font: inherit; }
+  .report-table td { font-size: 9px; }
+  .report-table th { font-size: 8px; white-space: normal; overflow-wrap: normal; hyphens: none; padding-inline: 3px; }
+  .report-table th button { min-height: 0; font: inherit; white-space: inherit; }
   .report-table tr { break-inside: avoid; }
 }
 .eyebrow { display: inline-flex; align-items: baseline; gap: 7px; color: var(--accent-fg); font-size: 12px; font-weight: 740; margin-bottom: 11px; }
