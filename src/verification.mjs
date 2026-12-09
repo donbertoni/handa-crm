@@ -5,7 +5,7 @@ import { resolveVerification, verificationSources } from './verification-sources
 export const verificationSchema = `
 CREATE TABLE IF NOT EXISTS agent_sources (
   source TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, budget INTEGER NOT NULL,
-  day TEXT, used INTEGER NOT NULL DEFAULT 0, chat_used INTEGER NOT NULL DEFAULT 0
+  day TEXT, used INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS verification_jobs (
   kind TEXT NOT NULL, target TEXT NOT NULL, source TEXT NOT NULL, next_at TEXT NOT NULL,
@@ -20,8 +20,13 @@ CREATE TABLE IF NOT EXISTS verification_evidence (
 CREATE INDEX IF NOT EXISTS verification_target ON verification_evidence (kind, target, verified_at);
 CREATE TABLE IF NOT EXISTS bdr_chats (
   owner BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  transcript TEXT NOT NULL, quota_day TEXT, quota_used INTEGER NOT NULL DEFAULT 0
+  transcript TEXT NOT NULL
 );`;
+export const verificationQuotaColumns = [
+  ['agent_sources', 'chat_used', 'INTEGER NOT NULL DEFAULT 0'],
+  ['bdr_chats', 'quota_day', 'TEXT'],
+  ['bdr_chats', 'quota_used', 'INTEGER NOT NULL DEFAULT 0'],
+];
 
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;

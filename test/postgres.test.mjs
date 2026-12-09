@@ -8,6 +8,7 @@ import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { bootstrapPostgres, openPostgres } from '../src/postgres.mjs';
+import { verificationQuotaColumns } from '../src/verification.mjs';
 
 const url = process.env.HANDA_TEST_DATABASE_URL;
 const migrationUrl = process.env.HANDA_TEST_MIGRATION_URL;
@@ -130,9 +131,17 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   await assert.rejects(importSnapshot(store, { ...derived, leads: [{ ...derived.leads[0], spreadsheet_rank: 'G4' }] }), /não está vazio/);
   await store.withConnection(conn => conn.prepare("UPDATE leads SET notes = ?, spreadsheet_rank = '' WHERE id = 109")
     .run('Outra nota\nGrupo / nicho: G2 · MPB'), true);
+  await store.withConnection(async (_, client) => {
+    for (const [table, column] of verificationQuotaColumns) await client.query(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  }, true);
   const reopened = await openPostgres(localFixture(migrationUrl));
   try {
-    assert.equal((await reopened.withConnection(snapshot)).leads[0].spreadsheet_rank, 'G2');
+    const migrated = await reopened.withConnection(snapshot);
+    assert.equal(migrated.leads[0].spreadsheet_rank, 'G2');
+    assert.equal(migrated.agent_sources[0].used, 101);
+    assert.equal(migrated.agent_sources[0].chat_used, 0);
+    assert.equal(migrated.bdr_chats[0].transcript, '{}');
+    assert.equal(migrated.bdr_chats[0].quota_used, 0);
   } finally {
     await reopened.close();
   }

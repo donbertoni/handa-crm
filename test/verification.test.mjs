@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { createApp } from '../server.mjs';
@@ -7,7 +10,24 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
-import { createVerification } from '../src/verification.mjs';
+import { createVerification, verificationQuotaColumns } from '../src/verification.mjs';
+
+test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'handa-agent-migrate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'legacy.sqlite');
+  const old = openDb(path);
+  for (const [table, column] of verificationQuotaColumns) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  old.exec(`INSERT INTO agent_sources (source, budget, day, used) VALUES ('youtube', 500, '2026-01-01', 110);
+    INSERT INTO bdr_chats (owner, transcript) VALUES (1, '{}')`);
+  old.close();
+  for (let i = 0; i < 2; i++) {
+    const db = openDb(path);
+    assert.deepEqual({ ...db.prepare('SELECT used, chat_used FROM agent_sources').get() }, { used: 110, chat_used: 0 });
+    assert.deepEqual({ ...db.prepare('SELECT transcript, quota_day, quota_used FROM bdr_chats').get() }, { transcript: '{}', quota_day: null, quota_used: 0 });
+    db.close();
+  }
+});
 
 test('verification only refreshes agent-owned values, even when manual values matched earlier evidence', async t => {
   const db = openDb(':memory:');
