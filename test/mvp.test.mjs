@@ -62,6 +62,22 @@ test('changing the public lead identity clears rights evidence and supersedes in
   }
 });
 
+test('correcting a B2B label name clears MusicBrainz rights evidence', async t => {
+  const { db, request, admin } = await setup(t, { verificationAdapters: {} });
+  const { id } = await request('leads', admin, 201, {
+    name: 'Old Label Name', segment: 'b2b', business_type: 'label', country: 'BR', rep: 3,
+  });
+  await addVerificationEvidence(db, 'lead', id, [{
+    source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'] },
+    url: 'https://musicbrainz.org/label/46f0f4cd-8aab-4b33-b698-f459faf64190',
+    method: 'listed', verified_at: '2026-01-01T00:00:00.000Z',
+  }]);
+  await request('leads/' + id, admin, 200, { name: 'Correct Label Name' }, 'PATCH');
+  const detail = await request('leads/' + id, admin, 200);
+  assert.equal(detail.lead.name, 'Correct Label Name');
+  assert.deepEqual(detail.verification.evidence, []);
+});
+
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
   const { db, request, admin, gestor, first } = await setup(t);
   const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };

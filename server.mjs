@@ -594,6 +594,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           'stage', old.stage, next.stage, next.rep);
         const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
         if (old.artist !== savedSignals.artist || old.segment !== savedSignals.segment ||
+            (old.segment === 'b2b' && old.name !== savedSignals.name) ||
             old.business_type !== savedSignals.business_type || ['artist', 'label'].some(kind =>
               linkedMusicBrainz(old, kind) !== linkedMusicBrainz(savedSignals, kind))) {
           await db.prepare(`DELETE FROM verification_evidence
