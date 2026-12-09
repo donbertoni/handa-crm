@@ -253,6 +253,25 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
 });
 
+test('approved WhatsApp destination must remain valid on the lead', async t => {
+  const { db, request, admin, first } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() { return { body: 'Mensagem', model: 'fixture' }; } },
+  });
+  const { id } = await request('leads', first, 201, { name: 'Phone fixture', country: 'BR', email: 'manual@example.test' });
+  const base = 'sdr/leads/' + id;
+  const { id: key } = await request(base + '/drafts', first, 201, { kind: 'first_contact' });
+  const approve = status => request(base + '/drafts/' + key, admin, status, { action: 'approve', channel: 'whatsapp' }, 'PATCH');
+  await approve(400);
+  db.prepare("UPDATE leads SET phone = ? WHERE id = ?").run('+55 (11) 99999-0000', id);
+  await approve(200);
+  assert.equal((await request(base, first, 200)).drafts[0].destination, '5511999990000');
+  db.prepare("UPDATE leads SET phone = ? WHERE id = ?").run('+55 (11) 99999-0001', id);
+  const [row] = (await request(base, first, 200)).drafts;
+  assert.equal(row.status, 'approved');
+  assert.equal(row.destination, null);
+  await request(base + '/drafts/' + key, first, 200, { action: 'sent' }, 'PATCH');
+});
+
 test('Partners can request and log approved drafts only on their own lead', async t => {
   const { db, request, admin, gestor, first, second } = await setup(t, {
     verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },

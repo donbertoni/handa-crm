@@ -420,11 +420,17 @@ async function showSdr(id) {
     }
     if (row.status !== 'approved') return '';
     const message = encodeURIComponent(signedBody);
-    const url = row.channel === 'email' ? 'mailto:' + encodeURIComponent(row.destination) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message :
-      row.channel === 'whatsapp' ? 'https://wa.me/' + encodeURIComponent(row.destination) + '?text=' + message : null;
+    const email = row.channel === 'email' && row.destination;
+    const phone = row.channel === 'whatsapp' && /^[1-9]\d{7,14}$/.test(row.destination ?? '') && row.destination;
+    const url = email ? 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message :
+      phone ? 'https://wa.me/' + phone + '?text=' + message : null;
     return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>
-      ${url ? `<a class="secondary" href="${e(url)}" target="_blank" rel="noopener noreferrer">${t("Abrir para envio manual")}</a>` :
-        `<button class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>`}
+      <div class="lead-actions">
+        <button type="button" class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>
+        ${url ? `<a class="secondary" href="${e(url)}" target="_blank" rel="noopener noreferrer">${t(phone ? "Abrir no WhatsApp" : "Abrir no e-mail")}</a>` : ''}
+      </div>
+      <textarea class="sdr-copy-fallback" aria-label="${t("Mensagem SDR")}" rows="6" readonly hidden></textarea>
+      <p class="sdr-copy-status" role="status"></p>
       <form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
         <button class="primary" name="action" value="sent">${t("Registrar envio manual")}</button>
         ${isManager() ? `<button class="secondary" name="action" value="discard">${t("Descartar rascunho")}</button>` : ''}${sdrError}</form>`;
@@ -448,6 +454,27 @@ async function showSdr(id) {
         ${row.confirmed_at ? `<p>${t("Liberado para SDR")}</p>` : `<form data-form="sdr-contact" data-id="${id}" data-contact="${e(row.id)}">
           <button class="secondary">${t("Confirmar para uso no SDR")}</button>${sdrError}</form>`}</div>`).join('')}
     </section>` : ''}</div>`);
+}
+
+async function copySdr(button) {
+  const draft = button.closest('.document-item');
+  const fallback = draft.querySelector('.sdr-copy-fallback');
+  const status = draft.querySelector('.sdr-copy-status');
+  const message = button.dataset.message;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(message);
+    copied = true;
+  } catch {
+    fallback.value = message;
+    fallback.hidden = false;
+    fallback.focus();
+    fallback.select();
+    try { copied = document.execCommand('copy'); } catch {}
+  }
+  fallback.hidden = copied;
+  if (copied) button.focus();
+  status.textContent = t(copied ? "Mensagem copiada" : "Não foi possível copiar automaticamente. Copie o texto selecionado.");
 }
 
 const reportColumns = {
@@ -1335,7 +1362,7 @@ document.addEventListener('click', async event => {
   const { action, id, lead } = button.dataset;
   try {
     if (action === 'sdr') { await showSdr(id); return; }
-    if (action === 'sdr-copy') { await navigator.clipboard.writeText(button.dataset.message); return; }
+    if (action === 'sdr-copy') { await copySdr(button); return; }
     if (action === 'filter-segment') {
       state.segment = button.dataset.segment;
       for (const option of button.parentElement.querySelectorAll('button')) {

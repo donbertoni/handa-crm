@@ -274,6 +274,8 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
 .history li small { margin-left: 8px; }
 .history li p { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #toast:not(:empty) { position: fixed; z-index: 2; bottom: 15px; right: 15px; max-width: calc(100vw - 30px); border-radius: 9px; padding: 11px 15px; color: var(--primary-action-fg); background: var(--text); }
+.sdr-copy-status:not(:empty) { width: fit-content; border-radius: 9px; padding: 8px 12px; color: var(--primary-action-fg); background: var(--text); }
+.sdr-copy-fallback:not([hidden]) { width: 100%; }
 @media (max-width: 1490px) {
   .overview.wallet { grid-template-columns: minmax(0, 1fr); }
 }
