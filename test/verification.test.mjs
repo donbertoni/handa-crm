@@ -146,7 +146,7 @@ test('public adapters account for quota and do not substitute for missing ICP me
   await assert.rejects(adapters.youtube.search('Artist', async () => false), /budget/);
 });
 
-test('rights lookup never sends a lead legal name as a fallback', async () => {
+test('rights lookup never sends a B2C lead legal name as a fallback', async () => {
   const requests = [];
   const { musicbrainz } = createVerificationSources({
     request: async input => {
@@ -156,7 +156,6 @@ test('rights lookup never sends a lead legal name as a fallback', async () => {
   });
   const lead = { name: 'Private Legal Name', artist: '', country: 'BR' };
   assert.deepEqual(await musicbrainz.rightsLookup(lead, async () => true), []);
-  assert.deepEqual(await musicbrainz.rightsLookup({ ...lead, segment: 'b2b', business_type: 'label' }, async () => true), []);
   assert.deepEqual(requests, []);
 });
 
@@ -193,7 +192,7 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
   t.after(() => db.close());
   db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep,
     notes, stage, segment, business_type, ipi, icp_score)
-    VALUES (1, 'Label Fixture', 'Label Fixture', '', '', 'BR', '', '', '', '', '', 1, '', 'new', 'b2b', 'label', '00000000099', 74)`);
+    VALUES (1, 'Label Fixture', '', '', '', 'BR', '', '', '', '', '', 1, '', 'new', 'b2b', 'label', '00000000099', 74)`);
   let clock = Date.UTC(2026, 0, 1);
   const requestPaths = [];
   const labelProfile = { ipis: ['00000000005'], isnis: ['0000000107280584'],
