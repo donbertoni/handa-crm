@@ -739,10 +739,11 @@ export function createApp(store, {
         try {
           const data = await withDatabase(async db => {
             const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision, ...await currentWeights(db) } : null;
+            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision,
+              ...await currentWeights(db), instruction: await latestInstruction(db, 'icp') } : null;
           });
           if (!data) continue;
-          const result = await evaluate(data.signals, data.weights);
+          const result = await evaluate(data.signals, data.weights, data.instruction.instruction);
           await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
             icp_scored_at = ?, icp_evidence = ?, icp_formula_version = ?, icp_pending_revision = NULL
             WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)

@@ -67,6 +67,10 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.equal(lead.icp_pending_revision, null);
   assert.equal(requests.length, 1);
   assert.equal((await request('bootstrap', first, 200)).leads.find(row => row.id === id).icp_score, evaluation.score);
+  await request('agent-instructions', admin, 201, { agent: 'icp', instruction: 'Updated fixture guidance' });
+  await request('leads', first, 201, { name: 'Regular pipeline lead', country: 'MX', spotify_monthly_listeners: 9010 });
+  for (let i = 0; i < 25 && !requests.some(row => row.signal.spotifyMonthlyListeners === 9010); i++) await setTimeout(10);
+  assert.equal(requests.find(row => row.signal.spotifyMonthlyListeners === 9010)?.guidance, 'Updated fixture guidance');
   await request('leads', first, 400, { name: 'Replay', country: 'MX', evaluationId: evaluation.evaluationId });
   assert.equal((await request('reports?country=BR', admin, 200)).leads.length, 0);
 
