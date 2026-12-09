@@ -78,6 +78,7 @@ const messages = {
   "Uma resposta já foi registrada.": ["Ya se registró una respuesta.", "A reply has already been logged."],
   "Já existe um rascunho para esta ação.": ["Ya existe un borrador para esta acción.", "A draft already exists for this action."],
   "Não foi possível gerar o rascunho SDR.": ["No se pudo generar el borrador SDR.", "Could not generate the SDR draft."],
+  "Já há uma geração de rascunho SDR em andamento.": ["Ya se está generando un borrador SDR.", "An SDR draft is already being generated."],
   "O perfil do lead mudou. Tente novamente.": ["El perfil del prospecto cambió. Inténtalo de nuevo.", "The lead’s profile changed. Try again."],
   "Aprove o rascunho antes de registrar o envio.": ["Aprueba el borrador antes de registrar el envío.", "Approve the draft before logging the send."],
   "Este rascunho já foi alterado.": ["Este borrador ya se modificó.", "This draft has already changed."],

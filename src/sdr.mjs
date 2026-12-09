@@ -46,7 +46,8 @@ const audit = (db, draft, actor, event, details = null) => db.prepare(
   'INSERT INTO sdr_events (id, draft, actor, event, at, details) VALUES (?, ?, ?, ?, ?, ?)')
   .run(randomUUID(), draft, actor, event, instant(), details == null ? null : JSON.stringify(details));
 
-export function createSdr({ read, write, generate, collect, now = Date.now }) {
+export function createSdr({ read, write, generate, collect, spendPersonal, now = Date.now }) {
+  const generating = new Set();
   let running = false;
   async function config(db) {
     return db.prepare('SELECT sdr_followup_days FROM settings WHERE id = 1').get();
@@ -91,7 +92,25 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
       classification: kind === 'reply' ? classification : null };
   }
   async function draft(id, kind, parent, classification, actor, partner) {
-    const data = await read(db => prepare(db, id, kind, parent, classification, partner));
+    if (!['first_contact', 'follow_up', 'reply'].includes(kind)) bad('Tipo de rascunho inválido.');
+    const request = `${id}:${kind}`;
+    if (generating.has(request)) {
+      if (partner != null) await read(db => getLead(db, id, partner));
+      bad('Já há uma geração de rascunho SDR em andamento.', 409);
+    }
+    generating.add(request);
+    try {
+      return await generateDraft(id, kind, parent, classification, actor, partner);
+    } finally {
+      generating.delete(request);
+    }
+  }
+  async function generateDraft(id, kind, parent, classification, actor, partner) {
+    const data = await (generate && partner != null ? write : read)(async db => {
+      const prepared = await prepare(db, id, kind, parent, classification, partner);
+      if (generate && partner != null && !await spendPersonal(db, { id: partner, role: 'partner' })) bad('Cota diária esgotada.', 429);
+      return prepared;
+    });
     const { lead, country, language, instruction } = data;
     const clean = (value, max) => {
       const result = redactTranscript(text(value, max) ?? '');

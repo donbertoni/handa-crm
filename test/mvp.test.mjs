@@ -309,6 +309,37 @@ test('SDR uses the official Handa offer and does not pass through invented model
   assert.deepEqual(JSON.parse(event.details), { classification: null, knowledgeVersion: 1, instructionVersion: 0 });
 });
 
+test('SDR rejects overlapping generation and shares the Partner chat quota', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  let calls = 0;
+  const { db, request, first, second } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() {
+      calls++;
+      started.resolve();
+      await finish.promise;
+      return { body: 'Fixture' };
+    } },
+  });
+  const lead = async () => (await request('leads', first, 201, { name: 'Artist', country: 'BR' })).id;
+  const one = await lead(), two = await lead();
+  const day = new Date().toISOString().slice(0, 10);
+  db.prepare("INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (3, ?, ?, 299)").run('{"turns":["preserved"]}', day);
+  const generate = (id, cookie, status) => request(`sdr/leads/${id}/drafts`, cookie, status, { kind: 'first_contact' });
+  const inFlight = generate(one, first, 201);
+  try {
+    await started.promise;
+    await generate(one, first, 409);
+    await generate(one, second, 404);
+    await generate(two, first, 429);
+  } finally {
+    finish.resolve();
+    await inFlight;
+  }
+  assert.equal(calls, 1);
+  assert.deepEqual(db.prepare('SELECT transcript, quota_used FROM bdr_chats WHERE owner = 3').get(),
+    { transcript: '{"turns":["preserved"]}', quota_used: 300 });
+});
+
 test('public contacts check robots, spend per fetch, and keep only labeled professional links', async () => {
   const seen = [];
   const collect = createPublicContactCollector({ fetchPage: async url => {

@@ -798,7 +798,7 @@ export function createApp(store, {
   };
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
-  const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft,
+  const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
   const runSdr = () => void sdr.tick().catch(error => console.error('Falha interna: SDR:', error.code ?? error.name));
   const runVerification = () => void verification.tick().catch(error => console.error('Falha interna: verification:', error.code ?? error.name));
