@@ -42,6 +42,14 @@ function inputUrl(input, hosts) {
     return ['https:', 'http:'].includes(url.protocol) && hosts.includes(url.hostname) ? url : null;
   } catch { return null; }
 }
+function youtubeChannel(input) {
+  const url = inputUrl(input, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
+  if (!url || url.username || url.password) return null;
+  const id = url.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];
+  const handle = url.pathname.match(/^\/(@[^/]+)(?:\/|$)/)?.[1];
+  const path = id ? '/channel/' + id : handle ? '/' + handle : url.pathname.match(/^\/(?:c|user)\/[^/]+/)?.[0];
+  return path ? { id, handle, href: 'https://www.youtube.com' + path } : null;
+}
 export function linkedMusicBrainz(subject, kind) {
   const candidates = [...(subject.links ?? '').split(/\s+/), ...(subject.enrichment_sources ?? '').split(/\s+/),
     subject[`musicbrainz_${kind}_source_url`]];
@@ -139,10 +147,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return (result.items ?? []).flatMap(row => candidate('youtube', row.id?.channelId, row.snippet?.title, ytLink(row.id?.channelId)));
       },
       async linked(subject, spend) {
-        const url = inputUrl(subject.youtube_url, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
-        const id = url?.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];
+        const { id, handle } = youtubeChannel(subject.youtube_url) ?? {};
         if (id) return candidate('youtube', id, subject.artist || subject.name, ytLink(id))[0];
-        const handle = url?.pathname.match(/^\/(@[^/]+)(?:\/|$)/)?.[1];
         if (!handle) return null;
         const result = await youtube('channels', { part: 'snippet', forHandle: handle }, spend);
         const item = result.items?.[0];
@@ -208,10 +214,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         if (label.country !== country || normalized(label.type) !== 'publisher' || normalized(label.name) !== normalized(identity.name)) return [];
         const sites = officialWebsites(label);
         const channels = (label.relations ?? []).flatMap(row => {
-          const channel = inputUrl(row.url?.resource, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
-          return channel && !channel.username && !channel.password &&
-            /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/?$/.test(channel.pathname)
-            ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
+          const channel = youtubeChannel(row.url?.resource);
+          return channel ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
         });
         if (!sites.length && !channels.length) return [];
         const url = 'https://musicbrainz.org/label/' + identity.id;

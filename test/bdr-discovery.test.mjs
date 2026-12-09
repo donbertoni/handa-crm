@@ -88,7 +88,7 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
       }
       if (u.pathname.endsWith(publisher)) return Response.json({ name: 'Editorial Sol', country: 'MX', type: 'Publisher',
         ipis: ['00000000123'], relations: [{ type: 'official homepage', url: { resource: 'https://editorial.example/' } },
-          { type: 'social network', url: { resource: linkedPublisherChannel } },
+          { type: 'social network', url: { resource: linkedPublisherChannel + '/videos?view=0' } },
           ...Array.from({ length: 500 }, (_, i) => ({ type: 'publisher', work: { id: String(i) } }))] });
       if (u.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
       assert.equal(u.pathname, '/ws/2/release');
