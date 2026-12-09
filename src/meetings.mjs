@@ -26,7 +26,7 @@ export async function latestInstruction(db, agent) {
 
 export const externalId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
 export const redactTranscript = transcript => transcript
-  .replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu, '[email]')
+  .replace(/(?:[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+|"(?:[^"\\\r\n]|\\[^\r\n])*")@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu, '[email]')
   .replace(/(?<!\d)\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}(?!\d)/gu, '[CPF]')
   .replace(/(?<!\p{N})\+?\(?\d[\s().-]*(?:\d[\s().-]*){7,14}\d(?!\p{N})/gu, '[phone]');
 

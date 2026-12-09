@@ -122,7 +122,7 @@ test('Performance isolates Partner identities and filters period and market', as
 
 test('Fireflies cleanup only runs after the local meeting and audit commit; failures are retried', async t => {
   const key = Buffer.alloc(32, 4).toString('base64');
-  const transcript = 'Discussed guarantees. x@example.test +55 (11) 99123-4567 CPF 123.456.789-09';
+  const transcript = `Discussed guarantees. o'neil+team%test@example.test "quoted name"@example.test +55 (11) 99123-4567 CPF 123.456.789-09`;
   const localized = { 'pt-BR': 'Revisar promessas', es: 'Revisar promesas', en: 'Review promises' };
   const view = { summary: localized, critiques: localized, suggestions: localized, flags: [localized] };
   let store, failures = 0, pulls = 0, auditFails = false, dbAfterDelete;
@@ -137,7 +137,8 @@ test('Fireflies cleanup only runs after the local meeting and audit commit; fail
   };
   const { db, request, admin, gestor, first, second } = await setup(t, {
     firefliesKey: key, fireflies, gemini: { audit: async (redacted, policy) => {
-      assert.doesNotMatch(redacted, /example|99123|789/);
+      assert.doesNotMatch(redacted, /example|o'neil|quoted name|99123|789/);
+      assert.match(redacted, /\[email\] \[email\]/);
       assert.match(policy, /Do not guarantee/);
       if (auditFails) throw new Error('model unavailable');
       return view;
