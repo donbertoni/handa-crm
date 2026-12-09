@@ -7,6 +7,7 @@ const byLabel = new Map(stages.map(([key, label]) => [label, key]));
 const days = (start, end) => Math.max(0, (crmDateMillis(end) - crmDateMillis(start)) / 86400000);
 const average = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const ratio = (converted, total) => total ? converted / total : null;
+const signingPartner = (event, lead) => event.partner ?? lead.commission_rep ?? lead.rep;
 
 function stageEvent(entry) {
   if (entry.to_stage) return { from: entry.from_stage, to: entry.to_stage, at: entry.at, partner: entry.partner_id };
@@ -71,7 +72,7 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
     let approvals = 0, rejections = 0;
     for (const lead of all.values()) {
       const signed = firstSignings.get(lead.id);
-      if (signed && (signed.partner ?? lead.commission_rep ?? lead.rep) === owner.id && inPeriod(signed.at)) {
+      if (signed && signingPartner(signed, lead) === owner.id && inPeriod(signed.at)) {
         signingTimes.push(days(lead.created, signed.at));
       }
       for (const row of entries.get(lead.id) ?? []) {
@@ -103,6 +104,16 @@ export function buildPerformance(data, filters) {
   const intoPeriod = value => day(value) && (!filters.from || day(value) >= filters.from) && (!filters.to || day(value) <= filters.to);
   const leads = new Map(data.leads.filter(lead => marketCode(lead.country) === filters.country).map(lead => [lead.id, lead]));
   const owners = new Set(Array.from(leads.values(), lead => lead.rep));
+  const signings = new Map();
+  for (const entry of data.activity) {
+    const lead = leads.get(entry.lead);
+    const event = lead && stageEvent(entry);
+    if (!event || signings.has(entry.lead) || !hasSignedContract(event.to) || hasSignedContract(event.from)) continue;
+    const partner = signingPartner(event, lead);
+    signings.set(entry.lead, { partner, at: event.at });
+    owners.add(partner);
+  }
+  for (const recovery of data.recoveries) if (leads.has(recovery.lead)) owners.add(recovery.rep);
   const rows = data.partners.filter(partner => owners.has(partner.id)).map(partner => {
     const report = buildReport(data, { ...filters, partner: partner.id });
     const result = report.partners[0];
@@ -112,13 +123,8 @@ export function buildPerformance(data, filters) {
     };
     months.clear();
     for (const lead of report.leads) if (month(lead.created)) open(month(lead.created)).leads++;
-    const signings = new Set();
-    for (const entry of data.activity) {
-      const lead = leads.get(entry.lead);
-      const event = lead && stageEvent(entry);
-      if (!event || signings.has(entry.lead) || !hasSignedContract(event.to) || hasSignedContract(event.from)) continue;
-      signings.add(entry.lead);
-      if ((event.partner ?? lead.commission_rep ?? lead.rep) === partner.id && intoPeriod(event.at)) open(month(event.at)).contracts++;
+    for (const event of signings.values()) {
+      if (event.partner === partner.id && intoPeriod(event.at)) open(month(event.at)).contracts++;
     }
     for (const row of report.recoveries) {
       if (row.status === 'expected' || !intoPeriod(row.recovered)) continue;

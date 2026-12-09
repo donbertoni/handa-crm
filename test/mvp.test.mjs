@@ -155,6 +155,24 @@ test('Performance is staff-only and compares Partners in one enabled market', as
   assert.deepEqual(await request('performance?country=MX', gestor, 200), { country: null, partners: [] });
 });
 
+test('Performance credits signing and recovery Partners after their leads are reassigned', async t => {
+  const { db, request, admin, gestor } = await setup(t);
+  const { reps } = await request('bootstrap', admin, 200);
+  const rep = name => reps.find(row => row.name === name).id;
+  const signed = await request('leads', admin, 201, { name: 'Signed in Brazil', country: 'BR', rep: rep('first'), stage: 'signed' });
+  const recovered = await request('leads', admin, 201, { name: 'Recovered in Brazil', country: 'BR', rep: rep('third'), stage: 'signed' });
+  await request('recoveries', admin, 201, { lead: recovered.id, amount: 10000, status: 'pending', recovered: '2024-02-01' });
+  db.prepare('DELETE FROM activity WHERE lead = ?').run(recovered.id);
+  for (const lead of [signed, recovered]) await request('leads/' + lead.id, admin, 200, { rep: rep('second') }, 'PATCH');
+
+  const { partners } = await request('performance?country=BR', gestor, 200);
+  const metrics = row => [row.name, row.leads, row.contracts, row.recovered, row.commission];
+  assert.deepEqual(partners.map(metrics), [['first', 0, 1, 0, 0], ['second', 2, 0, 0, 0], ['third', 0, 0, 10000, 800]]);
+  assert.equal(partners[0].months[0].contracts, 1);
+  assert.equal(partners[2].months[0].commission, 800);
+  assert.deepEqual((await request('performance?country=MX', gestor, 200)).partners, []);
+});
+
 test('Fireflies cleanup only runs after the local meeting and audit commit; failures are retried', async t => {
   const key = Buffer.alloc(32, 4).toString('base64');
   const transcript = `Discussed guarantees. o'neil+team%test@example.test "quoted name"@example.test +55 (11) 99123-4567 CPF 123.456.789-09`;
