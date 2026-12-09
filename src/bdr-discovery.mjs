@@ -7,7 +7,7 @@ import { latestInstruction } from './meetings.mjs';
 import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
 import { resolveVerification, youtubeDetailUnits } from './verification-sources.mjs';
 
-export const maxDiscoveryCap = 10;
+export const maxDiscoveryCap = 20;
 const iso = ms => new Date(ms).toISOString();
 const dayMs = 86400000;
 const markets = new Intl.DisplayNames(['es'], { type: 'region' });

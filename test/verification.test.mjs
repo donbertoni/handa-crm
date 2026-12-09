@@ -305,7 +305,8 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   await call('bdr/chat', { status: 401 });
   await call('agent/settings', { cookie: a, status: 403 });
   await call('agent/settings', { cookie: a, method: 'PATCH', data: { dailyCap: 0 }, status: 403 });
-  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 11 }, status: 400 });
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 21 }, status: 400 });
+  assert.equal((await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 20 } })).result.discovery.dailyCap, 20);
   assert.equal((await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 3 } })).result.discovery.dailyCap, 3);
   await call('agent/discovery', { method: 'POST', status: 401 });
   await call('agent/discovery', { method: 'POST', authorization: 'Bearer wrong', status: 401 });

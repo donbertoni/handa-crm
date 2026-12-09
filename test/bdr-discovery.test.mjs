@@ -147,7 +147,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
     evaluate, now };
   const agent = createBdrDiscovery(args);
   const anotherWorker = createBdrDiscovery(args);
-  assert.equal((await agent.settings()).dailyCap, 10);
+  assert.equal((await agent.settings()).dailyCap, 20);
   await agent.configure(1);
   await Promise.all([agent.tick(), anotherWorker.tick()]);
   const { runs } = await agent.settings();

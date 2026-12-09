@@ -297,6 +297,50 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
 });
 
+test('staff see daily agent progress, and only Admin can change the targets', async t => {
+  const { db, request, admin, gestor, first } = await setup(t, {
+    verificationAdapters: {}, sdrInterval: 0,
+    gemini: { async draft() { return { body: 'Mensagem', model: 'fixture' }; } },
+  });
+  const goals = async cookie => (await request('bootstrap', cookie, 200)).agentGoals;
+  const defaults = { bdrTarget: 20, sdrTarget: 10, queued: 0, approved: 0, sent: 0 };
+  assert.deepEqual(await goals(admin), defaults);
+  assert.deepEqual(await goals(gestor), defaults);
+  assert.equal(await goals(first), undefined);
+  const update = (cookie, status, body) => request('agent/goals', cookie, status, body, 'PATCH');
+  const targets = { bdrTarget: 15, sdrTarget: 12 };
+  await update(first, 403, targets);
+  await update(gestor, 403, targets);
+  await update(admin, 400, { ...targets, bdrTarget: 21 });
+  await update(admin, 400, { ...targets, sdrTarget: 0 });
+  assert.deepEqual(await update(admin, 200, targets), { ...defaults, ...targets });
+
+  const now = new Date().toISOString(), day = now.slice(0, 10), yesterday = new Date(Date.now() - 86400000).toISOString();
+  const run = db.prepare("INSERT INTO bdr_discovery_runs (id, day, country, started, status, queued) VALUES (?, ?, ?, ?, 'completed', ?)");
+  run.run('today-br', day, 'BR', now, 2);
+  run.run('today-ar', day, 'AR', now, 3);
+  run.run('yesterday', yesterday.slice(0, 10), 'BR', yesterday, 8);
+  const contact = async name => {
+    const { id: leadId } = await request('leads', first, 201, { name, country: 'BR' });
+    const base = 'sdr/leads/' + leadId + '/drafts';
+    const { id } = await request(base, first, 201, { kind: 'first_contact' });
+    return { id, leadId, decide: (cookie, status, action) => request(base + '/' + id, cookie, status, { action, channel: 'copy' }, 'PATCH') };
+  };
+  const sent = await contact('Sent fixture');
+  const approved = await contact('Approved fixture');
+  const past = await contact('Older fixture');
+  await sent.decide(first, 409, 'sent');
+  await sent.decide(gestor, 200, 'approve');
+  await sent.decide(first, 200, 'sent');
+  await approved.decide(gestor, 200, 'approve');
+  await past.decide(gestor, 200, 'approve');
+  await past.decide(first, 200, 'sent');
+  db.prepare("UPDATE sdr_events SET at = ? WHERE draft = ?").run(yesterday, past.id);
+  db.prepare("INSERT INTO sdr_events (id, draft, event, at) VALUES (?, ?, 'approve', ?)").run('duplicate-approve', sent.id, now);
+  assert.deepEqual(await goals(gestor), { ...targets, queued: 5, approved: 2, sent: 1 });
+  assert.equal(await goals(first), undefined);
+});
+
 test('approved WhatsApp destination must remain valid on the lead', async t => {
   const { db, request, admin, first } = await setup(t, {
     verificationAdapters: {}, gemini: { async draft() { return { body: 'Mensagem', model: 'fixture' }; } },

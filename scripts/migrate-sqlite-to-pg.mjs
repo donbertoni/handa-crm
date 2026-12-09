@@ -35,12 +35,13 @@ export const tables = {
   bdr_chats: ['owner', 'transcript', 'quota_day', 'quota_used'],
   ...sdrTables,
   bdr_discovery_config: ['id', 'daily_cap'],
+  agent_daily_goals: ['id', 'bdr_target', 'sdr_target'],
   bdr_discovery_runs: ['id', 'day', 'country', 'started', 'finished', 'status', 'found', 'duplicate', 'below_threshold', 'queued', 'issues', 'explanation_pending'],
   bdr_discovery_pending: ['country', 'identity', 'payload', 'evidence', 'created'],
 };
 
 const nonSerialTables = [...Object.keys(sdrTables), 'prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
-  'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats', 'bdr_discovery_config', 'bdr_discovery_runs', 'bdr_discovery_pending'];
+  'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats', 'bdr_discovery_config', 'agent_daily_goals', 'bdr_discovery_runs', 'bdr_discovery_pending'];
 const snapshotOrder = { agent_sources: 'source', verification_jobs: 'kind, target, source', bdr_chats: 'owner',
   bdr_discovery_pending: 'country, identity', sdr_drafts: 'parent IS NOT NULL, created_at, id', sdr_contact_checks: 'lead, day' };
 const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions', ...nonSerialTables]);

@@ -114,6 +114,21 @@ async function enabledMarkets(db) {
   return row?.enabled_markets ? JSON.parse(row.enabled_markets) : latamMarkets;
 }
 
+async function dailyAgentGoals(db) {
+  const now = new Date();
+  const day = now.toISOString().slice(0, 10);
+  const from = day + 'T00:00:00.000Z';
+  const until = new Date(Date.parse(from) + 86400000).toISOString();
+  const targets = await db.prepare('SELECT bdr_target, sdr_target FROM agent_daily_goals WHERE id = 1').get();
+  const { queued } = await db.prepare('SELECT COALESCE(SUM(queued), 0) AS queued FROM bdr_discovery_runs WHERE day = ?').get(day);
+  const contacts = await db.prepare(`SELECT e.event, COUNT(DISTINCT d.lead) AS total
+    FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft JOIN leads l ON l.id = d.lead
+    WHERE l.is_demo = 0 AND e.event IN ('approve', 'sent') AND e.at >= ? AND e.at < ? GROUP BY e.event`).all(from, until);
+  const count = action => Number(contacts.find(row => row.event === action)?.total ?? 0);
+  return { bdrTarget: targets?.bdr_target ?? maxDiscoveryCap, sdrTarget: targets?.sdr_target ?? 10,
+    queued: Number(queued), approved: count('approve'), sent: count('sent') };
+}
+
 async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
   const result = JSON.parse(snapshot);
   if (result.formulaVersion !== icpFormulaVersion) {
@@ -223,6 +238,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     await db.prepare('UPDATE settings SET enabled_markets = ? WHERE id = 1').run(JSON.stringify(markets));
     return { markets };
   }
+  if (is('PATCH', 'agent/goals')) {
+    if (!manager) forbid();
+    const bdrTarget = integer(input.bdrTarget, maxDiscoveryCap, 'Meta diária do BDR', 1);
+    const sdrTarget = integer(input.sdrTarget, 2147483647, 'Meta diária do SDR', 1);
+    await db.prepare(`INSERT INTO agent_daily_goals (id, bdr_target, sdr_target) VALUES (1, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET bdr_target = excluded.bdr_target, sdr_target = excluded.sdr_target`).run(bdrTarget, sdrTarget);
+    return dailyAgentGoals(db);
+  }
   if (is('GET', 'agent-instructions') || is('POST', 'agent-instructions')) {
     if (!manager) forbid();
     if (method === 'GET') return db.prepare('SELECT agent, version, instruction, created FROM agent_instructions ORDER BY agent, version DESC').all();
@@ -271,6 +294,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
       recoveries: recoveries.map(row => viewRecovery(row, user)),
       commissionTotals,
+      ...(reviewer ? { agentGoals: await dailyAgentGoals(db) } : {}),
       ...await rates(),
     };
   }

@@ -49,9 +49,20 @@ Discovery uses at most a quarter of each daily source budget, and discovery
 plus chat together can use at most half, reserving the rest for verification.
 Only verified Alta (70+) candidates with model-generated reasons enter
 **Sugestões BDR**. If the model is unavailable, discovery stores the study for
-the next run without using a suggestion slot. Admins can lower the overall cap (default 10 per UTC day, 0 pauses
+the next run without using a suggestion slot. Admins can lower the overall cap (default 20 per UTC day, 0 pauses
 discovery) and view market run history in **Configurações**. Admin/Gestor must
 still approve each suggestion.
+
+**Daily agent goals.** The Admin/Gestor dashboard shows today's autonomous BDR
+suggestions queued against a default goal of 20, and distinct SDR contacts logged
+as sent against a goal of 10. Approvals are shown separately and do not count as
+sends. Both counters use UTC to match discovery runs. Admins can edit the targets
+in **Configurações**; a target does not change the discovery cap, override quotas
+or allow automatic sending.
+
+**Render keep-awake.** The separate public GitHub Actions health check requests
+`https://handa-crm.onrender.com/healthz` every ten minutes and can be run manually.
+GitHub schedules can be delayed or dropped, so this does not guarantee uptime.
 
 **B2B ICP (provisional).** B2C keeps its existing ICP v2 formula. B2B uses
 fixed weights: roster size **25%** (50 artists), catalogue **25%** (500 tracks,

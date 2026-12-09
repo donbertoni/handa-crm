@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS bdr_chats (
 CREATE TABLE IF NOT EXISTS bdr_discovery_config (
   id INTEGER PRIMARY KEY CHECK (id = 1), daily_cap INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_daily_goals (
+  id INTEGER PRIMARY KEY CHECK (id = 1), bdr_target INTEGER NOT NULL, sdr_target INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS bdr_discovery_runs (
   id TEXT PRIMARY KEY, day TEXT NOT NULL, country TEXT NOT NULL, started TEXT NOT NULL,
   finished TEXT, status TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0, duplicate INTEGER NOT NULL DEFAULT 0,

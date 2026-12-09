@@ -156,6 +156,7 @@ function dashboard() {
       ${stat(t("Contratos assinados"), number.format(signed), t("Leads com contrato ou em etapa posterior"), 'check')}
       ${stat(t("Taxa de conversão"), conversion, t("Contratos assinados / total de leads"), 'trend')}
     </div>
+    ${isManager() && state.data.agentGoals ? dailyAgentGoals(state.data.agentGoals) : ''}
     ${followUps()}
     <div class="grid overview">
       <section class="panel"><div class="panel-heading"><div><h2>${t("Leads por etapa")}</h2><p>${t("Distribuição em todo o funil comercial.")}</p></div><button class="secondary" data-page="funnel">${t("Ver funil")} ${icon('arrow')}</button></div>
@@ -170,6 +171,15 @@ function dashboard() {
         return `<article class="rep-row"><div class="person"><span class="avatar">${e(initials(rep.name))}</span><strong>${e(rep.name)}</strong></div><dl><div><dt>${t("Previsto")}</dt><dd>${money(sum('expected'))}</dd></div><div><dt>${t("A receber")}</dt><dd>${money(sum('pending'))}</dd></div><div><dt>${t("Pago")}</dt><dd>${money(sum('paid'))}</dd></div></dl></article>`;
       }).join('')}</div></section>
     </div>`;
+}
+
+function dailyAgentGoals({ bdrTarget, sdrTarget, queued, approved, sent }) {
+  return `<section class="panel document-section"><h2>${t("Metas diárias dos agentes")}</h2>
+    <p>${t("Progresso de hoje (UTC)")}</p>
+    <ul><li>${e(t("BDR: {count} de {target} sugestões colocadas na fila", { count: number.format(queued), target: number.format(bdrTarget) }))}</li>
+    <li>${e(t("SDR: {count} de {target} contatos com envio registrado", { count: number.format(sent), target: number.format(sdrTarget) }))}</li>
+    <li>${e(t("Contatos com aprovação hoje: {count}", { count: number.format(approved) }))}</li></ul>
+    <p>${t("O SDR exige aprovação humana. O envio é sempre manual.")}</p></section>`;
 }
 
 const segments = [['b2c', 'B2C'], ['b2b', 'B2B']];
@@ -919,7 +929,13 @@ function discoverySettings({ dailyCap, maxCap, runs }) {
 const agentLabels = { icp: 'Avaliador ICP', meeting: 'Auditor de reuniões' };
 function agentSettings() {
   const config = state.fireflies ?? {};
-  return `<section class="panel document-section"><h2>${t("Agente SDR")}</h2>
+  const goals = state.data.agentGoals;
+  return (goals ? `<section class="panel document-section"><h2>${t("Metas diárias dos agentes")}</h2>
+    <form data-form="agent-goals">${field('bdrTarget', t("Meta diária do BDR"), goals.bdrTarget, 'number',
+      `min="1" max="${e(state.verificationStatus?.discovery?.maxCap ?? goals.bdrTarget)}" step="1" required`)}
+    ${field('sdrTarget', t("Meta diária do SDR"), goals.sdrTarget, 'number', 'min="1" max="2147483647" step="1" required')}
+    <button class="secondary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form></section>` : '') +
+    `<section class="panel document-section"><h2>${t("Agente SDR")}</h2>
     <form data-form="sdr-settings">${field('days', t("Dias até o acompanhamento SDR"), state.sdrSettings?.sdr_followup_days ?? 4, 'number', 'min="1" max="60" step="1" required')}
       <button class="secondary">${t("Salvar configuração")}</button>${sdrError}</form></section>
     <section class="panel document-section"><h2>Fireflies</h2>
@@ -1587,6 +1603,11 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'sdr-settings') {
       state.sdrSettings = await api('sdr/settings', 'PATCH', { days: Number(data.days) });
+      render();
+      return;
+    }
+    if (key === 'agent-goals') {
+      state.data.agentGoals = await api('agent/goals', 'PATCH', { bdrTarget: Number(data.bdrTarget), sdrTarget: Number(data.sdrTarget) });
       render();
       return;
     }
