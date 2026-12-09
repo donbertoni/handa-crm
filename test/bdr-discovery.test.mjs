@@ -188,6 +188,40 @@ test('market searches get quota before studies and budget-only skips can retry t
   assert.equal((await agent.settings()).runs.length, 3);
 });
 
+test('MusicBrainz-only discoveries study linked channels in order and keep the most followed within budget', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const requests = [];
+  const channelUrl = id => 'https://www.youtube.com/channel/' + id;
+  const artist = { id: 'mb', name: 'Linked Musician', country: 'BR', url: 'https://musicbrainz.org/artist/mb' };
+  const adapters = {
+    youtube: { available: true, discover: async () => [], linked: ({ youtube_url: url }) => ({ id: url.split('/').at(-1), url }),
+      async fetch({ id, url }, spend) {
+        if (!await spend('youtube', 1)) throw Error('budget');
+        requests.push(id);
+        return [{ field: 'youtube_views', value: 2_000_000_000, url, method: 'measured' },
+          { field: 'youtube_subscribers', value: id === 'first' ? 20_000 : 100_000, url, method: 'measured' }];
+      } },
+    musicbrainz: { available: true, discover: async () => [artist],
+      artistProfile: async () => ({ youtube: ['first', 'best', 'over-budget'].map(channelUrl) }),
+      fetch: async () => [{ field: 'catalog_start_year', value: 2005, url: artist.url, method: 'measured' }] },
+  };
+  const read = fn => fn(db);
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now });
+  await verification.configure('youtube', true, 8);
+  const agent = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights,
+    evaluate: async (signals, weights) => ({ ...scoringResult(signals, weights), model: 'gemini-mock' }), enabledMarkets: () => ['BR'], now });
+  await agent.tick();
+  assert.deepEqual(requests, ['first', 'best']);
+  const { id, payload } = db.prepare('SELECT id, payload FROM bdr_candidates').get();
+  assert.equal(JSON.parse(payload).youtube_url, channelUrl('best'));
+  const { evidence } = await getVerification(db, 'bdr', id);
+  assert.equal(evidence.find(row => row.field === 'youtube_views').url, channelUrl('best'));
+  assert.equal(evidence.find(row => row.field === 'catalog_start_year').url, artist.url);
+});
+
 test('YouTube discovery only returns the artist’s own plausible channel', async () => {
   const rows = [
     ['topic', 'Ana Luz - Topic', 'Song title'],

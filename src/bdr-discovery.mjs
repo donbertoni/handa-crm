@@ -34,7 +34,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     const channels = profiles.filter(row => row.source === 'youtube');
     const catalogs = profiles.filter(row => row.source === 'musicbrainz');
     let youtube = channels.length === 1 ? channels[0] : null;
-    let musicbrainz, catalogProfile;
+    let musicbrainz, catalogProfile, youtubeMetrics;
     if (sources.includes('musicbrainz') && catalogs.length <= 1) {
       const adapter = adapters.musicbrainz;
       try {
@@ -42,13 +42,30 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         if (artist && (!artist.country || artist.country === draft.country) && publicUrl(artist.url)) {
           catalogProfile = await adapter.artistProfile(artist, spend);
           const links = new Map();
+          let bestSubscribers = -1;
           if (sources.includes('youtube')) {
+            const youtubeAdapter = adapters.youtube;
             for (const youtube_url of catalogProfile.youtube) {
-              const channel = await adapters.youtube.linked({ ...draft, youtube_url }, spend);
-              if (channel) links.set(channel.id, channel);
+              try {
+                const channel = await youtubeAdapter.linked({ ...draft, youtube_url }, spend);
+                if (!channel || links.has(channel.id)) continue;
+                links.set(channel.id, channel);
+                if (channels.length) continue;
+                const metrics = await youtubeAdapter.fetch(channel, spend);
+                const country = metrics.find(item => item.field === 'artist_country')?.value;
+                if (!metrics.length || (country && country !== draft.country)) continue;
+                const subscribers = metrics.find(item => item.field === 'youtube_subscribers')?.value ?? 0;
+                if (subscribers > bestSubscribers) {
+                  bestSubscribers = subscribers;
+                  youtube = channel;
+                  youtubeMetrics = metrics;
+                }
+              } catch (error) {
+                counts.issues++;
+                if (error.message === 'budget') break;
+              }
             }
           }
-          if (channels.length === 0 && links.size === 1) youtube = links.values().next().value;
           if (channels.length > 1) {
             const matched = channels.filter(channel => links.has(channel.id));
             if (matched.length === 1) youtube = matched[0];
@@ -57,7 +74,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         }
       } catch { counts.issues++; }
     }
-    return { youtube, musicbrainz, catalogProfile };
+    return { youtube, musicbrainz, catalogProfile, youtubeMetrics };
   }
 
   async function study(country, profiles, sources, counts) {
@@ -71,7 +88,8 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         const identity = ['youtube', 'musicbrainz'].includes(source) ? identities[source] :
           (await resolveVerification(adapter, draft, spend)).identity;
         if (!identity || !publicUrl(identity.url)) continue;
-        const metrics = await adapter.fetch(identity, spend, source === 'musicbrainz' ? identities.catalogProfile : undefined);
+        const metrics = (source === 'youtube' ? identities.youtubeMetrics : undefined) ??
+          await adapter.fetch(identity, spend, source === 'musicbrainz' ? identities.catalogProfile : undefined);
         const statedCountry = identity.country ?? metrics.find(item => item.field === 'artist_country')?.value;
         if (statedCountry && statedCountry !== country) continue;
         if (identity.country && !metrics.some(item => item.field === 'artist_country')) {
