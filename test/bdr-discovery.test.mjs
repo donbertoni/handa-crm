@@ -74,10 +74,14 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
       if (u.pathname === '/ws/2/artist') return Response.json({ artists: [] });
       if (u.pathname === '/ws/2/label') {
         const query = u.searchParams.get('query');
-        if (query === 'type:publisher AND country:MX') return Response.json({ labels: [
-          { id: major, name: 'Sony Music Publishing México', country: 'MX', type: 'Publisher' },
+        if (query === 'type:publisher AND country:MX') return Response.json({ count: 8, labels: u.searchParams.get('offset') === '6' ? [
           { id: publisher, name: 'Editorial Sol', country: 'MX', type: 'Publisher' },
           { id: label, name: 'Not a Publisher', country: 'MX', type: 'Original Production' },
+        ] : [
+          { id: major, name: 'Sony Music Publishing México', country: 'MX', type: 'Publisher' },
+          { id: major.slice(0, -1) + 'f', name: 'Previously Seen Publisher', country: 'MX', type: 'Publisher' },
+          ...Array.from({ length: 4 }, (_, i) => ({ id: major.slice(0, -1) + i,
+            name: 'Warner Chappell Affiliate ' + i, country: 'MX', type: 'Publisher' })),
         ] });
         if (query.startsWith('type:')) return Response.json({ labels: [] });
         return Response.json({ labels: [{ id: label, name: 'Brazilian Records', country: 'BR' }] });
@@ -98,6 +102,8 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
   ] : discoverYouTube(input, spend);
   const read = fn => fn(db), write = read;
   const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const seen = await ingestBdr(db, { items: [{ name: 'Previously Seen Publisher', country: 'MX', segment: 'b2b',
+    business_type: 'catalog_owner' }] }, ['MX'], currentWeights());
   const verification = createVerification({ read, write, adapters, currentWeights, now });
   const discovery = createBdrDiscovery({ read, write, adapters, verification, currentWeights, now,
     enabledMarkets: async () => ['MX', 'BR'],
@@ -105,7 +111,7 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
   });
   await discovery.configure(1);
   await discovery.tick();
-  const [result] = db.prepare('SELECT * FROM bdr_candidates').all();
+  const [result] = db.prepare('SELECT * FROM bdr_candidates WHERE id <> ?').all(seen.items[0].id);
   const payload = JSON.parse(result.payload);
   assert.equal(payload.name, 'Editorial Sol');
   assert.equal(payload.publisher_profile, 'publisher');
@@ -116,7 +122,9 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
   assert.equal(JSON.parse(result.evaluation).score, 95);
   assert.ok((await getVerification(db, 'bdr', result.id)).evidence.some(row => row.field === 'official_website'));
   assert.ok(requests.some(u => u.pathname.endsWith(label)));
+  assert.ok(requests.some(u => u.pathname === '/ws/2/label' && u.searchParams.get('offset') === '6'));
   assert.ok(!requests.some(u => u.pathname.endsWith(major)));
+  assert.ok(!requests.some(u => u.pathname.endsWith(major.slice(0, -1) + 'f')));
   assert.equal((await discovery.settings()).runs.reduce((total, row) => total + row.queued, 0), 1);
 });
 

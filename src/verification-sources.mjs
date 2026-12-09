@@ -185,8 +185,20 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           .map(identity => ({ ...identity, country })));
       },
       async discoverPublishers({ country }, spend) {
-        const result = await musicbrainz('label', { query: 'type:publisher AND country:' + country, limit: 6 }, spend);
-        return (result.labels ?? []).filter(row => row.country === country && normalized(row.type) === 'publisher' && musicbrainzId.test(row.id))
+        const params = { query: 'type:publisher AND country:' + country, limit: 6 };
+        const first = await musicbrainz('label', params, spend);
+        const labels = [...(first.labels ?? [])];
+        const additionalPages = Math.ceil(first.count / params.limit) - 1;
+        if (additionalPages > 0) {
+          const page = 1 + Math.floor(now() / 86400000) % additionalPages;
+          try {
+            const next = await musicbrainz('label', { ...params, offset: page * params.limit }, spend);
+            labels.push(...(next.labels ?? []));
+          } catch (error) {
+            if (error.message !== 'budget') throw error;
+          }
+        }
+        return labels.filter(row => row.country === country && normalized(row.type) === 'publisher' && musicbrainzId.test(row.id))
           .flatMap(row => candidate('musicbrainz', row.id, row.name, 'https://musicbrainz.org/label/' + row.id))
           .map(identity => ({ ...identity, segment: 'b2b', business_type: 'catalog_owner', publisher_profile: 'publisher' }));
       },
