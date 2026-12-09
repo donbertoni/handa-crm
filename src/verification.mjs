@@ -85,6 +85,21 @@ export function createVerification({ read, write, adapters, currentWeights, with
   async function config(db, source) {
     return await db.prepare('SELECT * FROM agent_sources WHERE source = ?').get(source) ?? defaultSource(source);
   }
+  async function personalUsage(db, user, day) {
+    const usage = await db.prepare('SELECT quota_day, quota_used FROM bdr_chats WHERE owner = ?').get(user.id);
+    return usage?.quota_day === day ? usage.quota_used : 0;
+  }
+  const personalLimit = user => chatQuota[user.role === 'partner' ? 'partner' : 'staff'];
+  const savePersonalUsage = (db, user, day, used) => db.prepare(`INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (?, ?, ?, ?)
+    ON CONFLICT (owner) DO UPDATE SET quota_day = excluded.quota_day, quota_used = excluded.quota_used`)
+    .run(user.id, '{"turns":[],"candidates":[],"result":null}', day, used);
+  async function spendPersonal(db, user) {
+    const day = iso(now()).slice(0, 10);
+    const used = await personalUsage(db, user, day);
+    if (used >= personalLimit(user)) return false;
+    await savePersonalUsage(db, user, day, used + 1);
+    return true;
+  }
   async function spend(source, units, user, detailUnits = 0, discovery = false) {
     return write(async db => {
       const row = await config(db, source);
@@ -98,19 +113,14 @@ export function createVerification({ read, write, adapters, currentWeights, with
       if (discovery && discoveryUsed + required > Math.floor(row.budget / 4)) return false;
       let personal = 0;
       if (user) {
-        const usage = await db.prepare('SELECT quota_day, quota_used FROM bdr_chats WHERE owner = ?').get(user.id);
-        personal = usage?.quota_day === day ? usage.quota_used : 0;
-        if (personal + required > chatQuota[user.role === 'partner' ? 'partner' : 'staff']) return false;
+        personal = await personalUsage(db, user, day);
+        if (personal + required > personalLimit(user)) return false;
       }
       await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used, chat_used, discovery_used) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used, chat_used = excluded.chat_used,
         discovery_used = excluded.discovery_used`)
         .run(source, row.enabled, row.budget, day, used + units, chatUsed + (user ? units : 0), discoveryUsed + (discovery ? units : 0));
-      if (user) {
-        await db.prepare(`INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (?, ?, ?, ?)
-          ON CONFLICT (owner) DO UPDATE SET quota_day = excluded.quota_day, quota_used = excluded.quota_used`)
-          .run(user.id, '{"turns":[],"candidates":[],"result":null}', day, personal + units);
-      }
+      if (user) await savePersonalUsage(db, user, day, personal + units);
       return true;
     });
   }
@@ -266,6 +276,6 @@ export function createVerification({ read, write, adapters, currentWeights, with
       return true;
     } finally { running = false; }
   }
-  return { spend, spendDiscovery: (source, units, detailUnits) => spend(source, units, null, detailUnits, true),
+  return { spend, spendPersonal, spendDiscovery: (source, units, detailUnits) => spend(source, units, null, detailUnits, true),
     settings, configure, activeSources, enqueueLead, tick };
 }

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -798,7 +798,7 @@ export function createApp(store, {
   };
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
-  const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft,
+  const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
   const runSdr = () => void sdr.tick().catch(error => console.error('Falha interna: SDR:', error.code ?? error.name));
   const runVerification = () => void verification.tick().catch(error => console.error('Falha interna: verification:', error.code ?? error.name));
@@ -1171,7 +1171,16 @@ export function createApp(store, {
       if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
       if (path === '/onboarding') res.setHeader('Content-Security-Policy', securityHeaders['Content-Security-Policy'] + '; frame-src blob:');
       const bytes = await readFile(typeof staticRoot === 'string' ? resolve(staticRoot, file[0]) : new URL(file[0], staticRoot));
-      res.writeHead(200, { 'Content-Type': file[1], 'Content-Length': bytes.length });
+      const etag = '"' + createHash('sha256').update(bytes).digest('base64url') + '"';
+      const validators = { 'Cache-Control': 'no-cache', ETag: etag };
+      if (req.headers['if-none-match']?.split(',').some(tag => {
+        const candidate = tag.trim().replace(/^W\//, '');
+        return candidate === '*' || candidate === etag;
+      })) {
+        res.writeHead(304, validators);
+        return res.end();
+      }
+      res.writeHead(200, { ...validators, 'Content-Type': file[1], 'Content-Length': bytes.length });
       res.end(method === 'HEAD' ? undefined : bytes);
     } catch (error) {
       if (!(error instanceof HttpError)) console.error('Falha interna:', ...(operation ? [operation] : []), error.code ?? error.name);

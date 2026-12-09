@@ -1,4 +1,4 @@
-import { audienceFields, canReview, commission, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, commission, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -37,7 +37,7 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
 const scoreFilters = { icpFilter: '', icpMinimum: '', icpSort: -1 };
-const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', segment: '', ...scoreFilters };
+const state = { page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '', ...scoreFilters };
 let navigation = 0;
 
 const paths = {
@@ -48,6 +48,7 @@ const paths = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.7 2.5-2 .9-2.4-.7-2 3.5 1.9 1.7v2.2l-1.9 1.7 2 3.5 2.4-.7 2 .9L9 21h6l.7-2.5 2-.9 2.4.7 2-3.5-1.9-1.7v-2.2l1.9-1.7-2-3.5-2.4.7-2-.9L15 3z"/>',
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
+  sdr: '<path d="M4 5h16v12H8l-4 3zM8 9h8m-8 4h5"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
   prospecting: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
   performance: '<path d="M4 19V5m0 14h16M8 15l4-5 4 2 4-6"/>',
@@ -111,7 +112,7 @@ async function api(path, method = 'GET', body, contentType = 'application/json')
 function pages() {
   return isManager() ? [
     ['dashboard', t("Visão geral")], ['prospecting', t("Prospecção inicial")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
-    ['approvals', t("Aprovações")], ['reports', t("Relatórios")], ['performance', t("Performance")], ['alerts', t("Alertas")],
+    ['sdr', t("Agente SDR")], ['approvals', t("Aprovações")], ['reports', t("Relatórios")], ['performance', t("Performance")], ['alerts', t("Alertas")],
     ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")], ['documents', t("Documentação")],
     ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
   ] : [['funnel', t("Meu funil")], ['prospecting', t("Prospecção inicial")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['documents', t("Documentação")]];
@@ -132,7 +133,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, prospecting, leads, wallet, approvals, reports, performance, alerts, settings, icp: icpPage, documents, users, import: importPage })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, prospecting, leads, wallet, sdr: sdrPage, approvals, reports, performance, alerts, settings, icp: icpPage, documents, users, import: importPage })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -176,14 +177,29 @@ const segmentChoices = () => [['', t("Todos os segmentos")], ...segments];
 const businessTypes = [['label', 'Gravadora'], ['distributor', 'Distribuidora'], ['catalog_owner', 'Titular de catálogo / editora'], ['music_fund', 'Fundo musical']];
 const segmentBadge = row => `<span class="pill">${row.segment === 'b2b' ? 'B2B' : 'B2C'}</span>`;
 
+function segmentSwitch() {
+  return `<div class="segment-switch" role="group" aria-label="${t("Segmento")}">
+    ${[['', t("Todos")], ['b2c', t("B2C (individuais)")], ['b2b', t("B2B (corporativos)")]].map(([segment, label]) =>
+      `<button type="button" class="secondary" data-action="filter-segment" data-segment="${segment}" aria-pressed="${state.segment === segment}">${e(label)}</button>`).join('')}
+  </div>`;
+}
+
+const genreKey = genre => genre?.trim().toLocaleLowerCase(locale) ?? '';
+
 function filters(board = false) {
+  const genres = new Map();
+  for (const { genre } of state.data.leads) {
+    const key = genreKey(genre);
+    if (key && !genres.has(key)) genres.set(key, genre.trim());
+  }
+  const genreChoices = [...genres].sort((a, b) => a[1].localeCompare(b[1], locale));
+  if (state.genre && !genres.has(state.genre)) state.genre = '';
   return `<div class="filters">
     <label class="search">${icon('search')}<input id="search" type="search" value="${e(state.search)}" placeholder="${t("Buscar por artista, IPI, sociedade ou contato")}" aria-label="${t("Buscar leads")}"></label>
     ${board ? '' : `<select id="stage-filter" aria-label="${t("Filtrar por etapa")}">${options([['', t("Todas as etapas")], ...translated(stages)], state.stage)}</select>`}
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
-    <select id="segment-filter" aria-label="${t("Segmento")}">${options(segmentChoices(), state.segment)}</select>
     <select id="country-filter" aria-label="${t("Filtrar por país")}">${options([['', t("Todos os países")], ...countries()], state.country)}</select>
-    <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
+    <select id="genre-filter" aria-label="${t("Gênero")}">${options([['', t("Todos os gêneros")], ...genreChoices], state.genre)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
     <select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
       ...Object.entries(icpBands).map(([key, label]) => [key, t(label) + (icpRanges[key] ? ' · ' + icpRanges[key] : '')])], state.icpFilter)}</select>
@@ -207,7 +223,7 @@ function matching(board = false) {
   const query = normalizeSearch(state.search);
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, countryName(l.country), l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
-    (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
+    (!state.tier || l.tier === state.tier) && (!state.genre || genreKey(l.genre) === state.genre) &&
     (!state.country || marketCode(l.country) === state.country) && (!state.segment || (l.segment ?? 'b2c') === state.segment) &&
     (!state.icpFilter || icpBand(l) === state.icpFilter) &&
     (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
@@ -230,7 +246,7 @@ function followUps() {
 function leads() {
   const actions = isAdmin() ? `<div class="lead-actions">${addLead()}<button class="secondary" data-page="import">${t("Importar leads")}</button></div>` : addLead();
   return title(t("Relacionamento"), isManager() ? t("Leads") : t("Meus leads"), t("Organize os contatos e acompanhe o histórico de cada artista."), actions) +
-    (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
+    segmentSwitch() + (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
 }
 
 function leadResults() {
@@ -240,15 +256,13 @@ function leadResults() {
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
   <th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small></td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
-const rankLabel = lead => lead.spreadsheet_rank ? `<small>${t("Classificação na planilha")}: ${e(lead.spreadsheet_rank)}</small>` : '';
-
 function funnel() {
   return title(t("Relacionamento"), isManager() ? t("Funil comercial") : t("Meu funil"), t("Acompanhe cada artista da prospecção ao pagamento da comissão."), addLead()) +
-    (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="${t("Etapas do funil")}">${boardResults()}</div>`;
+    segmentSwitch() + (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="${t("Etapas do funil")}">${boardResults()}</div>`;
 }
 
 const canMove = lead => canEdit() && (isAdmin() || (!hasSignedContract(lead.stage) && lead.signing_status !== 'pending'));
@@ -266,7 +280,7 @@ function boardResults() {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
       ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}
-        ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([countryName(l.country), l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
+        ${signingBadge(l)}${icpBadge(l)}<small>${e([countryName(l.country), l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
         ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
         ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
     </section>`;
@@ -358,7 +372,8 @@ function approvals() {
 }
 
 const draftKinds = { first_contact: 'Primeiro contato SDR', follow_up: 'Acompanhamento SDR', reply: 'Resposta SDR' };
-const draftStates = { draft: 'Aguardando aprovação', approved: 'Rascunho aprovado', discarded: 'Rascunho descartado', sent: 'Envio registrado' };
+const draftStates = { draft: 'Aguardando aprovação', approved: 'Rascunho aprovado', discarded: 'Rascunho descartado',
+  superseded: 'Rascunho substituído pela resposta', sent: 'Envio registrado', reply_logged: 'Resposta registrada' };
 const replyClasses = { interested: 'Interessado', not_now: 'Agora não', no: 'Não interessado' };
 const sdrBase = id => 'sdr/leads/' + id;
 const sdrError = '<p class="form-error" role="alert"></p>';
@@ -366,6 +381,20 @@ function sdrQueue() {
   return `<section class="panel document-section"><h2>${t("Fila de aprovação SDR")}</h2>
     ${(state.sdrQueue ?? []).map(row => `<p><button class="text-button" data-action="sdr" data-id="${row.lead}">${e(row.name)}</button>
       · ${t(draftKinds[row.kind])} · ${t(draftStates[row.status])} · ${e(row.subject)}</p>`).join('') || empty(t("Nenhum rascunho SDR na fila."))}</section>`;
+}
+function sdrLeadChoices(query = '') {
+  const filter = normalizeSearch(query);
+  return [['', t("Selecione um lead")], ...state.data.leads
+    .filter(lead => [lead.artist, lead.name].some(name => normalizeSearch(name).includes(filter)))
+    .map(lead => [lead.id, lead.artist || lead.name]).sort((a, b) => a[1].localeCompare(b[1], locale))];
+}
+function sdrPage() {
+  return title(t("Relacionamento"), t("Agente SDR"), t("Nada é enviado automaticamente. Revise e aprove cada rascunho.")) +
+    `<section class="panel document-section"><form class="form-grid" data-form="sdr-quick">
+      <label class="field">${t("Buscar leads")}<input id="sdr-search" type="search"></label>
+      ${select('lead', t("Lead"), sdrLeadChoices(), '', 'required')}
+      <button class="primary">${t("Gerar primeiro contato")}</button>${sdrError}
+    </form></section>` + sdrQueue();
 }
 async function showSdr(id) {
   const { drafts, contacts, events } = await api(sdrBase(id));
@@ -375,28 +404,33 @@ async function showSdr(id) {
   const followUp = drafts.some(row => row.kind === 'follow_up');
   const form = (kind, label, parent = '', extra = '') => `<form class="form-grid" data-form="sdr-generate" data-id="${id}">
     <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="parent" value="${e(parent)}">
-    ${extra}<button class="secondary">${t(label)}</button>${sdrError}</form>`;
+    ${extra}<button class="${kind === 'first_contact' ? 'primary' : 'secondary'}">${t(label)}</button>${sdrError}</form>`;
   const controls = row => {
-    if (row.status === 'draft') return `<form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
+    const signedBody = [row.body, row.signature].filter(Boolean).join('\n\n');
+    if (row.status === 'draft') {
+      if (!isManager()) return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>`;
+      return `<form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
       ${field('subject', t("Assunto SDR"), row.subject, 'text', 'maxlength="160" required')}
       ${textarea('body', t("Mensagem SDR"), row.body, 5000)}
+      <p class="meeting-transcript">${e(row.signature)}</p>
       ${select('channel', t("Canal SDR"), [['copy', t("Copiar mensagem")], ['email', t("E-mail")], ['whatsapp', 'WhatsApp']], 'copy')}
       <div class="lead-actions"><button class="secondary" name="action" value="edit">${t("Salvar edição")}</button>
       <button class="primary" name="action" value="approve">${t("Aprovar rascunho")}</button>
       <button class="secondary" formnovalidate name="action" value="discard">${t("Descartar rascunho")}</button></div>${sdrError}</form>`;
+    }
     if (row.status !== 'approved') return '';
-    const message = encodeURIComponent(row.body);
+    const message = encodeURIComponent(signedBody);
     const url = row.channel === 'email' ? 'mailto:' + encodeURIComponent(row.destination) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message :
       row.channel === 'whatsapp' ? 'https://wa.me/' + encodeURIComponent(row.destination) + '?text=' + message : null;
-    return `<p>${e(row.subject)}</p><p>${e(row.body)}</p>
+    return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>
       ${url ? `<a class="secondary" href="${e(url)}" target="_blank" rel="noopener noreferrer">${t("Abrir para envio manual")}</a>` :
-        `<button class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + row.body)}">${t("Copiar mensagem")}</button>`}
+        `<button class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>`}
       <form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
         <button class="primary" name="action" value="sent">${t("Registrar envio manual")}</button>
-        <button class="secondary" name="action" value="discard">${t("Descartar rascunho")}</button>${sdrError}</form>`;
+        ${isManager() ? `<button class="secondary" name="action" value="discard">${t("Descartar rascunho")}</button>` : ''}${sdrError}</form>`;
   };
   showDialog(t("Agente SDR"), `<div class="form-content">
-    <p>${t("Nada é enviado automaticamente. Revise e aprove cada rascunho.")}</p>
+    <p>${isManager() ? t("Nada é enviado automaticamente. Revise e aprove cada rascunho.") : t("A equipe precisa aprovar o rascunho antes do envio manual.")}</p>
     ${!active ? form('first_contact', 'Gerar primeiro contato') : ''}
     ${sent && !reply && !followUp ? form('follow_up', 'Gerar acompanhamento', sent.id) : ''}
     ${sent && !reply ? form('reply', 'Registrar resposta e criar rascunho', sent.id, select('classification', t("Classificação da resposta"), translated(Object.entries(replyClasses)), 'interested')) : ''}
@@ -406,14 +440,14 @@ async function showSdr(id) {
       ${controls(row)}
       <details><summary>${t("Histórico SDR")}</summary><ul>${events.filter(event => event.draft === row.id).map(event =>
         `<li>${t(({ generated: 'Rascunho gerado', edit: 'Rascunho editado', approve: 'Rascunho aprovado', discard: 'Rascunho descartado',
-          sent: 'Envio registrado', reply_logged: 'Resposta registrada' })[event.event])} · ${e(at(event.at))}${event.actor ? ' · ' + e(event.actor_name ?? event.actor) : ''}</li>`).join('')}</ul></details></section>`).join('')}
-    <section class="document-item"><h3>${t("Contatos profissionais públicos")}</h3>
+          superseded: 'Rascunho substituído pela resposta', sent: 'Envio registrado', reply_logged: 'Resposta registrada' })[event.event])} · ${e(at(event.at))}${event.actor ? ' · ' + e(event.actor_name ?? event.actor) : ''}</li>`).join('')}</ul></details></section>`).join('')}
+    ${isManager() ? `<section class="document-item"><h3>${t("Contatos profissionais públicos")}</h3>
       <form data-form="sdr-public" data-id="${id}"><button class="secondary">${t("Consultar fontes oficiais")}</button>${sdrError}</form>
       ${contacts.map(row => `<div><p>${e(row.value)} · ${t("Publicado publicamente")} · ${e(date(row.listed_at.slice(0, 10)))}
         · <a href="${e(publicUrl(row.source_url))}" target="_blank" rel="noopener noreferrer">${t("Fonte")}</a></p>
         ${row.confirmed_at ? `<p>${t("Liberado para SDR")}</p>` : `<form data-form="sdr-contact" data-id="${id}" data-contact="${e(row.id)}">
           <button class="secondary">${t("Confirmar para uso no SDR")}</button>${sdrError}</form>`}</div>`).join('')}
-    </section></div>`);
+    </section>` : ''}</div>`);
 }
 
 const reportColumns = {
@@ -943,10 +977,10 @@ async function readDocumentFile(file) {
 function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
-  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', segment: '',
+  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
     prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
-    performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null });
+    performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null, sdrQueue: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -1137,9 +1171,9 @@ async function showDetail(id) {
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
+    <button class="primary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>
     ${signingButton(lead)}
     <button class="secondary" data-action="meetings" data-id="${id}">${t("Reuniões")}</button>
-    ${isManager() ? `<button class="secondary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>` : ''}
     ${lead.icp_reasons ? `<button class="secondary" data-action="icp-explain" data-id="${id}">${t("Explicar esta nota")}</button>` : ''}
     ${isManager() ? `<button class="secondary" data-action="icp-score" data-id="${id}">${t("Pontuar lead")}</button>` : ''}
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
@@ -1187,6 +1221,11 @@ function refreshResults() {
 }
 
 document.addEventListener('input', event => {
+  if (event.target.id === 'sdr-search') {
+    const picker = event.target.form.elements.lead;
+    picker.innerHTML = options(sdrLeadChoices(event.target.value), picker.value);
+    return;
+  }
   if (event.target.hasAttribute('data-date')) {
     event.target.value = formatDateEntry(event.target.value);
     const form = event.target.form;
@@ -1218,7 +1257,7 @@ document.addEventListener('change', async event => {
     }
     return;
   }
-  if (['stage-filter', 'rep-filter', 'tier-filter', 'rank-filter', 'country-filter', 'segment-filter'].includes(target.id)) {
+  if (['stage-filter', 'rep-filter', 'tier-filter', 'genre-filter', 'country-filter'].includes(target.id)) {
     state[target.id.split('-')[0]] = target.value;
     refreshResults();
   } else if (target.name === 'status' && target.form?.dataset.form === 'recovery') {
@@ -1268,7 +1307,7 @@ document.addEventListener('click', async event => {
         page === 'prospecting' ? api('bdr/chat') : null,
         page === 'settings' && isAdmin() ? api('agent/settings') : null,
         page === 'prospecting' && isManager() ? loadBdr() : null,
-        page === 'approvals' ? api('sdr/queue') : null,
+        ['approvals', 'sdr'].includes(page) ? api('sdr/queue') : null,
         page === 'settings' && isAdmin() ? api('sdr/settings') : null,
       ]);
       if (request !== navigation) return;
@@ -1297,6 +1336,14 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'sdr') { await showSdr(id); return; }
     if (action === 'sdr-copy') { await navigator.clipboard.writeText(button.dataset.message); return; }
+    if (action === 'filter-segment') {
+      state.segment = button.dataset.segment;
+      for (const option of button.parentElement.querySelectorAll('button')) {
+        option.setAttribute('aria-pressed', String(option === button));
+      }
+      refreshResults();
+      return;
+    }
     if (action === 'meetings') {
       await showMeetings(id);
       return;
@@ -1487,14 +1534,17 @@ document.addEventListener('submit', async event => {
       render();
       return;
     }
-    if (['sdr-generate', 'sdr-decision', 'sdr-public', 'sdr-contact'].includes(key)) {
-      const base = sdrBase(id);
-      if (key === 'sdr-generate') await api(base + '/drafts', 'POST', data);
+    if (['sdr-quick', 'sdr-generate', 'sdr-decision', 'sdr-public', 'sdr-contact'].includes(key)) {
+      const lead = key === 'sdr-quick' ? data.lead : id;
+      const base = sdrBase(lead);
+      if (key === 'sdr-quick') await api(base + '/drafts', 'POST', { kind: 'first_contact' });
+      const generated = key === 'sdr-generate' ? await api(base + '/drafts', 'POST', data) : null;
       if (key === 'sdr-decision') await api(base + '/drafts/' + form.dataset.draft, 'PATCH', { ...data, action: event.submitter?.value });
       if (key === 'sdr-public') await api(base + '/contacts', 'POST', {});
       if (key === 'sdr-contact') await api(base + '/contacts/' + form.dataset.contact, 'PATCH', {});
-      if (state.page === 'approvals') { state.sdrQueue = await api('sdr/queue'); render(); }
-      await showSdr(id);
+      if (['approvals', 'sdr'].includes(state.page)) { state.sdrQueue = await api('sdr/queue'); render(); }
+      await showSdr(lead);
+      if (generated?.quotaExhausted) toast(t("Resposta registrada. A cota diária acabou; nenhum rascunho foi gerado."));
       return;
     }
     if (key === 'login' || key === 'change-password') {

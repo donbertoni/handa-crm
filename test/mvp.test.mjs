@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -155,13 +158,47 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.deepEqual([punctuation.duplicate, punctuation.queued], [1, 1]);
 });
 
+test('Static files revalidate and retain security headers on cache hits', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'handa-static-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = [['/', 'index.html'], ['/app.mjs', 'app.mjs'], ['/style.css', 'style.css'], ['/i18n.mjs', 'i18n.mjs']];
+  await Promise.all(files.map(([, file]) => writeFile(join(root, file), 'First ' + file)));
+  const previous = process.env.HANDA_BUILD_DIR;
+  process.env.HANDA_BUILD_DIR = root;
+  let base;
+  try { ({ base } = await setup(t)); }
+  finally {
+    if (previous == null) delete process.env.HANDA_BUILD_DIR;
+    else process.env.HANDA_BUILD_DIR = previous;
+  }
+  for (const [path, file] of files) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-cache');
+    const etag = response.headers.get('etag');
+    const csp = response.headers.get('content-security-policy');
+    assert.ok(etag && csp);
+    assert.equal(await response.text(), 'First ' + file);
+    const cached = await fetch(base + path, { headers: { 'If-None-Match': 'W/' + etag } });
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers.get('content-security-policy'), csp);
+    assert.equal(await cached.text(), '');
+    await writeFile(join(root, file), 'New ' + file);
+    const updated = await fetch(base + path, { headers: { 'If-None-Match': etag } });
+    assert.equal(updated.status, 200);
+    assert.notEqual(updated.headers.get('etag'), etag);
+    assert.equal(await updated.text(), 'New ' + file);
+  }
+});
+
 test('SDR uses public inputs, requires approval, and queues follow-ups without sending', async t => {
   const prompts = [];
-  const { db, request, admin, gestor, first, base: origin } = await setup(t, {
+  const { db, request, admin, gestor, first, second, base: origin } = await setup(t, {
     agentToken: 'fixture-sdr', sdrInterval: 0, verificationAdapters: {},
     gemini: { async draft(input) { prompts.push(input); return { subject: 'Hola', body: 'Mensaje', model: 'fixture' }; } },
     collectPublicContacts: async urls => urls.map(source => ({ source, kind: 'email', value: 'booking@example.test' })),
   });
+  db.prepare("UPDATE users SET market = 'AR' WHERE id = 2").run();
   const { id } = await request('leads', admin, 201, { name: 'Private legal name', artist: 'Public Artist',
     notes: 'Private notes', country: 'MX', rep: 3 });
   const lead = 'leads/' + id, base = 'sdr/' + lead, drafts = base + '/drafts';
@@ -173,13 +210,16 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   await request('recoveries', admin, 201, { lead: id, amount: 20000, status: 'pending', recovered: '2024-02-01' });
   assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
     [[0, 2000], [800, 2000]]);
-  await request(base, first, 403);
+  await request(base, second, 404);
   await request('sdr/settings', gestor, 403);
   assert.equal((await request('sdr/settings', admin, 200)).sdr_followup_days, 4);
   const { id: key } = await request(drafts, gestor, 201, { kind: 'first_contact' });
   assert.equal(prompts[0].publicName, 'Public Artist');
   assert.equal(prompts[0].language, 'es');
   assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
+  const preview = (await request(base, gestor, 200)).drafts[0];
+  assert.match(preview.body, /Descubre gratis si tienes regalías por cobrar: https:\/\/handa\.app\/#check$/);
+  assert.equal(preview.signature, 'Atentamente,\ngestor - Gerencia de Handa — Argentina');
   const draft = drafts + '/' + key;
   const decide = (body, status = 200) => request(draft, gestor, status, body, 'PATCH');
   await decide({ action: 'sent' }, 409);
@@ -207,9 +247,136 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.equal(prompts.at(-1).classification, 'interested');
   assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
   const detail = await request(base, gestor, 200);
-  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'discarded');
+  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'superseded');
+  assert.ok(detail.events.some(row => row.draft === followUp.id && row.event === 'superseded'));
   assert.ok(detail.events.some(row => row.event === 'sent' && row.actor === 2));
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
+});
+
+test('Partners can request and log approved drafts only on their own lead', async t => {
+  const { db, request, admin, gestor, first, second } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },
+  });
+  const { id } = await request('leads', first, 201, { name: 'Fixture artist', country: 'BR', email: 'manual@example.test' });
+  const base = 'sdr/leads/' + id, drafts = base + '/drafts';
+  await request('sdr/queue', first, 403);
+  await request(base, second, 404);
+  await request(drafts, second, 404, { kind: 'first_contact' });
+  const { id: key } = await request(drafts, first, 201, { kind: 'first_contact' });
+  assert.equal((await request('sdr/queue', gestor, 200))[0].id, key);
+  const draft = drafts + '/' + key;
+  for (const action of ['approve', 'edit', 'discard']) await request(draft, first, 403, { action }, 'PATCH');
+  await request(draft, first, 409, { action: 'sent' }, 'PATCH');
+  await request(draft, second, 404, { action: 'sent' }, 'PATCH');
+  await request(base + '/contacts', first, 403, {});
+  await request(base + '/contacts/unlisted', first, 403, {}, 'PATCH');
+  db.prepare("INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at) VALUES ('private-to-staff', ?, 'email', 'listed@example.test', 'https://example.test/', '2026-01-01')").run(id);
+  const pending = await request(base, first, 200);
+  assert.equal(pending.drafts[0].status, 'draft');
+  assert.equal(pending.drafts[0].destination, undefined);
+  assert.deepEqual(pending.contacts, []);
+  assert.equal(pending.drafts[0].signature, 'Att,\nfirst - Representante da Handa — Brasil');
+  await request(draft, admin, 200, { action: 'approve', channel: 'email' }, 'PATCH');
+  const approved = await request(base, first, 200);
+  assert.equal(approved.drafts[0].destination, 'manual@example.test');
+  assert.equal(approved.drafts[0].signature, 'Att,\nfirst - Representante da Handa — Brasil');
+  assert.equal((await request(base, admin, 200)).drafts[0].signature, 'Att,\nJoão Bertoni - LATAM Manager of Handa');
+  await request(draft, first, 200, { action: 'sent' }, 'PATCH');
+  const logged = await request(base, first, 200);
+  assert.equal(logged.drafts[0].status, 'sent');
+  assert.equal(logged.drafts[0].destination, undefined);
+  assert.ok(logged.events.some(row => row.event === 'sent' && row.actor === 3));
+  const sent = (await request(base, admin, 200)).events.find(row => row.event === 'sent');
+  assert.deepEqual(JSON.parse(sent.details), { signature: 'Att,\nfirst - Representante da Handa — Brasil' });
+  const followUp = await request(drafts, first, 201, { kind: 'follow_up', parent: key });
+  await request(drafts + '/' + followUp.id, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  const reply = await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
+  const afterReply = await request(base, first, 200);
+  assert.equal(afterReply.drafts.find(row => row.id === reply.id).body, 'Obrigado pela resposta. Podemos retomar em outro momento.');
+  assert.equal(afterReply.drafts.find(row => row.id === reply.id).signature, 'Att,\nfirst - Representante da Handa — Brasil');
+  assert.equal(afterReply.drafts.find(row => row.id === followUp.id).status, 'superseded');
+  assert.ok(afterReply.events.some(row => row.draft === followUp.id && row.event === 'superseded' && row.actor === 3));
+  assert.deepEqual((await request('sdr/queue', gestor, 200)).map(row => row.id), [reply.id]);
+  await request(drafts + '/' + followUp.id, first, 409, { action: 'sent' }, 'PATCH');
+  await request('leads/' + id, admin, 200, { rep: 4 }, 'PATCH');
+  await request(base, first, 404);
+  assert.equal((await request(base, second, 200)).drafts.length, 3);
+});
+
+test('SDR uses the official Handa offer and does not pass through invented model claims', async t => {
+  const { request, admin } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft(lead) {
+      assert.equal(lead.publicName, 'Fixture label');
+      assert.equal(lead.segment, 'b2b');
+      assert.equal(lead.businessType, 'label');
+      return { subject: 'Solução B2C', body: 'Oferecemos distribuição e otimização de catálogo.' };
+    } },
+  });
+  const { id } = await request('leads', admin, 201, { name: 'Fixture label', country: 'BR', segment: 'b2b', business_type: 'label', rep: 3 });
+  await request(`sdr/leads/${id}/drafts`, admin, 201, { kind: 'first_contact' });
+  const { drafts: [draft], events: [event] } = await request('sdr/leads/' + id, admin, 200);
+  assert.doesNotMatch(draft.subject + draft.body, /b2b|b2c|distribuição|otimização/i);
+  assert.match(draft.body, /execução pública e direitos mecânicos.*obras do catálogo e dos compositores/);
+  assert.match(draft.body, /Descubra gratuitamente se você tem royalties a receber: https:\/\/handa\.app\/#check$/);
+  assert.equal(draft.signature, 'Att,\nJoão Bertoni - LATAM Manager of Handa');
+  assert.deepEqual(JSON.parse(event.details), { classification: null, knowledgeVersion: 1, instructionVersion: 0 });
+});
+
+test('SDR rejects overlapping generation and shares the Partner chat quota', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  let calls = 0;
+  const { db, request, first, second } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() {
+      calls++;
+      started.resolve();
+      await finish.promise;
+      return { body: 'Fixture' };
+    } },
+  });
+  const lead = async name => (await request('leads', first, 201, { name, country: 'BR' })).id;
+  const one = await lead('Artist'), two = await lead('Other ensemble');
+  const day = new Date().toISOString().slice(0, 10);
+  db.prepare("INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (3, ?, ?, 299)").run('{"turns":["preserved"]}', day);
+  const generate = (id, cookie, status) => request(`sdr/leads/${id}/drafts`, cookie, status, { kind: 'first_contact' });
+  const inFlight = generate(one, first, 201);
+  try {
+    await started.promise;
+    await generate(one, first, 409);
+    await generate(one, second, 404);
+    await generate(two, first, 429);
+  } finally {
+    finish.resolve();
+    await inFlight;
+  }
+  assert.equal(calls, 1);
+  assert.deepEqual({ ...db.prepare('SELECT transcript, quota_used FROM bdr_chats WHERE owner = 3').get() },
+    { transcript: '{"turns":["preserved"]}', quota_used: 300 });
+});
+
+test('SDR logs and supersedes outreach even when the Partner has no draft quota', async t => {
+  let calls = 0;
+  const { db, request, admin, first } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() { calls++; return { body: 'Fixture' }; } },
+  });
+  const { id } = await request('leads', first, 201, { name: 'Artist', country: 'BR' });
+  const base = 'sdr/leads/' + id;
+  const draft = (kind, extra) => request(base + '/drafts', first, 201, { kind, ...extra });
+  const decide = (id, action, cookie, status = 200) =>
+    request(base + '/drafts/' + id, cookie, status, { action, channel: 'copy' }, 'PATCH');
+  const firstContact = await draft('first_contact');
+  await decide(firstContact.id, 'approve', admin);
+  await decide(firstContact.id, 'sent', first);
+  const followUp = await draft('follow_up', { parent: firstContact.id });
+  await decide(followUp.id, 'approve', admin);
+  db.prepare('UPDATE bdr_chats SET quota_used = 300 WHERE owner = 3').run();
+  const reply = await draft('reply', { parent: firstContact.id, classification: 'no' });
+  assert.equal(reply.quotaExhausted, true);
+  const detail = await request(base, admin, 200);
+  assert.equal(detail.drafts.find(row => row.id === reply.id).status, 'reply_logged');
+  assert.deepEqual(JSON.parse(detail.events.find(row => row.draft === reply.id).details), { classification: 'no' });
+  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'superseded');
+  await decide(followUp.id, 'sent', first, 409);
+  assert.equal(calls, 2);
 });
 
 test('public contacts check robots, spend per fetch, and keep only labeled professional links', async () => {

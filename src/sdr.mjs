@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
 import { marketCode } from './domain.mjs';
 import { latestInstruction, redactTranscript } from './meetings.mjs';
+import { handaDraft, handaKnowledgeVersion, handaSignature } from './sdr-handa.mjs';
 
 export const sdrTables = {
   sdr_drafts: ['id', 'lead', 'kind', 'parent', 'status', 'language', 'classification', 'subject', 'body', 'model',
@@ -45,24 +46,36 @@ const audit = (db, draft, actor, event, details = null) => db.prepare(
   'INSERT INTO sdr_events (id, draft, actor, event, at, details) VALUES (?, ?, ?, ?, ?, ?)')
   .run(randomUUID(), draft, actor, event, instant(), details == null ? null : JSON.stringify(details));
 
-export function createSdr({ read, write, generate, collect, now = Date.now }) {
+export function createSdr({ read, write, generate, collect, spendPersonal, now = Date.now }) {
+  const generating = new Set();
   let running = false;
   async function config(db) {
     return db.prepare('SELECT sdr_followup_days FROM settings WHERE id = 1').get();
   }
-  async function getLead(db, id) {
+  async function getLead(db, id, partner = null) {
     const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-    return lead ?? bad('Lead não encontrado.', 404);
+    if (!lead || (partner != null && lead.rep !== partner)) bad('Lead não encontrado.', 404);
+    return lead;
   }
   const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
-  async function list(db, lead) {
-    const drafts = await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead);
+  const signatureFor = (draft, user, lead) => handaSignature(draft.language, user, marketCode(lead.country));
+  async function list(db, lead, user, partner) {
+    const drafts = (await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead.id))
+      .map(row => ['draft', 'approved'].includes(row.status) ? { ...row,
+        body: row.body.replace(/\n\n(?:Att,|Atentamente,|Best regards,)\n[^\n]+$/u, ''),
+        signature: signatureFor(row, user, lead),
+      } : row);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
-      LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead);
-    return { drafts, events, contacts: await contacts(db, lead) };
+      LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead.id);
+    if (partner != null) return {
+      drafts: drafts.map(({ destination, ...row }) => row.status === 'approved' ? { ...row, destination } : row),
+      events: events.map(({ details, ...event }) => event),
+      contacts: [],
+    };
+    return { drafts, events, contacts: await contacts(db, lead.id) };
   }
-  async function prepare(db, id, kind, parent, classification) {
-    const lead = await getLead(db, id);
+  async function prepare(db, id, kind, parent, classification, partner) {
+    const lead = await getLead(db, id, partner);
     const country = marketCode(lead.country);
     if (!country) bad('Defina o mercado do lead antes de gerar um rascunho.');
     if (!['first_contact', 'follow_up', 'reply'].includes(kind)) bad('Tipo de rascunho inválido.');
@@ -83,8 +96,39 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     return { lead, country, language: languageFor(country), instruction, parent,
       classification: kind === 'reply' ? classification : null };
   }
-  async function draft(id, kind, parent, classification, actor) {
-    const data = await read(db => prepare(db, id, kind, parent, classification));
+  async function draft(id, kind, parent, classification, actor, partner) {
+    if (!['first_contact', 'follow_up', 'reply'].includes(kind)) bad('Tipo de rascunho inválido.');
+    const request = `${id}:${kind}`;
+    if (generating.has(request)) {
+      if (partner != null) await read(db => getLead(db, id, partner));
+      bad('Já há uma geração de rascunho SDR em andamento.', 409);
+    }
+    generating.add(request);
+    try {
+      return await generateDraft(id, kind, parent, classification, actor, partner);
+    } finally {
+      generating.delete(request);
+    }
+  }
+  async function generateDraft(id, kind, parent, classification, actor, partner) {
+    const replyId = kind === 'reply' ? randomUUID() : null;
+    const data = await (replyId || (generate && partner != null) ? write : read)(async db => {
+      const prepared = await prepare(db, id, kind, parent, classification, partner);
+      if (replyId) {
+        await db.prepare(`INSERT INTO sdr_drafts
+          (id, lead, kind, parent, status, language, classification, subject, body, instruction_version, created_at, created_by)
+          VALUES (?, ?, 'reply', ?, 'reply_logged', ?, ?, '', '', ?, ?, ?)`)
+          .run(replyId, id, prepared.parent, prepared.language, classification, prepared.instruction.version, instant(), actor);
+        await audit(db, replyId, actor, 'reply_logged', { classification });
+        const superseded = await db.prepare(`UPDATE sdr_drafts SET status = 'superseded' WHERE lead = ?
+          AND kind IN ('first_contact', 'follow_up') AND status IN ('draft', 'approved') RETURNING id`).all(id);
+        for (const row of superseded) await audit(db, row.id, actor, 'superseded', { reply: replyId });
+      }
+      const quotaExhausted = !!generate && partner != null && !await spendPersonal(db, { id: partner, role: 'partner' });
+      if (quotaExhausted && !replyId) bad('Cota diária esgotada.', 429);
+      return { ...prepared, quotaExhausted };
+    });
+    if (data.quotaExhausted) return { id: replyId, quotaExhausted: true };
     const { lead, country, language, instruction } = data;
     const clean = (value, max) => {
       const result = redactTranscript(text(value, max) ?? '');
@@ -98,25 +142,31 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
         publicSignals: { catalogTracks: lead.tracks, catalogReleases: lead.catalog_release_count,
           rosterSize: lead.roster_size, distributionMarkets: lead.distribution_markets, youtubeViews: lead.youtube_views } }, instruction.instruction);
     } catch {}
-    const subject = text(output?.subject, 160), body = text(output?.body, 5000);
-    if ((!subject || !body) && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
+    const body = text(output?.body, 2500);
+    if (!body && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
     return write(async db => {
-      const fresh = await prepare(db, id, kind, parent, classification);
-      if (fresh.country !== country) bad('O mercado do lead mudou. Tente novamente.', 409);
-      const key = randomUUID();
-      await db.prepare(`INSERT INTO sdr_drafts
+      const fresh = replyId ? { ...data, lead: await getLead(db, id, partner) } :
+        await prepare(db, id, kind, parent, classification, partner);
+      if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type) {
+        bad('O perfil do lead mudou. Tente novamente.', 409);
+      }
+      const message = handaDraft({ body, kind, classification: data.classification, language, segment: lead.segment,
+        businessType: lead.business_type });
+      const key = replyId ?? randomUUID();
+      if (replyId) await db.prepare("UPDATE sdr_drafts SET status = 'draft', subject = ?, body = ?, model = ? WHERE id = ?")
+        .run(message.subject, message.body, output?.model ?? null, key);
+      else await db.prepare(`INSERT INTO sdr_drafts
         (id, lead, kind, parent, status, language, classification, subject, body, model, instruction_version, created_at, created_by)
         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(key, id, kind, fresh.parent, language, data.classification, subject ?? '', body ?? '', output?.model ?? null, instruction.version, instant(), actor);
-      await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', data.classification);
-      if (kind === 'reply') {
-        const canceled = await db.prepare("UPDATE sdr_drafts SET status = 'discarded' WHERE lead = ? AND kind = 'follow_up' AND status IN ('draft', 'approved') RETURNING id").all(id);
-        for (const row of canceled) await audit(db, row.id, actor, 'discard');
-      }
+        .run(key, id, kind, fresh.parent, language, data.classification, message.subject, message.body, output?.model ?? null, instruction.version, instant(), actor);
+      await audit(db, key, actor, 'generated', {
+        classification: data.classification, knowledgeVersion: handaKnowledgeVersion, instructionVersion: instruction.version,
+      });
       return { id: key };
     });
   }
-  async function decide(db, lead, row, input, actor) {
+  async function decide(db, lead, row, input, user) {
+    const actor = user.id;
     const action = input.action;
     if (action === 'sent') {
       if (row.status !== 'approved') bad('Aprove o rascunho antes de registrar o envio.', 409);
@@ -149,7 +199,8 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
       if (!(changed.changes ?? changed.rowCount)) bad('Este rascunho já foi alterado.', 409);
       if (action === 'approve' && (subject !== row.subject || body !== row.body)) await audit(db, row.id, actor, 'edit', { subject, body });
     } else bad('Ação SDR inválida.');
-    await audit(db, row.id, actor, action, action === 'edit' ? { subject: input.subject ?? row.subject, body: input.body ?? row.body } : null);
+    await audit(db, row.id, actor, action, action === 'sent' ? { signature: signatureFor(row, user, lead) } :
+      action === 'edit' ? { subject: input.subject ?? row.subject, body: input.body ?? row.body } : null);
     return { id: row.id };
   }
   async function tick() {
@@ -170,7 +221,9 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     } finally { running = false; }
   }
   async function route(user, method, path, input) {
-    if (user.role !== 'admin' && user.role !== 'gestor') bad('Acesso negado.', 403);
+    const staff = user.role === 'admin' || user.role === 'gestor';
+    const partner = user.role === 'partner' ? user.id : null;
+    if (!staff && (partner == null || !path.startsWith('/api/sdr/leads/'))) bad('Acesso negado.', 403);
     if (path === '/api/sdr/settings') {
       if (user.role !== 'admin') bad('Acesso negado.', 403);
       if (method === 'GET') return read(config);
@@ -186,13 +239,14 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     const match = path.match(/^\/api\/sdr\/leads\/([1-9]\d*)(?:\/(contacts|drafts)\/?([\w-]+)?)?$/);
     const id = Number(match?.[1]), section = match?.[2], key = match?.[3];
     if (!Number.isSafeInteger(id)) bad('Lead não encontrado.', 404);
-    if (!section && method === 'GET') return read(async db => { await getLead(db, id); return list(db, id); });
-    if (section === 'drafts' && !key && method === 'POST') return draft(id, input.kind, input.parent ?? null, input.classification, user.id);
+    if (!staff && (section === 'contacts' || (key && input.action !== 'sent'))) bad('Acesso negado.', 403);
+    if (!section && method === 'GET') return read(async db => list(db, await getLead(db, id, partner), user, partner));
+    if (section === 'drafts' && !key && method === 'POST') return draft(id, input.kind, input.parent ?? null, input.classification, user.id, partner);
     if (section === 'drafts' && key && method === 'PATCH') return write(async db => {
-      const lead = await getLead(db, id);
+      const lead = await getLead(db, id, partner);
       const row = await db.prepare('SELECT * FROM sdr_drafts WHERE id = ? AND lead = ?').get(key, id);
       if (!row) bad('Rascunho não encontrado.', 404);
-      return decide(db, lead, row, input, user.id);
+      return decide(db, lead, row, input, user);
     });
     if (section === 'contacts' && key && method === 'PATCH') return write(async db => {
       const row = await db.prepare('SELECT id FROM sdr_contacts WHERE id = ? AND lead = ?').get(key, id);

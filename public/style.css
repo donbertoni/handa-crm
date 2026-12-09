@@ -163,7 +163,11 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .rep-row dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 7px; }
 .rep-row dt, .details dt { color: var(--text-muted); font-size: 11px; }
 .rep-row dd { font-weight: 650; font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
+.segment-switch { display: inline-grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: 6px; max-width: 100%; margin-bottom: 16px; }
+.segment-switch button { min-height: 44px; padding-inline: 8px; font-size: 13px; }
+.segment-switch .secondary[aria-pressed="true"] { background: var(--primary-action); border-color: var(--primary-action); color: var(--primary-action-fg); }
 .filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+#genre-filter { max-width: 100%; }
 .filters > .muted { margin-left: auto; font-size: 12px; }
 select, input, textarea { min-width: 0; color: var(--text); }
 .filters select, .icp-minimum input, .search, .field input, .field select, .field textarea, .lead-card select { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); padding: 9px 10px; min-height: 39px; }
