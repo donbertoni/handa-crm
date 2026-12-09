@@ -497,7 +497,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
         const duplicate = leadDuplicate(possible, identity);
         if (duplicate) {
-          throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager ? {} :
+          throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager && !bdr ? {} :
             { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
         }
       }
