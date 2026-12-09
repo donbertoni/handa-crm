@@ -74,6 +74,36 @@ test('rights backfill preview uses public terms and saved MBIDs without changing
   assert.deepEqual(state()[0], before[0]);
 });
 
+test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment)
+    VALUES ('Fixture Private', ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 'b2c')`);
+  insert.run('', 'https://musicbrainz.org/artist/' + id);
+  insert.run('Fixture Stage', '');
+  const day = '2026-01-01';
+  const now = () => Date.parse(day);
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES ('musicbrainz', 1, 16, ?, 10)").run(day);
+  const paths = [];
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,
+    wait: async () => {}, request: async raw => {
+      const { pathname } = new URL(raw);
+      paths.push(pathname);
+      return pathname.endsWith('/artist') ? Response.json({ artists: [{ country: 'BR', name: 'Fixture Stage', id }] })
+        : Response.json({ ipis: [] });
+    },
+  });
+  const run = () => previewRights(fn => fn(db), musicbrainz, now);
+  assert.equal((await run()).requests, 3);
+  assert.deepEqual(paths, ['/ws/2/artist/' + id, '/ws/2/artist', '/ws/2/artist/' + id]);
+  db.prepare("UPDATE agent_sources SET budget = 15 WHERE source = 'musicbrainz'").run();
+  paths.length = 0;
+  await assert.rejects(run(), /Cota do MusicBrainz insuficiente/);
+  assert.deepEqual(paths, ['/ws/2/artist/' + id, '/ws/2/artist']);
+});
+
 test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
   const dir = mkdtempSync(join(tmpdir(), 'handa-agent-migrate-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -18,13 +18,14 @@ export async function previewRights(read, musicbrainz, now = Date.now) {
   const day = () => new Date(now()).toISOString().slice(0, 10);
   const started = day();
   const { eligible, ...scope } = await backfillScope(read);
+  const applyUnits = eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0);
   let requests = 0;
   const quota = async () => {
     if (day() !== started) throw new Error('O dia da cota do MusicBrainz mudou.');
     const row = await read(db => db.prepare("SELECT enabled, budget, day, used FROM agent_sources WHERE source = 'musicbrainz'").get());
     const used = row?.day === started ? row.used : 0;
     const budget = row?.budget ?? verificationSources.musicbrainz;
-    if (row?.enabled === 0 || used + requests + 2 * eligible.length > budget) throw new Error('Cota do MusicBrainz insuficiente para a consulta.');
+    if (row?.enabled === 0 || used + requests + applyUnits > budget) throw new Error('Cota do MusicBrainz insuficiente para a consulta.');
   };
   const spend = async (source, units) => {
     if (source !== 'musicbrainz') return false;
