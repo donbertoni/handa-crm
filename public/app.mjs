@@ -528,11 +528,13 @@ function users() {
 
 function editUserForm(user) {
   if (!user) return;
+  const roles = isAdmin() ? ['partner', 'gestor', 'admin'] :
+    user.role === 'admin' || user.id === state.data.user.id ? [user.role] : ['partner', 'gestor'];
   showDialog(t("Editar perfil"), `<form class="dialog-form" data-form="edit-user" data-id="${user.id}" novalidate>
     <div class="form-content"><div class="form-grid">
     ${field('name', t("Nome completo *"), user.name, 'text', 'maxlength="250"')}
-    ${field('email', t("E-mail da conta *"), user.email, 'email', 'maxlength="254"')}
-    ${select('role', t("Perfil"), ['partner', 'gestor', 'admin'].map(role => [role, roleLabel(role)]), user.role)}
+    ${field('email', t("E-mail da conta *"), user.email, 'email', 'maxlength="254"' + (!isAdmin() && user.role === 'admin' ? ' readonly' : ''))}
+    ${select('role', t("Perfil"), roles.map(role => [role, roleLabel(role)]), user.role)}
     </div><p>${t("Alterar o e-mail ou o perfil encerra as sessões dessa conta.")}</p></div>${actions(t("Salvar perfil"))}</form>`);
 }
 

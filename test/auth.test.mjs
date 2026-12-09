@@ -142,6 +142,12 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.equal((await req('session', { cookie: rep.cookie })).data.user.name, profile.name);
   const adminPath = 'users/' + manager.data.user.id;
   const ownProfile = { name: 'Bertoni', email, role: 'admin' };
+  const reviewerEdit = (path, data, status = 403) => req(path, { cookie: gestor.cookie, method: 'PATCH', data, status });
+  await reviewerEdit(userPath, { ...profile, role: 'admin' });
+  await reviewerEdit('users/' + gestorAccount.data.user.id, { name: 'Gestor externo', email: gestorAccount.data.user.email, role: 'partner' });
+  await reviewerEdit(adminPath, { ...ownProfile, role: 'partner' });
+  await reviewerEdit(adminPath, { ...ownProfile, email: 'different-admin@example.test' });
+  await reviewerEdit(adminPath, ownProfile, 200);
   await req(adminPath, { cookie: manager.cookie, method: 'PATCH', data: { ...ownProfile, role: 'partner' }, status: 409 });
   await req(adminPath, { cookie: manager.cookie, method: 'PATCH', data: ownProfile });
   assert.equal((await req('session', { cookie: manager.cookie })).data.user.name, 'Bertoni');

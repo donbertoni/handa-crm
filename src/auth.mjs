@@ -151,6 +151,10 @@ export async function manageUsers(db, manager, method, path, input) {
     const email = normalizeEmail(input.email);
     const { role } = input;
     if (!['partner', 'gestor', 'admin'].includes(role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!admin && ((role !== target.role && (role === 'admin' || target.role === 'admin' || target.id === manager.id)) ||
+        (target.role === 'admin' && email !== target.email))) {
+      throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+    }
     if (await db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     if (role !== 'admin') await keepAdmin();
     const sessionRevoked = email !== target.email || role !== target.role;
