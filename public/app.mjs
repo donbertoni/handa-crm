@@ -1468,6 +1468,11 @@ document.addEventListener('submit', async event => {
       return;
     }
     if (key === 'lead') {
+      if (id) for (const field of ['youtube_views', 'catalog_start_year', 'us_potential']) {
+        const control = form.elements[field];
+        const initial = control?.options ? [...control.options].find(option => option.defaultSelected)?.value ?? '' : control?.defaultValue;
+        if (data[field] === initial) delete data[field];
+      }
       if (form.elements.tracks.validity.badInput) throw new Error(t("Informe um número inteiro de faixas."));
       data.tracks = data.tracks === '' ? null : Number(data.tracks);
       data.estimate = parseUSD(data.estimate, locale);

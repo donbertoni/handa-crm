@@ -9,6 +9,30 @@ import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification } from '../src/verification.mjs';
 
+test('verification only refreshes agent-owned values, even when manual values matched earlier evidence', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, youtube_views)
+    VALUES (1, 'One', 'One', '', '', '', '', '', '', '', '', 1, '', 'new', 100),
+           (2, 'Two', 'Two', '', '', '', '', '', '', '', '', 1, '', 'new', NULL)`);
+  let now = Date.UTC(2026, 0, 1), views = 100;
+  const agent = createVerification({ read: fn => fn(db), write: fn => fn(db), now: () => now,
+    currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {},
+    adapters: { youtube: { available: true, linked: () => ({ id: 'channel' }), fetch: async () =>
+      [{ field: 'youtube_views', value: views, url: 'https://www.youtube.com/@artist', method: 'measured' }] } },
+  });
+  const values = () => db.prepare('SELECT youtube_views, verification_owners FROM leads ORDER BY id').all().map(row => ({ ...row }));
+  await agent.tick();
+  await agent.tick();
+  const agentOwned = '{"youtube_views":"youtube"}';
+  assert.deepEqual(values(), [{ youtube_views: 100, verification_owners: null }, { youtube_views: 100, verification_owners: agentOwned }]);
+  now += 8 * 86400000;
+  views = 200;
+  await agent.tick();
+  await agent.tick();
+  assert.deepEqual(values(), [{ youtube_views: 100, verification_owners: null }, { youtube_views: 200, verification_owners: agentOwned }]);
+});
+
 test('chat usage is per account and cannot spend the worker half of a provider budget', async t => {
   const db = openDb(':memory:');
   t.after(() => db.close());

@@ -26,7 +26,13 @@ CREATE TABLE IF NOT EXISTS bdr_chats (
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
 const chatQuota = { partner: 300, staff: 1000 };
-const scoredFields = new Set(['youtube_views', 'catalog_start_year', 'us_potential']);
+export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential'];
+export const leadVerificationOwners = lead => JSON.parse(lead?.verification_owners ?? '{}');
+export const evidenceOwners = (items, subject) => Object.fromEntries(items.filter(item =>
+  verificationFields.includes(item.field) && item.value != null && item.value === subject[item.field])
+  .map(item => [item.field, item.source]));
+export const saveLeadVerificationOwners = (db, id, owners) => db.prepare('UPDATE leads SET verification_owners = ? WHERE id = ?')
+  .run(Object.keys(owners).length ? JSON.stringify(owners) : null, id);
 const defaultSource = source => ({ source, enabled: 1, budget: verificationSources[source], used: 0, chat_used: 0 });
 const limitedError = error => /^(budget|provider|token|HTTP \d{3})$/.test(error.message) ? error.message : 'provider';
 const digest = value => createHash('sha256').update(value).digest();
@@ -114,13 +120,16 @@ export function createVerification({ read, write, adapters, currentWeights, with
     if (!subject) return false;
     const previous = await db.prepare(`SELECT id, source, field, value, url, method FROM verification_evidence
       WHERE kind = ? AND target = ? ORDER BY verified_at DESC, id DESC`).all(job.kind, job.target);
+    const owners = job.kind === 'lead' ? leadVerificationOwners(subject) : subject.verification_owners ?? {};
     const changed = {};
     for (const item of metrics) {
       const prior = previous.find(row => row.field === item.field && row.source === job.source);
-      const lastApplied = previous.find(row => row.field === item.field);
       const current = subject[item.field];
-      if (scoredFields.has(item.field) && (current == null || current === '' || (lastApplied && current === JSON.parse(lastApplied.value))) &&
-          current !== item.value) changed[item.field] = item.value;
+      if (verificationFields.includes(item.field) && (current == null || current === '' || owners[item.field] === job.source) &&
+          current !== item.value) {
+        changed[item.field] = item.value;
+        owners[item.field] = job.source;
+      }
       if (prior?.value !== JSON.stringify(item.value) || prior?.url !== item.url || prior?.method !== item.method) {
         await addVerificationEvidence(db, job.kind, job.target, [{ ...item, source: job.source }], at);
       } else await db.prepare('UPDATE verification_evidence SET verified_at = ? WHERE id = ?').run(at, prior.id);
@@ -130,6 +139,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
     const { version, weights } = await currentWeights(db);
     const result = assessment(scoringResult(scoringSignal({ ...subject, ...changed }), weights));
     if (job.kind === 'lead') {
+      await saveLeadVerificationOwners(db, Number(job.target), owners);
       await db.prepare(`UPDATE leads SET ${fields.map(field => field + ' = ?').join(', ')}, icp_pending_revision = ?,
         icp_score = ?, icp_reasons = ?, icp_evidence = ?, icp_version = ?, icp_formula_version = ?, icp_scored_at = ?,
         icp_model = NULL WHERE id = ?`)
@@ -137,7 +147,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
           JSON.stringify(result.evidence), version, icpFormulaVersion, at, Number(job.target));
     } else {
       const { evaluation: _old, ...payload } = subject;
-      Object.assign(payload, changed);
+      Object.assign(payload, changed, { verification_owners: owners });
       const evaluation = { ...result, version, weights, formulaVersion: icpFormulaVersion, at };
       await db.prepare('UPDATE bdr_candidates SET payload = ?, evaluation = ?, model = NULL WHERE id = ?')
         .run(JSON.stringify(payload), JSON.stringify(evaluation), job.target);

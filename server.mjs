@@ -14,7 +14,8 @@ import { assessment, createLlm, icpFormulaVersion, initialWeights, learningSumma
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
-import { addVerificationEvidence, agentTokenMatches, createVerification, getVerification } from './src/verification.mjs';
+import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
+  leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
 import { createVerificationSources, verificationSources } from './src/verification-sources.mjs';
 import { createBdrChat, markChatLeadCreated } from './src/bdr-chat.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
@@ -198,6 +199,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       }
       if (!await seedIcpFromSnapshot(db, created.id, row.evaluation, row.model)) scoreIds.add(created.id);
       await addVerificationEvidence(db, 'lead', created.id, (await getVerification(db, 'bdr', id, true)).evidence);
+      if (candidate.verification_owners) await saveLeadVerificationOwners(db, created.id, candidate.verification_owners);
       await db.prepare("UPDATE bdr_candidates SET status = 'approved', decided_by = ?, lead = ? WHERE id = ?").run(user.id, created.id, id);
       return created;
     });
@@ -513,6 +515,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (old) {
         await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
+        if (old.verification_owners) {
+          const owners = leadVerificationOwners(old);
+          for (const field of verificationFields) if (Object.hasOwn(input, field)) delete owners[field];
+          await saveLeadVerificationOwners(db, id, owners);
+        }
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
         const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
@@ -525,6 +532,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           const { signals, verification } = JSON.parse(evaluation.snapshot);
           if (verification) {
             await addVerificationEvidence(db, 'lead', id, verification);
+            await saveLeadVerificationOwners(db, id, evidenceOwners(verification, next));
             await markChatLeadCreated(db, user.id, input.evaluationId);
           }
           if (seeded) {

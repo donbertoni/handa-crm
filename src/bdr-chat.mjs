@@ -4,7 +4,7 @@ import { ingestBdr } from './bdr.mjs';
 import { marketCode } from './domain.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { latestInstruction } from './meetings.mjs';
-import { addVerificationEvidence } from './verification.mjs';
+import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
 
 const bad = key => { throw new HttpError(400, key); };
 const readChat = async (db, owner) => {
@@ -41,6 +41,9 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           if (item.status === 'invalid') bad(item.reason);
           if (item.status === 'duplicate') throw new HttpError(409, 'Já existe um artista parecido.');
           await addVerificationEvidence(db, 'bdr', item.id, evidence, state.result.evaluation.at);
+          const { payload: stored } = await db.prepare('SELECT payload FROM bdr_candidates WHERE id = ?').get(item.id);
+          await db.prepare('UPDATE bdr_candidates SET payload = ? WHERE id = ?')
+            .run(JSON.stringify({ ...JSON.parse(stored), verification_owners: evidenceOwners(evidence, draft) }), item.id);
           const next = { ...state, result: { ...state.result, suggested: true } };
           await saveChat(db, owner, next);
           return next;
@@ -78,9 +81,8 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
       if (fetched.every(result => result.status === 'rejected')) throw new HttpError(503, 'Fonte de verificação indisponível.');
       const evidence = fetched.flatMap((result, i) => result.status === 'fulfilled' ?
         result.value.map(item => ({ ...item, source: profiles[i].source, verified_at: at })) : []);
-      const fields = ['youtube_views', 'catalog_start_year', 'us_potential'];
       const draft = { name: profiles[0].name, artist: profiles[0].name, country: query.country,
-        ...Object.fromEntries(evidence.filter(item => fields.includes(item.field)).map(item => [item.field, item.value])) };
+        ...Object.fromEntries(evidence.filter(item => verificationFields.includes(item.field)).map(item => [item.field, item.value])) };
       for (const profile of profiles) if (['youtube', 'spotify'].includes(profile.source)) draft[profile.source + '_url'] = profile.url;
       const signals = scoringSignal(draft);
       const fallback = scoringResult(signals, scoring.weights);

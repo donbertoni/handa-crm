@@ -8,6 +8,7 @@ export const icpLeadTypes = {
   catalog_start_year: 'INTEGER', publishing_ownership: 'TEXT', audience_growth: 'TEXT',
   icp_score: 'INTEGER', icp_reasons: 'TEXT', icp_model: 'TEXT', icp_version: 'INTEGER', icp_scored_at: 'TEXT',
   icp_pending_revision: 'TEXT', icp_evidence: 'TEXT', icp_formula_version: 'INTEGER', icp_snapshot: 'TEXT',
+  verification_owners: 'TEXT',
 };
 export const assessmentSchema = `CREATE TABLE IF NOT EXISTS prospect_evaluations (
   id TEXT PRIMARY KEY, owner BIGINT NOT NULL REFERENCES users(id), snapshot TEXT NOT NULL
