@@ -1,0 +1,294 @@
+import { randomUUID } from 'node:crypto';
+import { bdrCandidate, bdrIdentities, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
+import { HttpError } from './auth.mjs';
+import { marketCode, publicUrl } from './domain.mjs';
+import { assessment, scoringResult, scoringSignal } from './icp.mjs';
+import { latestInstruction } from './meetings.mjs';
+import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
+import { resolveVerification, youtubeDetailUnits } from './verification-sources.mjs';
+
+export const maxDiscoveryCap = 10;
+const iso = ms => new Date(ms).toISOString();
+const dayMs = 86400000;
+const markets = new Intl.DisplayNames(['es'], { type: 'region' });
+const brazil = new Intl.DisplayNames(['pt-BR'], { type: 'region' });
+const emptyCounts = () => ({ found: 0, duplicate: 0, below_threshold: 0, issues: 0, explanation_pending: 0 });
+
+export function createBdrDiscovery({ read, write, adapters, verification, enabledMarkets, currentWeights, evaluate, now = Date.now }) {
+  let running = false;
+  const dailyCap = async db => (await db.prepare('SELECT daily_cap FROM bdr_discovery_config WHERE id = 1').get())?.daily_cap ?? maxDiscoveryCap;
+  const configure = cap => write(db => db.prepare(`INSERT INTO bdr_discovery_config (id, daily_cap) VALUES (1, ?)
+    ON CONFLICT (id) DO UPDATE SET daily_cap = excluded.daily_cap`).run(cap));
+  const settings = () => read(async db => ({
+    dailyCap: await dailyCap(db), maxCap: maxDiscoveryCap,
+    runs: await db.prepare('SELECT * FROM bdr_discovery_runs ORDER BY started DESC, country LIMIT 40').all(),
+  }));
+  const spend = (source, units) => verification.spendDiscovery(source, units, source === 'youtube' && units > youtubeDetailUnits ? youtubeDetailUnits : 0);
+  const clearPending = (db, candidate) => db.prepare('DELETE FROM bdr_discovery_pending WHERE country = ? AND identity = ?')
+    .run(candidate.country, leadIdentity(candidate).name);
+  const defer = (candidate, evidence) => write(db => db.prepare(`INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT (country, identity) DO UPDATE SET payload = excluded.payload, evidence = excluded.evidence`)
+    .run(candidate.country, leadIdentity(candidate).name, JSON.stringify(candidate), JSON.stringify(evidence), iso(now())));
+
+  async function publicProfiles(draft, profiles, sources, counts) {
+    const channels = profiles.filter(row => row.source === 'youtube');
+    const catalogs = profiles.filter(row => row.source === 'musicbrainz');
+    let youtube = channels.length === 1 ? channels[0] : null;
+    let musicbrainz, catalogProfile, youtubeMetrics;
+    if (sources.includes('musicbrainz') && catalogs.length <= 1) {
+      const adapter = adapters.musicbrainz;
+      try {
+        const artist = catalogs[0] ?? (await resolveVerification(adapter, draft, spend)).identity;
+        if (artist && (!artist.country || artist.country === draft.country) && publicUrl(artist.url)) {
+          catalogProfile = await adapter.artistProfile(artist, spend);
+          const links = new Map();
+          let bestSubscribers = -1;
+          if (sources.includes('youtube')) {
+            const youtubeAdapter = adapters.youtube;
+            for (const youtube_url of catalogProfile.youtube) {
+              try {
+                const channel = await youtubeAdapter.linked({ ...draft, youtube_url }, spend);
+                if (!channel || links.has(channel.id)) continue;
+                links.set(channel.id, channel);
+                if (channels.length) continue;
+                const metrics = await youtubeAdapter.fetch(channel, spend);
+                const country = metrics.find(item => item.field === 'artist_country')?.value;
+                if (!metrics.length || (country && country !== draft.country)) continue;
+                const subscribers = metrics.find(item => item.field === 'youtube_subscribers')?.value ?? 0;
+                if (subscribers > bestSubscribers) {
+                  bestSubscribers = subscribers;
+                  youtube = channel;
+                  youtubeMetrics = metrics;
+                }
+              } catch (error) {
+                counts.issues++;
+                if (error.message === 'budget') break;
+              }
+            }
+          }
+          if (channels.length > 1) {
+            const matched = channels.filter(channel => links.has(channel.id));
+            if (matched.length === 1) youtube = matched[0];
+          }
+          if ((!youtube && catalogs.length) || (youtube && links.has(youtube.id))) musicbrainz = artist;
+        }
+      } catch { counts.issues++; }
+    }
+    return { youtube, musicbrainz, catalogProfile, youtubeMetrics };
+  }
+
+  async function study(country, profiles, sources, counts) {
+    const name = profiles[0].name.trim();
+    const draft = { name, artist: name, country };
+    const evidence = [];
+    const identities = await publicProfiles(draft, profiles, sources, counts);
+    for (const source of sources) {
+      const adapter = adapters[source];
+      try {
+        const identity = ['youtube', 'musicbrainz'].includes(source) ? identities[source] :
+          (await resolveVerification(adapter, draft, spend)).identity;
+        if (!identity || !publicUrl(identity.url)) continue;
+        const metrics = (source === 'youtube' ? identities.youtubeMetrics : undefined) ??
+          await adapter.fetch(identity, spend, source === 'musicbrainz' ? identities.catalogProfile : undefined);
+        const statedCountry = identity.country ?? metrics.find(item => item.field === 'artist_country')?.value;
+        if (statedCountry && statedCountry !== country) continue;
+        if (identity.country && !metrics.some(item => item.field === 'artist_country')) {
+          metrics.push({ field: 'artist_country', value: identity.country, url: identity.url, method: 'measured' });
+        }
+        if (source === 'youtube' && metrics.length) draft.youtube_url = identity.url;
+        if (source === 'spotify' && metrics.length) draft.spotify_url = identity.url;
+        if (source === 'musicbrainz' && metrics.length) draft.musicbrainz_artist_source_url = identity.url;
+        for (const item of metrics) {
+          if (!publicUrl(item.url)) continue;
+          evidence.push({ ...item, source, verified_at: iso(now()) });
+          draft[item.field + '_source_url'] = item.url;
+          if (verificationFields.includes(item.field) && item.value != null && draft[item.field] == null) draft[item.field] = item.value;
+        }
+      } catch {
+        counts.issues++;
+      }
+    }
+    return { draft, evidence };
+  }
+
+  async function promote(run, candidate, evidence, weights, explanation) {
+    return write(async db => {
+      if (iso(now()).slice(0, 10) !== run.day || !await db.prepare("SELECT 1 FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").get(run.id)) return 'skipped';
+      const cap = await dailyCap(db);
+      const { total } = await db.prepare('SELECT COALESCE(SUM(queued), 0) AS total FROM bdr_discovery_runs WHERE day = ?').get(run.day);
+      if (total >= cap) return 'skipped';
+      const enabled = await enabledMarkets(db);
+      if (!enabled.includes(candidate.country)) return 'skipped';
+      const current = await currentWeights(db);
+      if (current.version !== weights.version) return 'explanation_pending';
+      if (assessment(scoringResult(scoringSignal(candidate), current.weights)).verdict !== 'high') return 'below_threshold';
+      const { items: [item] } = await ingestBdr(db, { items: [candidate] }, enabled, current, run.id);
+      if (item.status !== 'queued') return item.status === 'duplicate' ? 'duplicate' : 'issues';
+      const row = await db.prepare('SELECT evaluation FROM bdr_candidates WHERE id = ?').get(item.id);
+      const evaluation = JSON.parse(row.evaluation);
+      await addVerificationEvidence(db, 'bdr', item.id, evidence, evaluation.at);
+      const payload = { ...candidate, verification_owners: evidenceOwners(evidence, candidate) };
+      await db.prepare('UPDATE bdr_candidates SET payload = ?, evaluation = ?, model = ? WHERE id = ?')
+        .run(JSON.stringify(payload), JSON.stringify({ ...evaluation, reasons: explanation.reasons }), explanation.model, item.id);
+      await clearPending(db, candidate);
+      await db.prepare('UPDATE bdr_discovery_runs SET queued = queued + 1 WHERE id = ?').run(run.id);
+      return 'queued';
+    });
+  }
+
+  async function searchMarket(run, sources, leads) {
+    const counts = emptyCounts();
+    const seeds = [...new Set(leads.filter(row => marketCode(row.country) === run.country)
+      .map(row => scoringSignal(row).genre).filter(Boolean))].slice(0, 5);
+    const term = [...seeds, ''][Math.floor(now() / dayMs) % (seeds.length + 1)];
+    const market = (run.country === 'BR' ? brazil : markets).of(run.country);
+    const profiles = [];
+    let searched = 0, attempted = false;
+    for (const source of sources.filter(source => adapters[source].discover)) {
+      try {
+        for (const profile of await adapters[source].discover({ country: run.country, term, market }, spend)) {
+          const name = profile.name?.trim();
+          if (!name || name.length > 250) continue;
+          const group = profiles.find(group => leadDuplicate(group, { name }));
+          if (!group) profiles.push([{ ...profile, source }]);
+          else if (!group.some(row => row.source === source && row.id === profile.id)) group.push({ ...profile, source });
+        }
+        searched++;
+        attempted = true;
+      } catch (error) {
+        if (error.message !== 'budget') attempted = true;
+        counts.issues++;
+      }
+    }
+    counts.found = profiles.length;
+    return { counts, profiles, attempted, status: searched ? 'completed' : 'error' };
+  }
+
+  async function studyMarket(run, sources, { counts, profiles }, retryPending) {
+    const identities = await read(bdrIdentities);
+    const weights = await read(currentWeights);
+    const pending = await read(db => db.prepare('SELECT identity, payload, evidence FROM bdr_discovery_pending WHERE country = ? ORDER BY created, identity')
+      .all(run.country));
+    for (const row of retryPending ? pending : []) {
+      const candidate = JSON.parse(row.payload);
+      if (leadDuplicate(identities, candidate)) {
+        counts.duplicate++;
+        await write(db => clearPending(db, candidate));
+      } else await qualify(run, candidate, JSON.parse(row.evidence), weights, counts);
+    }
+    const pendingNames = new Set(pending.map(row => row.identity));
+    for (const group of profiles) {
+      const name = group[0].name.trim();
+      if (pendingNames.has(leadIdentity({ name }).name)) continue;
+      if (leadDuplicate(identities, { name })) { counts.duplicate++; continue; }
+      const { draft, evidence } = await study(run.country, group, sources, counts);
+      if (!evidence.some(item => item.field === 'artist_country' && item.value === run.country) ||
+          !evidence.some(item => item.field !== 'artist_country' && item.method === 'measured' && item.value != null)) {
+        counts.below_threshold++;
+        continue;
+      }
+      let candidate;
+      try { candidate = bdrCandidate(draft, [run.country]); }
+      catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        counts.issues++;
+        continue;
+      }
+      await qualify(run, candidate, evidence, weights, counts);
+    }
+  }
+
+  async function qualify(run, candidate, evidence, weights, counts) {
+    const signals = scoringSignal(candidate);
+    if (assessment(scoringResult(signals, weights.weights)).verdict !== 'high') {
+      counts.below_threshold++;
+      await write(db => clearPending(db, candidate));
+      return;
+    }
+    const cap = await read(async db => {
+      const { total } = await db.prepare('SELECT COALESCE(SUM(queued), 0) AS total FROM bdr_discovery_runs WHERE day = ?').get(run.day);
+      return total < await dailyCap(db);
+    });
+    if (!cap) return;
+    let explanation;
+    if (evaluate) {
+      try {
+        const instruction = await read(db => latestInstruction(db, 'icp'));
+        explanation = await evaluate(signals, weights.weights, instruction.instruction);
+      } catch { counts.issues++; }
+    }
+    const status = explanation?.model && explanation.reasons?.length
+      ? await promote(run, candidate, evidence, weights, explanation) : 'explanation_pending';
+    if (status === 'explanation_pending') await defer(candidate, evidence);
+    else if (status === 'duplicate' || status === 'below_threshold') await write(db => clearPending(db, candidate));
+    if (Object.hasOwn(counts, status)) counts[status]++;
+  }
+
+  async function tick() {
+    if (running) return false;
+    running = true;
+    try {
+      const start = now();
+      const day = iso(start).slice(0, 10);
+      const expiry = iso(start - 7200000);
+      const { enabled, sources, existing, pending, cap, stale } = await read(async db => ({
+        enabled: await enabledMarkets(db), sources: await verification.activeSources(db), cap: await dailyCap(db),
+        existing: await db.prepare('SELECT country, status FROM bdr_discovery_runs WHERE day = ?').all(day),
+        pending: await db.prepare('SELECT DISTINCT country FROM bdr_discovery_pending').all(),
+        stale: await db.prepare("SELECT 1 FROM bdr_discovery_runs WHERE status = 'running' AND started <= ? LIMIT 1").get(expiry),
+      }));
+      if (stale) {
+        await write(db => db.prepare("UPDATE bdr_discovery_runs SET status = 'error', finished = ?, issues = issues + 1 WHERE status = 'running' AND started <= ?")
+          .run(iso(start), expiry));
+      }
+      if (!cap) return false;
+      const canSearch = sources.some(source => adapters[source].discover);
+      const offset = enabled.length ? Math.floor(start / dayMs) % enabled.length : 0;
+      const ordered = [...enabled.slice(offset), ...enabled.slice(0, offset)].filter(country =>
+        !existing.some(row => row.country === country && (row.status !== 'deferred' || !canSearch)) &&
+        (canSearch || pending.some(row => row.country === country)));
+      if (!ordered.length) return false;
+      const leads = await read(db => db.prepare(`SELECT country, genre FROM leads WHERE is_demo = 0 AND icp_score IS NOT NULL
+        AND genre <> '' ORDER BY icp_score DESC, id`).all());
+      const batch = await write(async db => {
+        const runs = [];
+        for (const country of ordered) {
+          const id = randomUUID();
+          const claimed = await db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+            VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO UPDATE SET status = 'running', started = excluded.started
+            WHERE bdr_discovery_runs.status = 'deferred' RETURNING *`).get(id, day, country, iso(now()));
+          if (claimed) runs.push({ ...claimed, resumed: claimed.id !== id });
+        }
+        return runs;
+      });
+      const searches = [];
+      for (const run of batch) {
+        const result = iso(now()).slice(0, 10) === day ? await searchMarket(run, sources, leads) : null;
+        if (result?.attempted || (result && !run.resumed && pending.some(row => row.country === run.country))) {
+          if (!result.attempted) result.status = 'deferred';
+          searches.push({ run, result });
+        } else await write(db => db.prepare(run.resumed
+          ? "UPDATE bdr_discovery_runs SET status = 'deferred' WHERE id = ? AND status = 'running'"
+          : "DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").run(run.id));
+      }
+      for (const { run, result } of searches) {
+        const { counts } = result;
+        let { status } = result;
+        if (run.resumed) {
+          for (const key of ['duplicate', 'below_threshold', 'explanation_pending', 'issues']) counts[key] += run[key];
+        }
+        try { await studyMarket(run, sources, result, !run.resumed); }
+        catch (error) {
+          console.error('Falha interna: discovery market:', error.code ?? error.name);
+          counts.issues++;
+          status = 'error';
+        }
+        await write(db => db.prepare(`UPDATE bdr_discovery_runs SET found = ?, duplicate = ?, below_threshold = ?,
+          issues = ?, explanation_pending = ?, finished = ?, status = ? WHERE id = ? AND status = 'running'`)
+          .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, counts.explanation_pending, iso(now()), status, run.id));
+      }
+      return true;
+    } finally { running = false; }
+  }
+  return { tick, settings, configure };
+}

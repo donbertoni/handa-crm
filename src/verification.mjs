@@ -21,11 +21,26 @@ CREATE INDEX IF NOT EXISTS verification_target ON verification_evidence (kind, t
 CREATE TABLE IF NOT EXISTS bdr_chats (
   owner BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   transcript TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bdr_discovery_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1), daily_cap INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bdr_discovery_runs (
+  id TEXT PRIMARY KEY, day TEXT NOT NULL, country TEXT NOT NULL, started TEXT NOT NULL,
+  finished TEXT, status TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0, duplicate INTEGER NOT NULL DEFAULT 0,
+  below_threshold INTEGER NOT NULL DEFAULT 0, queued INTEGER NOT NULL DEFAULT 0, issues INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (day, country)
+);
+CREATE TABLE IF NOT EXISTS bdr_discovery_pending (
+  country TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, evidence TEXT NOT NULL, created TEXT NOT NULL,
+  PRIMARY KEY (country, identity)
 );`;
 export const verificationQuotaColumns = [
   ['agent_sources', 'chat_used', 'INTEGER NOT NULL DEFAULT 0'],
+  ['agent_sources', 'discovery_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['bdr_chats', 'quota_day', 'TEXT'],
   ['bdr_chats', 'quota_used', 'INTEGER NOT NULL DEFAULT 0'],
+  ['bdr_discovery_runs', 'explanation_pending', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const iso = ms => new Date(ms).toISOString();
@@ -70,24 +85,27 @@ export function createVerification({ read, write, adapters, currentWeights, with
   async function config(db, source) {
     return await db.prepare('SELECT * FROM agent_sources WHERE source = ?').get(source) ?? defaultSource(source);
   }
-  async function spend(source, units, user, detailUnits = 0) {
+  async function spend(source, units, user, detailUnits = 0, discovery = false) {
     return write(async db => {
       const row = await config(db, source);
       const day = iso(now()).slice(0, 10);
       const used = row.day === day ? row.used : 0;
       const chatUsed = row.day === day ? row.chat_used : 0;
+      const discoveryUsed = row.day === day ? row.discovery_used ?? 0 : 0;
       const required = units + detailUnits;
       if (!row.enabled || used + required > row.budget) return false;
+      if ((user || discovery) && chatUsed + discoveryUsed + required > Math.floor(row.budget / 2)) return false;
+      if (discovery && discoveryUsed + required > Math.floor(row.budget / 4)) return false;
       let personal = 0;
       if (user) {
-        if (chatUsed + required > Math.floor(row.budget / 2)) return false;
         const usage = await db.prepare('SELECT quota_day, quota_used FROM bdr_chats WHERE owner = ?').get(user.id);
         personal = usage?.quota_day === day ? usage.quota_used : 0;
         if (personal + required > chatQuota[user.role === 'partner' ? 'partner' : 'staff']) return false;
       }
-      await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used, chat_used) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used, chat_used = excluded.chat_used`)
-        .run(source, row.enabled, row.budget, day, used + units, chatUsed + (user ? units : 0));
+      await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used, chat_used, discovery_used) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used, chat_used = excluded.chat_used,
+        discovery_used = excluded.discovery_used`)
+        .run(source, row.enabled, row.budget, day, used + units, chatUsed + (user ? units : 0), discoveryUsed + (discovery ? units : 0));
       if (user) {
         await db.prepare(`INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (?, ?, ?, ?)
           ON CONFLICT (owner) DO UPDATE SET quota_day = excluded.quota_day, quota_used = excluded.quota_used`)
@@ -129,6 +147,21 @@ export function createVerification({ read, write, adapters, currentWeights, with
     if (job.kind === 'lead') return db.prepare('SELECT * FROM leads WHERE id = ? AND is_demo = 0').get(Number(job.target));
     const row = await db.prepare("SELECT payload, evaluation FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(job.target);
     return row ? { ...JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) } : null;
+  }
+  async function discoveryPayload(db, job) {
+    if (!['youtube', 'musicbrainz'].includes(job.source)) return null;
+    const target = job.kind === 'lead' ? 'lead' : 'id';
+    const value = job.kind === 'lead' ? Number(job.target) : job.target;
+    const row = await db.prepare(`SELECT b.payload FROM bdr_candidates b JOIN bdr_discovery_runs d ON d.id = b.run_id
+      WHERE b.` + target + ' = ? LIMIT 1').get(value);
+    return row ? JSON.parse(row.payload) : null;
+  }
+  async function sameYouTubeChannel(subject, profile) {
+    if ((subject.youtube_url || null) === (profile.youtube_url || null)) return true;
+    if (!subject.youtube_url || !profile.youtube_url || !adapters.youtube?.available) return false;
+    const expected = await adapters.youtube.linked(profile, spend);
+    const actual = await adapters.youtube.linked(subject, spend);
+    return Boolean(expected && actual?.id === expected.id);
   }
   async function persist(db, job, metrics, at) {
     const subject = await findTarget(db, job);
@@ -194,14 +227,17 @@ export function createVerification({ read, write, adapters, currentWeights, with
         const claim = randomUUID();
         await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
           WHERE kind = ? AND target = ? AND source = ?`).run(iso(now() + hour), claim, job.kind, job.target, job.source);
-        return { job: { ...job, claim }, subject: await findTarget(db, job) };
+        return { job: { ...job, claim }, subject: await findTarget(db, job), profile: await discoveryPayload(db, job) };
       });
       if (!claimed) return false;
-      const { job, subject } = claimed;
+      const { job, subject, profile } = claimed;
       let status = 'unavailable', error = null, metrics = [];
       try {
         const adapter = adapters[job.source];
-        const resolved = subject && await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
+        const resolved = !subject ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
+          musicbrainz_artist_source_url: job.source === 'musicbrainz' && profile.musicbrainz_artist_source_url &&
+            await sameYouTubeChannel(subject, profile) ? profile.musicbrainz_artist_source_url : null,
+        }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
         if (resolved?.identity) {
           metrics = await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';
@@ -224,5 +260,6 @@ export function createVerification({ read, write, adapters, currentWeights, with
       return true;
     } finally { running = false; }
   }
-  return { spend, settings, configure, activeSources, enqueueLead, tick };
+  return { spend, spendDiscovery: (source, units, detailUnits) => spend(source, units, null, detailUnits, true),
+    settings, configure, activeSources, enqueueLead, tick };
 }

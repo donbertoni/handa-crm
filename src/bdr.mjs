@@ -87,13 +87,17 @@ export function leadDuplicate(list, candidate) {
   });
 }
 
-export async function ingestBdr(db, input, markets, { version, weights }) {
-  const records = bdrRecords(input);
-  const runId = randomUUID();
+export async function bdrIdentities(db) {
   const identities = await db.prepare('SELECT id, name, artist, email FROM leads').all();
   for (const row of await db.prepare('SELECT id, payload FROM bdr_candidates').all()) {
     identities.push(bdrIdentity({ ...JSON.parse(row.payload), id: row.id }));
   }
+  return identities;
+}
+
+export async function ingestBdr(db, input, markets, { version, weights }, runId = randomUUID()) {
+  const records = bdrRecords(input);
+  const identities = await bdrIdentities(db);
   const items = [];
   for (const [index, raw] of records.entries()) {
     let candidate;
