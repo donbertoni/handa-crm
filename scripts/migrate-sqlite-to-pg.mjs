@@ -13,31 +13,35 @@ export const tables = {
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
     'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason'],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
-  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference'],
+  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created'],
 };
 
 const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(-5), ...tables.activity.slice(5)]);
+const receiptCreated = (table, column) => table === 'recoveries' && column === 'created';
 
 export async function snapshot(db, { columnsByTable = {} } = {}) {
   const data = {};
   for (const [table, columns] of Object.entries(tables)) {
-    const selection = columns.map(column => addedFields.has(column) &&
+    const selection = columns.map(column => (addedFields.has(column) || receiptCreated(table, column)) &&
       columnsByTable[table] && !columnsByTable[table].has(column) ? 'NULL AS ' + column : column);
     data[table] = await db.prepare('SELECT ' + selection.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
   }
   return data;
 }
 
-function snapshotValue(row, column) {
+function snapshotValue(row, column, table) {
   if (column === 'spreadsheet_rank') return row[column]?.trim() || spreadsheetRankFromNotes(row.notes);
   if (column === 'role') return currentRole(row[column]);
-  if (addedFields.has(column)) return row[column] ?? null;
+  if (addedFields.has(column) || receiptCreated(table, column)) return row[column] ?? null;
   return row[column];
 }
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-const snapshotFingerprint = data => 'v3:' + hash(Object.entries(tables).map(([table, columns]) =>
-  data[table].map(row => columns.map(column => snapshotValue(row, column)))));
+const snapshotFingerprint = data => 'v3:' + hash(Object.entries(tables).map(([table, columns]) => {
+  const fields = table === 'recoveries' && data.recoveries.every(receipt => receipt.created == null)
+    ? columns.filter(column => !receiptCreated(table, column)) : columns;
+  return data[table].map(row => fields.map(column => snapshotValue(row, column, table)));
+}));
 
 export async function importSnapshot(store, data, { requireClean = true } = {}) {
   if (!data.users.some(user => currentRole(user.role) === 'admin' && user.active && user.password_hash) ||
@@ -60,7 +64,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     }
     for (const [table, columns] of Object.entries(tables)) {
       const insert = db.prepare('INSERT INTO ' + table + ' (' + columns.join(', ') + ') VALUES (' + columns.map(() => '?').join(', ') + ')');
-      for (const row of data[table]) await insert.run(...columns.map(column => snapshotValue(row, column)));
+      for (const row of data[table]) await insert.run(...columns.map(column => snapshotValue(row, column, table)));
       if (table !== 'settings') {
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }

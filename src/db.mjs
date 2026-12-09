@@ -102,6 +102,7 @@ function migrateRecoveries(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(recoveries)').all().map(column => column.name));
   if (!existing.has('paid_on')) db.exec('ALTER TABLE recoveries ADD COLUMN paid_on TEXT');
   if (!existing.has('payment_reference')) db.exec('ALTER TABLE recoveries ADD COLUMN payment_reference TEXT');
+  if (!existing.has('created')) db.exec('ALTER TABLE recoveries ADD COLUMN created TEXT');
 }
 
 function migrateLeads(db) {
@@ -172,7 +173,7 @@ function seed(db) {
 }
 
 export async function getRecoveries(db, user) {
-  const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference,
+  const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference, r.created,
     COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
     FROM recoveries r JOIN leads l ON l.id = r.lead
     ${canReview(user.role) ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)

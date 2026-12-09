@@ -33,3 +33,14 @@ test('CSV exports use locale delimiters, BOM, quoting and inert user text', () =
     '\uFEFF"Artista";"US$"\r\n"São ""João""";"\'=1+2"\r\n');
   assert.equal(csvText([['Artist', 'USD'], ['Band', 42]], 'en'), '\uFEFF"Artist","USD"\r\n"Band","42"\r\n');
 });
+
+test('recoveries without dates export for all time, with period filtering by received, due, then created', () => {
+  const data = {
+    leads: [{ id: 1, stage: 'prospecting', created: '2026-03-01' }], activity: [], partners: [],
+    recoveries: [{ id: 1, lead: 1 }, { id: 2, lead: 1, created: '2026-03-09' },
+      { id: 3, lead: 1, due: '2026-03-10', created: '2026-03-08' },
+      { id: 4, lead: 1, recovered: '2026-03-08', due: '2026-03-10' }],
+  };
+  assert.deepEqual(buildReport(data, { today: '2026-03-20' }).recoveries.map(row => row.id), [1, 2, 3, 4]);
+  assert.deepEqual(buildReport(data, { today: '2026-03-20', from: '2026-03-09', to: '2026-03-10' }).recoveries.map(row => row.id), [2, 3]);
+});

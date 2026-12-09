@@ -57,7 +57,8 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
     return { stage, entered, advanced: index < forward.length - 1 ? advanced : null,
       conversion: index < forward.length - 1 ? ratio(advanced, entered) : null, days: average(durations) };
   });
-  const receipts = recoveries.filter(row => all.has(row.lead) && (!partner || row.rep === partner) && inPeriod(row.recovered ?? row.due));
+  const receipts = recoveries.filter(row => all.has(row.lead) && (!partner || row.rep === partner) &&
+    ((!from && !to) || inPeriod(row.recovered || row.due || row.created)));
   const ranking = partners.filter(row => !partner || row.id === partner).map(owner => {
     const owned = current.filter(lead => lead.rep === owner.id);
     const cohort = owned.filter(lead => inPeriod(lead.created));

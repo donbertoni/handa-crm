@@ -44,6 +44,7 @@ const schema = `
     amount BIGINT NOT NULL, recovered TEXT, due TEXT, status TEXT NOT NULL, rate INTEGER NOT NULL,
     paid_on TEXT, payment_reference TEXT
   );
+  ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS created TEXT;
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at BIGINT NOT NULL
   );
