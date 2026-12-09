@@ -19,7 +19,7 @@ export const importFields = {
   tier: ['Tier', 'Nivel', 'Nível'],
   segment: ['Segmento', 'Segment'],
   business_type: ['Tipo de empresa', 'Tipo de negocio', 'Business type'],
-  roster_size: ['Artistas no catálogo', 'Artistas en el catálogo', 'Roster size'],
+  roster_size: ['Artistas no catálogo', 'Artistas en el catálogo', 'Artists on the roster', 'Roster size'],
   distribution_markets: ['Mercados de distribuição', 'Mercados de distribución', 'Distribution markets'],
   catalog_release_count: ['Lançamentos no catálogo', 'Lanzamientos en el catálogo', 'Catalog releases'],
   rep: ['Partner', 'Responsável', 'Responsable', 'Assigned to'],
