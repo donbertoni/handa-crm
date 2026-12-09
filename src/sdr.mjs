@@ -39,7 +39,10 @@ const languageFor = market => market === 'BR' ? 'pt-BR' : market === 'HT' ? 'en'
 const instant = () => new Date().toISOString();
 const text = (value, max) => typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
 const normalizeContact = (kind, value) => {
-  if (kind === 'email') return /^[^@\s?&#:/]+@[^@\s?&#:/]+\.[^@\s?&#:/]+$/.test(value ?? '') ? value : null;
+  if (kind === 'email') {
+    const email = typeof value === 'string' ? value.trim() : '';
+    return /^[^@\s?&#:/]+@[^@\s?&#:/]+\.[^@\s?&#:/]+$/.test(email) ? email : null;
+  }
   return typeof value === 'string' && /^\+[1-9]\d{7,14}$/.test(value.replace(/[\s().-]/g, '')) ? value.replace(/\D/g, '') : null;
 };
 const audit = (db, draft, actor, event, details = null) => db.prepare(
@@ -58,12 +61,27 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     return lead;
   }
   const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
+  function destinations(lead, rows, channel) {
+    if (channel !== 'email' && channel !== 'whatsapp') return [];
+    const kind = channel === 'email' ? 'email' : 'phone';
+    return [lead[kind], ...rows.filter(row => row.kind === kind && row.confirmed_at).map(row => row.value)]
+      .map(value => normalizeContact(kind, value)).filter(Boolean);
+  }
+  function approvedDestination(lead, rows, draft) {
+    if (draft.status !== 'approved' || !draft.destination) return null;
+    const current = destinations(lead, rows, draft.channel);
+    if (draft.channel !== 'email') return current.includes(draft.destination) ? draft.destination : null;
+    const email = normalizeContact('email', draft.destination);
+    return email && current.some(value => value.toLowerCase() === email.toLowerCase()) ? email : null;
+  }
   const signatureFor = (draft, user, lead) => handaSignature(draft.language, user, marketCode(lead.country));
   async function list(db, lead, user, partner) {
+    const publicContacts = await contacts(db, lead.id);
     const drafts = (await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead.id))
       .map(row => ['draft', 'approved'].includes(row.status) ? { ...row,
         body: row.body.replace(/\n\n(?:Att,|Atentamente,|Best regards,)\n[^\n]+$/u, ''),
         signature: signatureFor(row, user, lead),
+        destination: approvedDestination(lead, publicContacts, row),
       } : row);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
       LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead.id);
@@ -72,7 +90,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       events: events.map(({ details, ...event }) => event),
       contacts: [],
     };
-    return { drafts, events, contacts: await contacts(db, lead.id) };
+    return { drafts, events, contacts: publicContacts };
   }
   async function prepare(db, id, kind, parent, classification, partner) {
     const lead = await getLead(db, id, partner);
@@ -186,10 +204,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       if (action === 'approve') {
         if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');
         if (input.channel !== 'copy') {
-          const kind = input.channel === 'email' ? 'email' : 'phone';
-          const manual = kind === 'email' ? lead.email : lead.phone;
-          const confirmed = await db.prepare('SELECT value FROM sdr_contacts WHERE lead = ? AND kind = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id LIMIT 1').get(lead.id, kind);
-          destination = normalizeContact(kind, manual || confirmed?.value);
+          const confirmed = await db.prepare('SELECT kind, value, confirmed_at FROM sdr_contacts WHERE lead = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id').all(lead.id);
+          destination = destinations(lead, confirmed, input.channel)[0] ?? null;
           if (!destination) bad('Não há contato válido para este canal.');
         }
       }

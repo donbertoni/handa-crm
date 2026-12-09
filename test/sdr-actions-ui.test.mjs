@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+test('approved SDR actions keep signed copy separate from the optional channel link', async t => {
+  const handlers = {};
+  const nodes = new Map();
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      classList: { toggle() {} }, focus() {}, querySelector() { return null; },
+      removeAttribute() {}, showModal() { this.open = true; },
+    });
+    return nodes.get(id);
+  };
+  const draft = { id: 'key', kind: 'first_contact', language: 'pt-BR', subject: 'Subject', body: 'Copy & paste', signature: 'Sender' };
+  const user = { role: 'partner', name: 'Partner Fixture', locale: 'pt-BR' };
+  let row, clipboardMode = 'success', legacyCopyResult = false, copied, selected;
+  const globals = {
+    document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; },
+      execCommand(command) { assert.equal(command, 'copy'); return legacyCopyResult; } },
+    navigator: { clipboard: { async writeText(message) {
+      if (clipboardMode === 'blocked') throw Error('Clipboard blocked');
+      copied = message;
+    } } },
+    fetch: async path => Response.json(path === '/api/sdr/leads/1' ? { drafts: [row], contacts: [], events: [] } : { user, leads: [] }),
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key]);
+  }
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === './domain.mjs' && context.parentURL === new URL('../public/app.mjs', import.meta.url).href)
+        return nextResolve(new URL('../src/domain.mjs', import.meta.url).href, context);
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  await import('../public/app.mjs');
+  const click = button => handlers.click({ target: { closest: () => button }, preventDefault() {} });
+  async function render(status, channel, destination) {
+    row = { ...draft, status, channel, destination };
+    await click({ dataset: { action: 'sdr', id: '1' }, classList: { contains: () => false } });
+    return element('dialog').innerHTML;
+  }
+  assert.doesNotMatch(await render('draft', 'whatsapp', '5511999990000'), /data-action="sdr-copy"|https:\/\/wa\.me\//);
+  const phone = await render('approved', 'whatsapp', '5511999990000');
+  assert.match(phone, /data-action="sdr-copy" data-message="Subject\n\nCopy &amp; paste\n\nSender"/);
+  assert.match(phone, /https:\/\/wa\.me\/5511999990000\?text=Copy%20%26%20paste%0A%0ASender/);
+  assert.match(phone, /Abrir no WhatsApp/);
+  assert.match(phone, /Registrar envio manual/);
+  const email = await render('approved', 'email', 'person+qa@example.test');
+  assert.match(email, /mailto:person%2Bqa%40example.test\?subject=Subject&amp;body=Copy%20%26%20paste%0A%0ASender/);
+  assert.match(email, /Abrir no e-mail/);
+  for (const [channel, destination] of [['whatsapp', null], ['whatsapp', 'invalid'], ['email', null], ['copy', null]]) {
+    const html = await render('approved', channel, destination);
+    assert.match(html, /data-action="sdr-copy"/);
+    assert.doesNotMatch(html, /https:\/\/wa\.me\/|mailto:/);
+  }
+  const fallback = { hidden: true, focus() {}, select() { selected = this.value; } };
+  const status = {};
+  const message = 'Subject\n\nCopy & paste\n\nSender';
+  const copy = {
+    dataset: { action: 'sdr-copy', message }, classList: { contains: () => false }, focus() {},
+    closest: () => ({ querySelector: selector => selector === '.sdr-copy-fallback' ? fallback : status }),
+  };
+  await click(copy);
+  assert.equal(copied, message);
+  assert.equal(status.textContent, 'Mensagem copiada');
+  assert.equal(fallback.hidden, true);
+  clipboardMode = 'blocked';
+  legacyCopyResult = true;
+  await click(copy);
+  assert.equal(selected, message);
+  assert.equal(status.textContent, 'Mensagem copiada');
+  assert.equal(fallback.hidden, true);
+  legacyCopyResult = false;
+  await click(copy);
+  assert.equal(selected, message);
+  assert.equal(fallback.hidden, false);
+  assert.match(status.textContent, /Copie o texto selecionado/);
+});
