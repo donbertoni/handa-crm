@@ -7,6 +7,8 @@ export const segmentFields = {
   roster_size: 'INTEGER',
   distribution_markets: 'INTEGER',
   catalog_release_count: 'INTEGER',
+  publisher_profile: "TEXT CHECK (publisher_profile IN ('publisher', 'independent_publisher'))",
+  global_subpublishing: "TEXT CHECK (global_subpublishing IN ('none', 'active'))",
 };
 export const splitFields = {
   deal_fee_pct: 'INTEGER',
@@ -19,9 +21,15 @@ const numericFields = ['roster_size', 'distribution_markets', 'catalog_release_c
 export function leadSegment(input) {
   const segment = input.segment ?? 'b2c';
   if (!['b2b', 'b2c'].includes(segment)) throw new HttpError(400, 'Segmento inválido.', {}, 'segment');
-  if (segment === 'b2c') return { segment, business_type: null, ...Object.fromEntries(numericFields.map(key => [key, null])) };
+  if (segment === 'b2c') return { segment, business_type: null, publisher_profile: null, global_subpublishing: null,
+    ...Object.fromEntries(numericFields.map(key => [key, null])) };
   if (!businessTypes.includes(input.business_type)) throw new HttpError(400, 'Selecione o tipo de empresa.', {}, 'business_type');
   const result = { segment, business_type: input.business_type };
+  for (const [key, allowed] of [['publisher_profile', ['publisher', 'independent_publisher']], ['global_subpublishing', ['none', 'active']]]) {
+    const value = input.business_type === 'catalog_owner' ? input[key] || null : null;
+    if (value !== null && !allowed.includes(value)) throw new HttpError(400, 'Valor inválido.', {}, key);
+    result[key] = value;
+  }
   for (const key of numericFields) {
     const raw = input[key];
     const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;

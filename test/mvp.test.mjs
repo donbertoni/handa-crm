@@ -297,6 +297,39 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
 });
 
+test('the BDR queue prioritizes publishers and recovery evidence without changing scores', async t => {
+  const { db, request, admin, gestor } = await setup(t, {
+    verificationAdapters: {}, sdrInterval: 0, gemini: { async draft() { return { body: 'fixture', model: 'fixture' }; } },
+  });
+  const b2b = { country: 'BR', segment: 'b2b', business_type: 'catalog_owner', catalog_release_count: 240 };
+  const batch = await request('bdr/ingest', admin, 201, [
+    { ...b2b, name: 'Independent Publisher', publisher_profile: 'independent_publisher', global_subpublishing: 'none' },
+    { ...b2b, name: 'Recovery Prospect', catalog_release_count: 100 },
+    { ...b2b, name: 'Higher Score' },
+    { ...b2b, name: 'Warner Chappell Brasil' },
+  ]);
+  const [publisher, recovery, higher, major] = batch.items;
+  assert.equal(major.status, 'invalid');
+  const before = JSON.parse(db.prepare('SELECT evaluation FROM bdr_candidates WHERE id = ?').get(recovery.id).evaluation).score;
+  await addVerificationEvidence(db, 'bdr', recovery.id, [
+    { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'], worksWithoutIswc: 1 },
+      url: 'https://musicbrainz.org/label/fixture', method: 'listed', verified_at: '2026-01-01T00:00:00.000Z' },
+  ]);
+  const queue = await request('bdr', gestor, 200);
+  assert.deepEqual(queue.map(row => row.id), [publisher.id, recovery.id, higher.id]);
+  assert.ok(queue[1].evaluation.score < queue[2].evaluation.score);
+  assert.equal(queue[1].evaluation.score, before);
+  const { id } = await request('bdr/' + publisher.id + '/approve', gestor, 201, {});
+  const { lead } = await request('leads/' + id, admin, 200);
+  assert.equal(lead.publisher_profile, 'independent_publisher');
+  assert.equal(lead.global_subpublishing, 'none');
+  const base = 'sdr/leads/' + id;
+  await request(base + '/drafts', admin, 201, { kind: 'first_contact' });
+  const { drafts: [draft] } = await request(base, admin, 200);
+  assert.match(draft.body, /auditoria e administração autoral internacional/);
+  assert.doesNotMatch(draft.body, /distribuição|sem subedição/i);
+});
+
 test('staff see daily agent progress, and only Admin can change the targets', async t => {
   const { db, request, admin, gestor, first } = await setup(t, {
     verificationAdapters: {}, sdrInterval: 0,

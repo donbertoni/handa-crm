@@ -53,6 +53,16 @@ the next run without using a suggestion slot. Admins can lower the overall cap (
 discovery) and view market run history in **Configurações**. Admin/Gestor must
 still approve each suggestion.
 
+Discovery searches MusicBrainz's public publisher listings by country as well.
+A publisher must have a corroborating website or YouTube link; the listing
+alone does not confirm independence or the absence of global sub-publishing.
+Record confirmed editorial status explicitly in the lead profile or BDR import.
+`BDR_PUBLISHER_EXCLUSIONS` accepts additional comma- or newline-separated legal
+names or public aliases, in addition to the built-in major-publisher exclusions.
+Eligible high-fit candidates are ranked by publisher priority, then MusicBrainz
+recovery signals, then numeric ICP. Recovery signals and publisher priority do
+not alter the ICP score.
+
 **Daily agent goals.** The Admin/Gestor dashboard shows today's autonomous BDR
 suggestions queued against a default goal of 20, and distinct SDR contacts logged
 as sent against a goal of 10. Approvals are shown separately and do not count as

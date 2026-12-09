@@ -9,6 +9,7 @@ const locales = {
     manager: market => market ? `Gerência da Handa — ${market}` : 'Gerência da Handa',
     partner: market => `Representante da Handa — ${market}`,
     catalog: 'A Handa ajuda a identificar e recuperar royalties autorais de execução pública e direitos mecânicos não reclamados, auditando as obras do catálogo e dos compositores que vocês representam.',
+    publisher: 'A Handa oferece auditoria e administração autoral internacional para identificar e recuperar royalties de execução pública e direitos mecânicos não reclamados no catálogo que vocês administram.',
     writer: 'A Handa ajuda a identificar e recuperar royalties autorais de execução pública e direitos mecânicos não reclamados pelas suas composições.',
     process: 'Quando há lacunas, a Handa registra as obras, vincula as gravações às composições e solicita os valores retidos junto às sociedades arrecadadoras.',
     subject: 'Royalties autorais',
@@ -23,6 +24,7 @@ const locales = {
     manager: market => market ? `Gerencia de Handa — ${market}` : 'Gerencia de Handa',
     partner: market => `Representante de Handa — ${market}`,
     catalog: 'Handa ayuda a identificar y recuperar regalías de autor no reclamadas de ejecución pública y derechos mecánicos mediante auditorías de las obras del catálogo y de las personas compositoras que representan.',
+    publisher: 'Handa ofrece auditoría y administración editorial internacional para identificar y recuperar regalías de ejecución pública y derechos mecánicos no reclamadas en el catálogo que administran.',
     writer: 'Handa ayuda a identificar y recuperar regalías de autor no reclamadas de ejecución pública y derechos mecánicos por tus composiciones.',
     process: 'Cuando faltan registros o datos, Handa registra las obras, vincula las grabaciones con las composiciones y reclama los importes retenidos ante las entidades de gestión.',
     subject: 'Regalías de autor',
@@ -37,6 +39,7 @@ const locales = {
     manager: market => market ? `${market} Manager of Handa` : 'Manager of Handa',
     partner: market => `${market} Partner of Handa`,
     catalog: 'Handa helps identify and recover unclaimed songwriting royalties for public performance and mechanical rights by auditing the compositions in your catalogue and those of the writers you represent.',
+    publisher: 'Handa offers catalogue audits and international publishing administration to help identify and recover unclaimed public-performance and mechanical royalties for the works you administer.',
     writer: 'Handa helps identify and recover unclaimed songwriting royalties for public performance and mechanical rights earned by your compositions.',
     process: 'Where there are gaps, Handa registers songs, matches recordings to compositions and claims held royalties with collecting societies.',
     subject: 'Songwriting royalties',
@@ -82,7 +85,7 @@ export function handaDraft({ body, kind, classification, language, segment, busi
   if (kind === 'reply' && classification !== 'interested') {
     return { subject: copy.subject, body: introduction };
   }
-  const offer = segment === 'b2b' ? copy.catalog : copy.writer;
+  const offer = segment === 'b2b' ? businessType === 'catalog_owner' ? copy.publisher : copy.catalog : copy.writer;
   const rights = segment === 'b2b' && businessType !== 'label' ? {
     'pt-BR': 'A análise abrange apenas direitos autorais que sua empresa administra ou está autorizada a reclamar.',
     es: 'La revisión cubre solo los derechos de autor que su empresa administra o está autorizada a reclamar.',

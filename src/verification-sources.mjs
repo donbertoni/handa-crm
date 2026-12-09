@@ -14,7 +14,7 @@ const metric = (field, value, url, method = 'measured') => {
 };
 const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
   ? metric(field, Number(value), url) : [];
-function rightsEvidence(entity, url) {
+function rightsEvidence(entity, url, workLinksRequested = false) {
   const identifiers = (rows, pattern) => Array.isArray(rows)
     ? [...new Set(rows.filter(value => typeof value === 'string' && pattern.test(value)))].sort() : null;
   const ipis = identifiers(entity.ipis, /^\d{11}$/);
@@ -26,7 +26,9 @@ function rightsEvidence(entity, url) {
   }
   if (ipis === null && isnis === null && !works.size) return [];
   const worksWithoutIswc = [...works.values()].filter(found => !found).length;
-  return [{ field: 'musicbrainz_rights', value: { ipis, isnis, worksWithoutIswc }, url, method: 'listed' }];
+  const workLinks = workLinksRequested && Array.isArray(entity.relations)
+    ? new Set(entity.relations.flatMap(row => row.work?.id ? [row.work.id] : [])).size : null;
+  return [{ field: 'musicbrainz_rights', value: { ipis, isnis, worksWithoutIswc, ...(workLinks == null ? {} : { workLinks }) }, url, method: 'listed' }];
 }
 const officialWebsites = profile => (profile.relations ?? []).filter(row => row.type === 'official homepage').flatMap(row => {
   try {
@@ -182,6 +184,27 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return (result.artists ?? []).filter(row => row.country === country).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id))
           .map(identity => ({ ...identity, country })));
       },
+      async discoverPublishers({ country }, spend) {
+        const result = await musicbrainz('label', { query: 'type:publisher AND country:' + country, limit: 6 }, spend);
+        return (result.labels ?? []).filter(row => row.country === country && normalized(row.type) === 'publisher' && musicbrainzId.test(row.id))
+          .flatMap(row => candidate('musicbrainz', row.id, row.name, 'https://musicbrainz.org/label/' + row.id))
+          .map(identity => ({ ...identity, segment: 'b2b', business_type: 'catalog_owner', publisher_profile: 'publisher' }));
+      },
+      async publisherEvidence(identity, country, spend) {
+        if (!musicbrainzId.test(identity.id)) return [];
+        const label = await musicbrainz('label/' + identity.id, { inc: 'url-rels' }, spend);
+        if (label.country !== country || normalized(label.type) !== 'publisher' || normalized(label.name) !== normalized(identity.name)) return [];
+        const sites = officialWebsites(label);
+        const channels = (label.relations ?? []).flatMap(row => {
+          const channel = inputUrl(row.url?.resource, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
+          return channel ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
+        });
+        if (!sites.length && !channels.length) return [];
+        const url = 'https://musicbrainz.org/label/' + identity.id;
+        const releases = await musicbrainz('release', { label: identity.id, limit: 1 }, spend);
+        return [...metric('company_country', country, url), ...numberMetric('catalog_release_count', releases['release-count'], url),
+          ...sites, ...channels.slice(0, 1), ...rightsEvidence(label, url)];
+      },
       async search(name, spend) {
         const result = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '"', limit: 6 }, spend);
         return (result.artists ?? []).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id),
@@ -206,7 +229,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           id = matches[0].id;
         }
         const profile = await musicbrainz(kind + '/' + id, kind === 'artist' ? { inc: 'work-rels' } : {}, spend);
-        return rightsEvidence(profile, 'https://musicbrainz.org/' + kind + '/' + id);
+        return rightsEvidence(profile, 'https://musicbrainz.org/' + kind + '/' + id, kind === 'artist');
       },
       async artistProfile(identity, spend) {
         const profile = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels' }, spend);
@@ -248,7 +271,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
           ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url), ...officialWebsites(artist),
-          ...rightsEvidence(artist, identity.url)];
+          ...rightsEvidence(artist, identity.url, true)];
       },
     },
     lastfm: {

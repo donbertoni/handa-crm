@@ -250,7 +250,10 @@ export function createVerification({ read, write, adapters, currentWeights, with
       try {
         const adapter = adapters[job.source];
         const labelId = subject?.segment === 'b2b' && job.source === 'musicbrainz' ? linkedMusicBrainz(subject, 'label') : null;
-        if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
+        if (labelId && subject?.business_type === 'catalog_owner' && subject.publisher_profile && adapter.publisherEvidence) {
+          metrics = await adapter.publisherEvidence({ id: labelId, name: subject.name }, subject.country, spend);
+          status = metrics.length ? 'verified' : 'unavailable';
+        } else if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
             adapter.companyEvidence && adapters.youtube?.available && await sameYouTubeChannel(subject, profile)) {
           const channel = await adapters.youtube.linked(profile, spend);
           if (channel) metrics = await adapter.companyEvidence(channel, subject.country, adapters.youtube, spend, labelId);

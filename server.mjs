@@ -12,7 +12,7 @@ import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
-import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { bdrLeadFields, bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createSdr } from './src/sdr.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
@@ -190,8 +190,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       FROM bdr_candidates WHERE status = 'pending'` +
       (country ? ' AND country = ?' : '') + ' ORDER BY created DESC, id LIMIT 500');
     const rows = await select.all(...(country ? [country] : []));
-    return Promise.all(rows.map(async row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation),
-      verification: await getVerification(db, 'bdr', row.id) })));
+    const candidates = rows.map(row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) }))
+      .filter(row => !excludedPublisher(row.payload));
+    return (await Promise.all(candidates.map(async row => {
+      const verification = await getVerification(db, 'bdr', row.id);
+      return { ...row, verification, priority: bdrPriority(row.payload, verification.evidence) };
+    }))).sort((a, b) => compareBdrPriority({ ...a, score: a.evaluation.score }, { ...b, score: b.evaluation.score }));
   }
   if (bdrDecision) {
     if (!reviewer) forbid();
@@ -205,10 +209,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         await db.prepare("UPDATE bdr_candidates SET status = 'dismissed', decision_reason = ?, decided_by = ? WHERE id = ?").run(reason, user.id, id);
         return { id };
       }
+      const candidate = JSON.parse(row.payload);
+      if (excludedPublisher(candidate)) bad('Editora excluída da prospecção BDR.');
       if (!row.model && await db.prepare('SELECT 1 FROM bdr_discovery_runs WHERE id = ?').get(row.run_id)) {
         throw new HttpError(409, 'Explicação do ICP pendente.');
       }
-      const candidate = JSON.parse(row.payload);
       const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
       if (input.rep != null && !partner) bad('Responsável inválido.');
       const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;

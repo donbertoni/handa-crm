@@ -226,7 +226,7 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
   const items = await adapters.musicbrainz.fetch({ id: artist, url: artistUrl }, agent.spend, profile);
   assert.deepEqual(items.find(item => item.field === 'musicbrainz_rights'), {
     field: 'musicbrainz_rights', value: { ipis: ['00000000001', '00000000002'],
-      isnis: ['0000000123486830'], worksWithoutIswc: 1 }, url: artistUrl, method: 'listed',
+      isnis: ['0000000123486830'], worksWithoutIswc: 1, workLinks: 3 }, url: artistUrl, method: 'listed',
   });
   assert.deepEqual(requestPaths, ['/ws/2/artist/' + artist, '/ws/2/release-group']);
   const company = await adapters.musicbrainz.companyEvidence({ id: 'label', name: 'Label Fixture' }, 'BR',
