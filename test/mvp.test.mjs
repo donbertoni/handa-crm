@@ -51,6 +51,8 @@ test('changing the public lead identity clears rights evidence and supersedes in
     VALUES ('lead', ?, 'musicbrainz', ?, 'running', 'old-claim')`).run(String(id), at);
   await request('leads/' + id, admin, 200, { links: link + ' https://example.test/' }, 'PATCH');
   assert.equal((await request('leads/' + id, admin, 200)).verification.evidence.length, 2);
+  await request('leads/' + id, admin, 200, { links: '  ' + link.toUpperCase() + '  ' }, 'PATCH');
+  assert.equal((await request('leads/' + id, admin, 200)).verification.evidence.length, 2);
   for (const update of [{ artist: 'Stage Two' }, { links: nextLink }]) {
     await request('leads/' + id, admin, 200, update, 'PATCH');
     const detail = await request('leads/' + id, admin, 200);
@@ -90,8 +92,10 @@ test('replacing or removing the MusicBrainz label link clears only agent-owned p
       .run(JSON.stringify({ publisher_work_count: 'musicbrainz' }), id);
     await addVerificationEvidence(db, 'lead', id, [{ source: 'musicbrainz', field: 'publisher_work_count',
       value: 120, url: link, method: 'measured', verified_at: '2026-01-01T00:00:00.000Z' }]);
-    await request('leads/' + id, admin, 200, { links: link + ' https://example.test/' }, 'PATCH');
-    assert.equal((await detail()).lead.publisher_work_count, 120);
+    await request('leads/' + id, admin, 200, { links: '  ' + link.toUpperCase() + ' https://example.test/  ' }, 'PATCH');
+    const same = await detail();
+    assert.equal(same.lead.publisher_work_count, 120);
+    assert.equal(same.verification.evidence[0].value, 120);
     await request('leads/' + id, admin, 200, { links: newLink }, 'PATCH');
     const updated = await detail();
     assert.equal(updated.lead.publisher_work_count, null);

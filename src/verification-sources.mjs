@@ -54,10 +54,10 @@ export function linkedMusicBrainz(subject, kind) {
   const candidates = [...(subject.links ?? '').split(/\s+/), ...(subject.enrichment_sources ?? '').split(/\s+/),
     subject[`musicbrainz_${kind}_source_url`]];
   for (const value of candidates) {
-    const url = inputUrl(value, ['musicbrainz.org', 'www.musicbrainz.org']);
+    const url = inputUrl(value?.trim(), ['musicbrainz.org', 'www.musicbrainz.org']);
     const parts = url?.pathname.split('/');
-    if (parts?.[1] === kind && musicbrainzId.test(parts[2]) &&
-        (parts.length === 3 || parts.length === 4 && !parts[3])) return parts[2];
+    if (parts?.[1]?.toLowerCase() === kind && musicbrainzId.test(parts[2]) &&
+        (parts.length === 3 || parts.length === 4 && !parts[3])) return parts[2].toLowerCase();
   }
   return null;
 }
