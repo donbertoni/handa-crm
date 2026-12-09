@@ -293,7 +293,9 @@ export function createApp(db, { trustProxy = process.env.TRUST_PROXY === '1' } =
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? '127.0.0.1';
-  const db = openDb(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
-  bootstrapManager(db, process.env.HANDA_INITIAL_CREDENTIALS ?? resolve(homedir(), 'handa-private/initial-credentials.txt'), process.env.HANDA_MANAGER_EMAIL);
+  const dbPath = resolve(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
+  const db = openDb(dbPath);
+  const credentials = bootstrapManager(db, process.env.HANDA_INITIAL_CREDENTIALS ?? dbPath + '.initial-credentials.txt', process.env.HANDA_MANAGER_EMAIL);
+  if (credentials) console.log('Arquivo privado de credenciais iniciais: ' + credentials);
   createApp(db).listen(port, host, () => console.log('Handa CRM em http://' + host + ':' + port));
 }

@@ -150,7 +150,7 @@ export function manageUsers(db, manager, method, path, input) {
 
 export function bootstrapManager(db, path, requestedEmail = 'joao@handa.local') {
   db.exec('BEGIN IMMEDIATE');
-  let written = false;
+  let written;
   try {
     const manager = db.prepare("SELECT id, password_hash FROM users WHERE role = 'manager' AND name = ?").get('João Bertoni');
     if (!manager) throw new Error('Conta inicial do gerente não encontrada.');
@@ -160,14 +160,24 @@ export function bootstrapManager(db, path, requestedEmail = 'joao@handa.local') 
       db.prepare('UPDATE users SET email = ?, active = 1, password_hash = ?, must_change = 1 WHERE id = ?')
         .run(email, hashPassword(password), manager.id);
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      writeFileSync(path, 'E-mail: ' + email + '\nSenha temporária: ' + password + '\n', { mode: 0o600, flag: 'wx' });
-      written = true;
-      chmodSync(path, 0o600);
+      const contents = 'E-mail: ' + email + '\nSenha temporária: ' + password + '\n';
+      const options = { mode: 0o600, flag: 'wx' };
+      try {
+        writeFileSync(path, contents, options);
+        written = path;
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        const alternate = path + '.' + randomBytes(8).toString('hex');
+        writeFileSync(alternate, contents, options);
+        written = alternate;
+      }
+      chmodSync(written, 0o600);
     }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
-    if (written) unlinkSync(path);
+    if (written) unlinkSync(written);
     throw error;
   }
+  return written;
 }

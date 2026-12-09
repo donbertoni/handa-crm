@@ -94,3 +94,21 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.match(loggedOut.setCookie, /Max-Age=0/);
   await req('session', { cookie: manager.cookie, status: 401 });
 });
+
+test('bootstrap de um segundo banco não sobrescreve credenciais já existentes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'handa-auth-'));
+  const file = join(dir, 'initial-credentials.txt');
+  const first = openDb(':memory:');
+  const second = openDb(':memory:');
+  t.after(() => {
+    first.close();
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal(bootstrapManager(first, file, 'first@example.com'), file);
+  const alternate = bootstrapManager(second, file, 'second@example.com');
+  assert.ok(alternate.startsWith(file + '.'));
+  assert.match(readFileSync(file, 'utf8'), /^E-mail: first@example\.com\n/);
+  assert.match(readFileSync(alternate, 'utf8'), /^E-mail: second@example\.com\n/);
+  assert.equal(statSync(alternate).mode & 0o777, 0o600);
+});

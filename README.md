@@ -14,7 +14,7 @@ npm run start
 
 Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para alterar o arquivo SQLite (padrão: `~/handa-data/handa.db`). Os dados fictícios são inseridos automaticamente na primeira execução.
 
-No primeiro início, o servidor gera as credenciais para João Bertoni em `~/handa-private/initial-credentials.txt`, acessível somente ao dono do arquivo. Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Não envie o arquivo por um canal público.
+No primeiro início, o servidor gera as credenciais para João Bertoni em um arquivo privado ao lado do banco (por padrão, `~/handa-data/handa.db.initial-credentials.txt`). Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Se o arquivo já existir, as credenciais do novo banco vão para um arquivo com sufixo aleatório, sem sobrescrever o anterior. O servidor informa apenas o caminho. Não envie o arquivo por um canal público.
 
 ## Como testar a demonstração
 
