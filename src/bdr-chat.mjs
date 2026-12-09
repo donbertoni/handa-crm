@@ -53,8 +53,8 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         return chat;
       }
       const { state, sources, markets, scoring, instruction } = await read(async db => ({
-        state: await readChat(db, owner), sources: await verification.activeSources(db), markets: await enabledMarkets(db),
-        scoring: await currentWeights(db), instruction: await latestInstruction(db, 'icp'),
+        markets: await enabledMarkets(db), scoring: await currentWeights(db), instruction: await latestInstruction(db, 'icp'),
+        sources: await verification.activeSources(db), state: await readChat(db, owner),
       }));
       if (input.action === 'search') {
         const name = typeof input.name === 'string' ? input.name.trim().replace(/\s+/gu, ' ') : '';

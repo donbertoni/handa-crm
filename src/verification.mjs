@@ -78,18 +78,21 @@ export function createVerification({ read, write, adapters, currentWeights, with
       const chatUsed = row.day === day ? row.chat_used : 0;
       const required = units + detailUnits;
       if (!row.enabled || used + required > row.budget) return false;
+      let personal = 0;
       if (user) {
         if (chatUsed + required > Math.floor(row.budget / 2)) return false;
         const usage = await db.prepare('SELECT quota_day, quota_used FROM bdr_chats WHERE owner = ?').get(user.id);
-        const personal = usage?.quota_day === day ? usage.quota_used : 0;
+        personal = usage?.quota_day === day ? usage.quota_used : 0;
         if (personal + required > chatQuota[user.role === 'partner' ? 'partner' : 'staff']) return false;
-        await db.prepare(`INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (?, ?, ?, ?)
-          ON CONFLICT (owner) DO UPDATE SET quota_day = excluded.quota_day, quota_used = excluded.quota_used`)
-          .run(user.id, '{"turns":[],"candidates":[],"result":null}', day, personal + units);
       }
       await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used, chat_used) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used, chat_used = excluded.chat_used`)
         .run(source, row.enabled, row.budget, day, used + units, chatUsed + (user ? units : 0));
+      if (user) {
+        await db.prepare(`INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (?, ?, ?, ?)
+          ON CONFLICT (owner) DO UPDATE SET quota_day = excluded.quota_day, quota_used = excluded.quota_used`)
+          .run(user.id, '{"turns":[],"candidates":[],"result":null}', day, personal + units);
+      }
       return true;
     });
   }

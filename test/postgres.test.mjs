@@ -145,6 +145,12 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   } finally {
     await reopened.close();
   }
+  await store.withConnection(async db => {
+    await db.prepare('SELECT source FROM agent_sources').all();
+    await db.prepare('SELECT owner FROM bdr_chats').all();
+    const concurrent = await openPostgres(localFixture(migrationUrl));
+    await concurrent.close();
+  });
   const userId = await store.withConnection(async conn => (await conn.prepare("INSERT INTO users (name, role) VALUES ('Outro usuário', 'partner') RETURNING id").get()).id, true);
   assert.equal(userId, 2);
   await assert.rejects(importSnapshot(store, { ...data, leads: [] }), /não está vazio/);
