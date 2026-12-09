@@ -155,13 +155,14 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', fallbackMod
   request = fetch, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   if (!key) return null;
   let next = 0, previous = Promise.resolve();
-  const cooldowns = new Map();
+  const scoreCooldowns = new Map();
   const call = (instruction, data, responseSchema) => {
     const run = previous.then(async () => {
-      const models = responseSchema === scoreSchema && fallbackModel && fallbackModel !== model ? [model, fallbackModel] : [model];
+      const scoring = responseSchema === scoreSchema;
+      const models = scoring && fallbackModel && fallbackModel !== model ? [model, fallbackModel] : [model];
       let error;
       for (const target of models) {
-        const cooldown = cooldowns.get(target);
+        const cooldown = scoring ? scoreCooldowns.get(target) : undefined;
         if (cooldown?.until > Date.now()) { error = cooldown.error; continue; }
         for (let attempt = 0; attempt < 3; attempt++) {
           if (next > Date.now()) await wait(next - Date.now());
@@ -185,7 +186,7 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', fallbackMod
           const retryInfo = details?.find(item => /^\d+(?:\.\d+)?s$/.test(item.retryDelay));
           const retryAfter = Math.max(Number(result.headers.get('retry-after')) || 0, Number(retryInfo?.retryDelay.slice(0, -1)) || 0);
           if (dailyQuota || (target === model && models.length > 1)) {
-            cooldowns.set(target, { until: Date.now() + 1000 * Math.max(retryAfter, 60), error });
+            if (scoring) scoreCooldowns.set(target, { until: Date.now() + 1000 * Math.max(retryAfter, 60), error });
             break;
           }
           if (attempt === 2) throw error;
