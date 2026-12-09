@@ -2,6 +2,60 @@
 
 Protótipo em português para acompanhar leads de direitos musicais na América Latina, da prospecção à assinatura do contrato e ao repasse de comissões.
 
+## BDR Discovery and meeting imports
+
+**BDR batch ingest (Admin only).** Sign in with an Admin session, then send
+`POST /api/bdr/ingest` or use **Prospecção inicial → Sugestões BDR → Importar sugestões**.
+Send a JSON array (or an object with an `items` array), a raw UTF-8 CSV with
+`Content-Type: text/csv`, or a JSON object with a `csv` string. Each request
+accepts 1–100 records, up to 1 MiB. Required headers/keys: `name`, `country`
+(LATAM ISO code such as `BR`, or a supported localized name).
+
+```json
+[
+  {
+    "name": "Example Artist",
+    "country": "BR",
+    "genre": "pop",
+    "spotify_monthly_listeners": 360000,
+    "us_potential": "medium",
+    "spotify_url": "https://example.com/profile",
+    "spotify_monthly_listeners_source_url": "https://example.com/profile"
+  }
+]
+```
+
+Optional keys include `artist`, `city`, `state`, `tracks`,
+`catalog_start_year`, `spotify_monthly_listeners`, `youtube_total_views`
+(or `youtube_views`), `us_listeners`, `us_share_bps` (0–10000),
+`us_potential` (`low`/`medium`/`high`), `publishing_ownership`
+(`self`/`independent`/`major`), `label_distributor`, `publishing_situation`,
+`audience_growth` (`declining`/`stable`/`growing`), `business_email`,
+`public_email`, `booking_phone`, profile URLs, and `*_source_url` links.
+Precomputed scores in the input are ignored. The response includes the run ID
+and row-level `queued`, `duplicate`, or `invalid` results. The queue shows the
+recalibrated deterministic score immediately; Gemini enriches reasons in the
+background when configured, using only the allowlisted scoring signals.
+Approval creates a Handa-supplied lead at the configured Handa-supplied
+commission (8% by default); without a Partner the lead stays with Admin staff
+until assigned.
+
+**Meeting audits.** An active Playbook PDF with extractable text and a Gemini
+key are required. Only the Playbook text and redacted transcript are used as
+meeting evidence; an unredacted copy is stored in the CRM. Recording notice
+must be attested for every attach, including Fireflies imports. Admin/Gestor
+can pull a transcript by Fireflies meeting ID from the lead's **Reuniões**
+dialog. Admins configure the Fireflies key in Settings after setting the
+server environment variable `HANDA_FIREFLIES_ENCRYPTION_KEY` (a persistent
+base64-encoded 32-byte random key). Back up the encryption key separately
+from the database.
+
+The default cleanup toggle deletes Fireflies transcripts only after the
+transcript and audit commit in the CRM. Failures retain the CRM copy, are shown
+in **Alertas** for Admins, and are retried with backoff. Turning off cleanup
+pauses the queue. The manual paste or TXT/VTT/SRT attachment workflow does not
+require Fireflies configuration.
+
 ## Como executar
 
 Requisito: Node.js 24 LTS (inclui SQLite). O pacote `pg` dá suporte ao PostgreSQL.

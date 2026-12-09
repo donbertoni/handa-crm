@@ -52,6 +52,7 @@ const type = kind => documentTypes.includes(kind) ? kind : invalid();
 const columns = 'id, kind, label, sha256, created_at, activated_at';
 const newest = 'ORDER BY COALESCE(activated_at, created_at) DESC, id DESC';
 const latest = (db, kind, withPdf = false) => db.prepare(`SELECT ${columns}${withPdf ? ', pdf' : ''} FROM document_versions WHERE kind = ? ${newest} LIMIT 1`).get(kind);
+export const activePlaybook = db => latest(db, 'playbook', true);
 const document = (db, id) => db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id);
 const submissionFields = 'id, agreement, playbook, name, email, method, submitted_at, status, reason, reviewed_at, account';
 

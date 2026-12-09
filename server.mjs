@@ -6,12 +6,14 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { audienceFields, canReview, enrichmentFields, hasSignedContract, normalizeSearch, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
+import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMarkets, marketCode, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
-import { buildReport } from './src/reports.mjs';
+import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { assessment, createGemini, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
-import { documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
+import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
+import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -64,7 +66,7 @@ function date(value, label) {
   return value;
 }
 
-async function body(req, maxBytes) {
+async function body(req, maxBytes, allowBatch = false, csv = false) {
   const tooLarge = () => new HttpError(413, 'O tamanho da solicitação excede o limite permitido.');
   if (Number(req.headers['content-length']) > maxBytes) throw tooLarge();
   const chunks = [];
@@ -75,7 +77,10 @@ async function body(req, maxBytes) {
     chunks.push(chunk);
   }
   try {
-    const data = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+    const bytes = Buffer.concat(chunks, size);
+    if (csv) return { csv: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+    const data = JSON.parse(bytes.toString('utf8'));
+    if (allowBatch && Array.isArray(data)) return { items: data };
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     return data;
   } catch {
@@ -96,7 +101,24 @@ async function transaction(db, fn) {
   }
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds } = {}) {
+async function enabledMarkets(db) {
+  const row = await db.prepare('SELECT enabled_markets FROM settings WHERE id = 1').get();
+  return row?.enabled_markets ? JSON.parse(row.enabled_markets) : latamMarkets;
+}
+
+async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
+  const result = JSON.parse(snapshot);
+  if (result.formulaVersion !== icpFormulaVersion) {
+    await db.prepare('UPDATE leads SET icp_snapshot = ? WHERE id = ?').run(snapshot, id);
+    return false;
+  }
+  await db.prepare(`UPDATE leads SET icp_snapshot = ?, icp_score = ?, icp_formula_version = ?, icp_version = ?, icp_model = ?,
+    icp_reasons = ?, icp_evidence = ?, icp_scored_at = ? WHERE id = ?`).run(snapshot, result.score,
+    result.formulaVersion, result.version, model ?? result.model ?? null, JSON.stringify(result.reasons), JSON.stringify(result.evidence), result.at, id);
+  return true;
+}
+
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -106,7 +128,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
   const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite) {
+  const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
+  const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss)$/);
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -132,12 +156,93 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const validateOrigin = value => ['handa', 'partner'].includes(value) ? value : bad('Origem do lead inválida.');
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
+  if (is('GET', 'bdr')) {
+    if (!reviewer) forbid();
+    const country = input.country ? marketCode(input.country) : null;
+    if (input.country && !country) bad('Mercado inválido.');
+    const select = db.prepare("SELECT id, run_id, country, payload, evaluation, model FROM bdr_candidates WHERE status = 'pending'" +
+      (country ? ' AND country = ?' : '') + ' ORDER BY created DESC, id LIMIT 500');
+    const rows = await select.all(...(country ? [country] : []));
+    return rows.map(row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) }));
+  }
+  if (bdrDecision) {
+    if (!reviewer) forbid();
+    const [, id, decision] = bdrDecision;
+    const result = await transaction(db, async () => {
+      const row = await db.prepare("SELECT * FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(id);
+      if (!row) missing();
+      if (decision === 'dismiss') {
+        const reason = str(input.reason ?? '', 'Motivo', 2000);
+        if (!reason) bad('Informe um motivo.');
+        await db.prepare("UPDATE bdr_candidates SET status = 'dismissed', decision_reason = ?, decided_by = ? WHERE id = ?").run(reason, user.id, id);
+        return { id };
+      }
+      const candidate = JSON.parse(row.payload);
+      const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
+      if (input.rep != null && !partner) bad('Responsável inválido.');
+      const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;
+      let created;
+      try {
+        created = await api(db, user, 'POST', '/api/leads', {
+          ...bdrLeadFields(candidate), rep, origin: 'handa',
+        }, locale, { scoreIds, bdr: true });
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 409 || !error.details.existing) throw error;
+        await db.prepare("UPDATE bdr_candidates SET status = 'duplicate', decision_reason = ?, decided_by = ? WHERE id = ?")
+          .run(error.messageKey, user.id, id);
+        return { duplicate: error };
+      }
+      if (!await seedIcpFromSnapshot(db, created.id, row.evaluation, row.model)) scoreIds.add(created.id);
+      await db.prepare("UPDATE bdr_candidates SET status = 'approved', decided_by = ?, lead = ? WHERE id = ?").run(user.id, created.id, id);
+      return created;
+    });
+    return result;
+  }
+  if (is('PATCH', 'markets')) {
+    if (!manager) forbid();
+    if (!Array.isArray(input.markets) || input.markets.some(code => !latamMarkets.includes(code))) bad('Mercado inválido.');
+    const markets = [...new Set(input.markets)];
+    await db.prepare('UPDATE settings SET enabled_markets = ? WHERE id = 1').run(JSON.stringify(markets));
+    return { markets };
+  }
+  if (is('GET', 'agent-instructions') || is('POST', 'agent-instructions')) {
+    if (!manager) forbid();
+    if (method === 'GET') return db.prepare('SELECT agent, version, instruction, created FROM agent_instructions ORDER BY agent, version DESC').all();
+    if (!['icp', 'meeting'].includes(input.agent)) bad('Agente inválido.');
+    const instruction = str(input.instruction ?? '', 'Instruções', 8000);
+    return transaction(db, async () => {
+      const version = (await latestInstruction(db, input.agent)).version + 1;
+      await db.prepare('INSERT INTO agent_instructions (id, agent, version, instruction, created, author) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), input.agent, version, instruction, timestamp(), user.id);
+      return { version };
+    });
+  }
+  if (is('GET', 'alerts')) {
+    if (!reviewer) forbid();
+    const rows = await db.prepare(`SELECT m.id, m.lead, m.analysis, m.created, m.delete_state,
+      (SELECT count(*) FROM meeting_delete_attempts a WHERE a.meeting = m.id) AS attempts,
+      (SELECT max(a.at) FROM meeting_delete_attempts a WHERE a.meeting = m.id) AS last_attempt,
+      COALESCE(NULLIF(l.artist, ''), l.name) AS artist FROM meetings m JOIN leads l ON l.id = m.lead ORDER BY m.created DESC`).all();
+    return rows.flatMap(({ analysis, ...row }) => {
+      const { flags } = JSON.parse(analysis);
+      const cleanup = manager && row.delete_state === 'failed';
+      return flags.length || cleanup ? [{ id: row.id, lead: row.lead, artist: row.artist, created: row.created, flags,
+        ...(cleanup ? { cleanup, attempts: row.attempts, lastAttempt: row.last_attempt } : {}) }] : [];
+    });
+  }
+  const meetingList = path.match(/^\/api\/leads\/([1-9]\d*)\/meetings$/);
+  if (method === 'GET' && meetingList) {
+    const lead = await getLead(Number(meetingList[1]));
+    const rows = await db.prepare('SELECT id, transcript, analysis, created, source, playbook, instruction_version FROM meetings WHERE lead = ? ORDER BY created DESC').all(lead.id);
+    return rows.map(row => ({ ...row, analysis: JSON.parse(row.analysis) }));
+  }
   if (is('GET', 'bootstrap')) {
     const recoveries = await getRecoveries(db, user);
     const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
     for (const row of recoveries) commissionTotals[row.status] += row.commission;
     return {
       user,
+      markets: await enabledMarkets(db),
       reps: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY id").all() : [],
       managers: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'admin' ORDER BY id").all() : [],
       leads: (await (reviewer ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
@@ -151,21 +256,27 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       ...await rates(),
     };
   }
-  if (is('GET', 'reports')) {
-    if (!reviewer) forbid();
+  if (is('GET', 'reports') || is('GET', 'performance')) {
+    const performance = is('GET', 'performance');
+    if (!performance && !reviewer) forbid();
     const from = date(input.from, 'Início do período');
     const to = date(input.to, 'Fim do período');
     if (from && to && from > to) bad('O início do período deve vir antes do fim.');
     if (input.tier && !tiers.some(([key]) => key === input.tier)) bad('Selecione TIER A ou TIER B.');
-    const partners = await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY name, id").all();
+    const partners = await db.prepare(`SELECT id, name${performance ? ', active' : ''} FROM users WHERE role = 'partner' ORDER BY name, id`).all();
     const partner = input.partner ? Number(input.partner) : null;
     if (input.partner && !partners.some(row => row.id === partner)) bad('Responsável inválido.');
-    return buildReport({
+    const country = input.country && marketCode(input.country);
+    if (input.country && !country) bad('Mercado inválido.');
+    const analytics = {
       leads: await db.prepare('SELECT * FROM leads ORDER BY id').all(),
       activity: await db.prepare('SELECT * FROM activity ORDER BY at, id').all(),
-      recoveries: (await getRecoveries(db, user)).map(row => viewRecovery(row, user)),
+      recoveries: (await getRecoveries(db, performance ? { role: 'admin' } : user))
+        .map(row => performance ? row : viewRecovery(row, user)),
       partners,
-    }, { from, to, tier: input.tier, partner });
+    };
+    return performance ? buildPerformance(analytics, { from, to, country }, user) :
+      buildReport(analytics, { from, to, tier: input.tier, partner, country });
   }
   if (is('POST', 'leads/import')) {
     if (!manager) forbid();
@@ -285,7 +396,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
       recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
       can_delete: user.role !== 'gestor' && (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
-        !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id),
+        !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id) &&
+        !await db.prepare('SELECT 1 FROM meetings WHERE lead = ?').get(old.id),
     };
   }
   if (old && match[2] === 'activity' && method === 'POST') {
@@ -303,14 +415,21 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     for (const field of leadFields) {
       if (field in input) next[field] = input[field];
     }
-    if (!manager && 'rep' in input && input.rep !== user.id) forbid();
+    if (!reviewer && 'rep' in input && input.rep !== user.id) forbid();
     if (!reviewer && 'origin' in input) forbid();
-    next.origin = old ? next.origin : manager ? (input.origin ?? 'handa') : 'partner';
-    next.rep = manager ? await getRep(next.rep) : user.id;
+    next.origin = old ? next.origin : reviewer ? (manager ? input.origin ?? 'handa' : 'handa') : 'partner';
+    next.rep = reviewer ? await getRep(next.rep) : user.id;
     if (old?.signing_status === 'pending' && next.rep !== old.rep) {
       throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
     }
     next.stage = input.stage ?? old?.stage ?? 'prospecting';
+    if (user.role === 'gestor' && next.stage !== 'prospecting') forbid();
+    if ('country' in input && next.country) {
+      const code = marketCode(next.country);
+      if (!code) bad('Mercado inválido.');
+      if (code !== marketCode(old?.country) && !(await enabledMarkets(db)).includes(code)) bad('Mercado desativado.');
+      next.country = code;
+    }
     if (!stageName(next.stage)) bad('Etapa inválida.');
     if (!manager && next.stage !== old?.stage && (hasSignedContract(next.stage) ||
         hasSignedContract(old?.stage) || old?.signing_status === 'pending')) {
@@ -360,21 +479,26 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       stageChanged ? next.stage : stored.workflow_stage,
       hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null);
     return transaction(db, async () => {
+      const evaluation = evaluatedLead && await db.prepare('SELECT snapshot FROM prospect_evaluations WHERE id = ? AND owner = ?')
+        .get(input.evaluationId, user.id);
+      if (evaluatedLead && (!evaluation || JSON.parse(evaluation.snapshot).country !== (marketCode(next.country) ?? null))) {
+        bad('Avaliação inválida ou de outro mercado.');
+      }
       if (stageChanged && old && !hasSignedContract(next.stage) &&
           await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
         throw new HttpError(409, 'Este artista já tem recebimentos e não pode sair das etapas com contrato assinado.');
       }
       const matchFields = ['name', 'artist', 'email'];
-      const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
-      const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
+      const identity = Object.fromEntries(matchFields.map(field => [field, values[leadFields.indexOf(field)]]));
+      const incoming = leadIdentity(identity);
+      const previous = old && leadIdentity(old);
+      const changedIdentity = !old || matchFields.some(field => incoming[field] !== previous[field]);
       if ((!old && !manager) || (input.force !== true && changedIdentity)) {
         const possible = manager || !old ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
           : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
-        const duplicate = possible.find(other =>
-          (incoming.email && incoming.email === normalizeSearch(other.email)) ||
-          [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
+        const duplicate = leadDuplicate(possible, identity);
         if (duplicate) {
-          throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager ? {} :
+          throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager && !bdr ? {} :
             { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
         }
       }
@@ -388,8 +512,19 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
         if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
       } else {
+        let seeded = false;
+        if (evaluation) {
+          seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
+          await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
+          const { signals } = JSON.parse(evaluation.snapshot);
+          if (seeded) {
+            const saved = scoringSignal({ ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage });
+            if (signals ? JSON.stringify(saved) !== JSON.stringify({ ...signals, stage: signals.stage ?? 'prospecting' })
+              : saved.stage !== 'prospecting') await invalidateScore(id);
+          }
+        }
         await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
-        scoreIds.add(id);
+        if (!bdr && !seeded) scoreIds.add(id);
       }
       if (hasSignedContract(next.stage) && !hasSignedContract(old?.stage)) {
         await db.prepare("UPDATE leads SET signing_status = 'approved', signed_at = ?, approved_by = ?, signing_reason = NULL WHERE id = ?")
@@ -411,6 +546,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!manager && (hasSignedContract(old.stage) || old.signing_status === 'pending')) forbid();
     if (await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
       throw new HttpError(409, 'Este lead tem recebimentos e não pode ser excluído.');
+    }
+    if (await db.prepare('SELECT 1 FROM meetings WHERE lead = ?').get(old.id)) {
+      throw new HttpError(409, 'Este lead tem reuniões e não pode ser excluído.');
     }
     await db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
     return { id: old.id };
@@ -489,6 +627,9 @@ export function createApp(store, {
   trustProxy = process.env.TRUST_PROXY === '1',
   maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
   gemini = createGemini({ key: process.env.GEMINI_API_KEY }),
+  fireflies = createFireflies(),
+  firefliesKey = process.env.HANDA_FIREFLIES_ENCRYPTION_KEY,
+  extractPlaybookText = extractPlaybook,
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(trustProxy);
@@ -501,6 +642,54 @@ export function createApp(store, {
     sqliteQueue = result.catch(() => {});
     return result;
   }
+  const encryption = firefliesEncryption(firefliesKey);
+  const write = fn => withDatabase(db => transaction(db, () => fn(db)), true);
+  const cleanup = createCleanup({ write, fireflies, encryption });
+  const runCleanup = () => void cleanup().catch(error => console.error('Falha interna: Fireflies cleanup:', error.code ?? error.name));
+  async function saveMeeting(user, id, input) {
+    if (input.consent !== true) bad('Confirme que informou o artista sobre a gravação.');
+    const importing = input.source === 'fireflies';
+    if (importing && !canReview(user.role)) forbid();
+    const reference = importing ? externalId(input.externalId) : null;
+    if (importing && !reference) bad('ID do Fireflies inválido.');
+    const check = async db => {
+      const lead = await db.prepare('SELECT id, rep FROM leads WHERE id = ?').get(id);
+      if (!lead || (!canReview(user.role) && lead.rep !== user.id)) missing();
+      if (reference && await db.prepare('SELECT 1 FROM meetings WHERE external_id = ?').get(reference)) {
+        throw new HttpError(409, 'Esta reunião já foi importada.');
+      }
+    };
+    const { document, instruction, config } = await withDatabase(async db => {
+      await check(db);
+      return { document: await activePlaybook(db), instruction: await latestInstruction(db, 'meeting'),
+        config: importing ? await firefliesConfig(db) : null };
+    });
+    if (!document) throw new HttpError(503, 'Envie um Playbook ativo para analisar reuniões.');
+    if (!gemini?.audit) throw new HttpError(503, 'A análise de reuniões não está disponível.');
+    if (importing && (!encryption || !config.ciphertext)) throw new HttpError(503, 'Fireflies não configurado.');
+    let value = input.transcript;
+    if (importing) {
+      try { value = await fireflies.pull(encryption.decrypt(config.ciphertext), reference); }
+      catch { throw new HttpError(502, 'Não foi possível importar do Fireflies.'); }
+    }
+    const transcript = meetingTranscript(value);
+    let analysis;
+    try {
+      const playbook = await extractPlaybookText(document.pdf);
+      analysis = await gemini.audit(redactTranscript(transcript), playbook, instruction.instruction);
+    } catch { throw new HttpError(503, 'Não foi possível analisar a reunião. A origem foi preservada.'); }
+    const meeting = randomUUID(), now = new Date().toISOString();
+    await write(async db => {
+      await check(db);
+      const deletion = importing && (await firefliesConfig(db)).delete_after;
+      await db.prepare(`INSERT INTO meetings (id, lead, author, transcript, analysis, playbook, instruction_version,
+        created, source, external_id, delete_state, next_attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(meeting, id, user.id, transcript, JSON.stringify(analysis), document.id, instruction.version, now,
+          importing ? 'fireflies' : 'manual', reference, deletion ? 'queued' : null, deletion ? now : null);
+    });
+    if (importing) runCleanup();
+    return { id: meeting };
+  }
   const currentWeights = async db => {
     const row = await db.prepare("SELECT id, weights FROM icp_proposals WHERE status = 'approved' ORDER BY id DESC LIMIT 1").get();
     return row ? { version: row.id, weights: normalizeIcpWeights(JSON.parse(row.weights)) } : { version: 0, weights: initialWeights };
@@ -508,12 +697,36 @@ export function createApp(store, {
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
   const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
-  const evaluate = async (signals, weights) => {
+  const evaluate = async (signals, weights, instructions) => {
     const result = scoringResult(signals, weights);
     if (result.score == null) return result;
-    const model = await gemini.score(signals, weights);
+    const model = await gemini.score(signals, weights, instructions);
     return scoringResult(signals, weights, model.reasons);
   };
+  let bdrScoring = false, bdrRequested = false;
+  function queueBdr() {
+    if (!gemini) return;
+    bdrRequested = true;
+    if (bdrScoring) return;
+    bdrScoring = true;
+    void (async () => {
+      while (bdrRequested) {
+        bdrRequested = false;
+        const rows = await withDatabase(db => db.prepare("SELECT id, payload, evaluation FROM bdr_candidates WHERE model IS NULL AND status = 'pending' ORDER BY created, id").all());
+        for (const row of rows) {
+          try {
+            const old = JSON.parse(row.evaluation);
+            const instruction = await withDatabase(db => latestInstruction(db, 'icp'));
+            const result = await evaluate(scoringSignal(JSON.parse(row.payload)), old.weights, instruction.instruction);
+            const evaluation = JSON.stringify({ ...old, ...assessment(result) });
+            await withDatabase(db => transaction(db, () => db.prepare("UPDATE bdr_candidates SET evaluation = ?, model = ? WHERE id = ? AND status = 'pending'")
+              .run(evaluation, gemini.model, row.id)), true);
+          } catch (error) { console.error('Falha interna: BDR ICP:', error.code ?? error.name); }
+        }
+      }
+    })().catch(error => console.error('Falha interna: BDR queue:', error.code ?? error.name))
+      .finally(() => { bdrScoring = false; if (bdrRequested) queueBdr(); });
+  }
   function queueScores(ids) {
     if (!gemini || !ids.size) return;
     for (const id of ids) pendingScores.add(id);
@@ -528,10 +741,11 @@ export function createApp(store, {
         try {
           const data = await withDatabase(async db => {
             const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision, ...await currentWeights(db) } : null;
+            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision,
+              ...await currentWeights(db), instruction: await latestInstruction(db, 'icp') } : null;
           });
           if (!data) continue;
-          const result = await evaluate(data.signals, data.weights);
+          const result = await evaluate(data.signals, data.weights, data.instruction.instruction);
           await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
             icp_scored_at = ?, icp_evidence = ?, icp_formula_version = ?, icp_pending_revision = NULL
             WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
@@ -558,13 +772,22 @@ export function createApp(store, {
       if (assessing) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
       assessing = true;
       try {
+        const country = input.country ? marketCode(input.country) : null;
+        const { weights, version, markets, instruction } = await withDatabase(async db => ({ ...await currentWeights(db),
+          markets: await enabledMarkets(db), instruction: await latestInstruction(db, 'icp') }));
+        if (input.country && !country) bad('Mercado inválido.');
+        if (country && !markets.includes(country)) bad('Mercado desativado.');
         const signals = scoringSignal(Object.fromEntries([
           'tier', 'spreadsheet_rank', 'genre', 'country', 'youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'us_potential',
           'tracks', 'catalog_start_year', 'publishing_ownership', 'audience_growth',
         ].map(field => [field, input[field]])));
-        const { weights, version } = await withDatabase(currentWeights);
-        const result = await evaluate(signals, weights).catch(() => { throw new HttpError(503, 'A pontuação ICP não está disponível.'); });
-        return [200, { ...assessment(result), version }];
+        const result = await evaluate(signals, weights, instruction.instruction).catch(() => { throw new HttpError(503, 'A pontuação ICP não está disponível.'); });
+        const evaluationId = randomUUID();
+        const snapshot = { ...assessment(result), version, formulaVersion: icpFormulaVersion, at: timestamp(), country,
+          instructionVersion: instruction.version, model: result.score != null ? gemini.model : null, signals };
+        await withDatabase(db => db.prepare('INSERT INTO prospect_evaluations (id, owner, snapshot) VALUES (?, ?, ?)')
+          .run(evaluationId, user.id, JSON.stringify(snapshot)), true);
+        return [200, { ...snapshot, evaluationId }];
       } finally { assessing = false; }
     }
     if (!canReview(user.role)) forbid();
@@ -663,7 +886,10 @@ export function createApp(store, {
           throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
         }
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
-        if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        const contentType = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
+        const bdrIngest = path === '/api/bdr/ingest' && method === 'POST';
+        const csv = bdrIngest && contentType === 'text/csv';
+        if (hasBody && contentType !== 'application/json' && !csv) {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
         const importing = path === '/api/leads/import' && method === 'POST';
@@ -690,7 +916,7 @@ export function createApp(store, {
               : transaction(db, () => documentRoute(db, session.user, method, path, input));
           }, method !== 'GET'));
         }
-        if (importing) {
+        if (importing || bdrIngest) {
           await withDatabase(async db => {
             const session = await readSession(db, req);
             if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
@@ -699,8 +925,43 @@ export function createApp(store, {
             if (session.user.role !== 'admin') forbid();
           });
         }
+        if (bdrIngest) {
+          const input = await body(req, 1024 * 1024, true, csv);
+          const result = await withDatabase(db => transaction(db, async () => ingestBdr(db, input, await enabledMarkets(db), await currentWeights(db))), true);
+          queueBdr();
+          return send(201, result);
+        }
+        const meetingImport = method === 'POST' && path.match(/^\/api\/leads\/([1-9]\d*)\/meetings$/);
+        if (meetingImport || path === '/api/fireflies/settings') {
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (meetingImport) {
+            const id = integer(Number(meetingImport[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
+            return send(201, await saveMeeting(session.user, id, await body(req, 700000)));
+          }
+          if (session.user.role !== 'admin') forbid();
+          const view = config => ({ configured: Boolean(config.ciphertext && encryption), deleteAfter: Boolean(config.delete_after),
+            encryptionReady: Boolean(encryption) });
+          if (method === 'GET') return send(200, view(await withDatabase(firefliesConfig)));
+          if (method !== 'PATCH') missing();
+          const input = await body(req, maxBodyBytes);
+          const result = await write(async db => {
+            const old = await firefliesConfig(db);
+            const value = str(input.key ?? '', 'Chave Fireflies', 500);
+            if (value && !encryption) bad('Configure a criptografia do Fireflies no servidor.');
+            const ciphertext = input.clear === true ? null : value ? encryption.encrypt(value) : old.ciphertext;
+            const deleteAfter = typeof input.deleteAfter === 'boolean' ? Number(input.deleteAfter) : old.delete_after;
+            await db.prepare(`INSERT INTO fireflies_config (id, ciphertext, delete_after) VALUES (1, ?, ?)
+              ON CONFLICT (id) DO UPDATE SET ciphertext = excluded.ciphertext, delete_after = excluded.delete_after`).run(ciphertext, deleteAfter);
+            return view({ ciphertext, delete_after: deleteAfter });
+          });
+          runCleanup();
+          return send(200, result);
+        }
         const input = hasBody ? await body(req, importing ? Math.ceil(5 * 1024 * 1024 / 3) * 4 + 4096 : maxBodyBytes)
-          : path === '/api/reports' ? Object.fromEntries(searchParams) : {};
+          : ['/api/reports', '/api/bdr', '/api/performance'].includes(path) ? Object.fromEntries(searchParams) : {};
         if (importing) input.sheet = await readImport(input);
         if (path === '/api/login' && method === 'POST') {
           const result = await login(withDatabase, req, input, ip);
@@ -741,8 +1002,10 @@ export function createApp(store, {
             const manage = () => manageUsers(db, user, method, path, input);
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale, { scoreIds })];
+          const data = await api(db, user, method, path, input, locale, { scoreIds });
+          return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
+        if (result[1]?.duplicate instanceof HttpError) throw result[1].duplicate;
         queueScores(scoreIds);
         return send(...result);
       }
@@ -760,11 +1023,17 @@ export function createApp(store, {
     }
   });
   if (gemini) server.once('listening', () => {
+    queueBdr();
     withDatabase(db => db.prepare(`SELECT id FROM leads WHERE is_demo = 0 AND icp_reasons IS NOT NULL
       AND icp_formula_version IS DISTINCT FROM ? ORDER BY id`).all(icpFormulaVersion))
       .then(rows => queueScores(new Set(rows.map(row => row.id))))
       .catch(error => console.error('Falha interna: ICP formula upgrade:', error.code ?? error.name));
   });
+  if (encryption) {
+    let timer;
+    server.once('listening', () => { timer = setInterval(runCleanup, 7000); timer.unref(); runCleanup(); });
+    server.once('close', () => clearInterval(timer));
+  }
   return server;
 }
 

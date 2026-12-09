@@ -105,8 +105,18 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener),
       createElement: () => ({ click() { download = { url: this.href, filename: this.download }; } }),
     } });
-    globalThis.FormData = class { constructor(form) { return Object.entries(form.values); } };
-    globalThis.fetch = async (path, { method }) => {
+    globalThis.FormData = class {
+      constructor(form) { this.form = form; }
+      [Symbol.iterator]() { return Object.entries(this.form.values)[Symbol.iterator](); }
+      getAll(key) { return this.form.values[key]; }
+    };
+    globalThis.fetch = async (path, { method, headers, body }) => {
+      if (path === '/api/bdr/ingest') {
+        assert.equal(method, 'POST');
+        assert.equal(headers['Content-Type'], 'text/csv');
+        assert.equal(body, 'name,country\n"CSV artist",BR');
+        return { ok: true, json: async () => ({ queued: 1, duplicate: 0, invalid: 0, runId: 'csv-fixture', items: [] }) };
+      }
       if (path === '/api/users' && method === 'POST') {
         reps.push(rep);
         return { ok: true, json: async () => ({ user: rep, temporaryPassword: 'senha temporária de teste' }) };
@@ -115,9 +125,17 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/session': { user },
         '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
         '/api/leads/10': { lead: leadDetail, activity: [] },
+        '/api/alerts': [{ lead: 10, artist: 'Artista recém-enviado', created: '2026-03-10T12:00:00.000Z',
+          flags: [{ 'pt-BR': 'Revisar promessas' }] }],
+        '/api/performance?': { partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
+          { id: 7, name: 'Selecionado', stages: [], months: [] },
+          { id: 8, name: 'Não selecionado', stages: [], months: [] }] },
+        '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
+          analysis: { summary: { 'pt-BR': 'Resumo de teste' }, critiques: {}, suggestions: {}, flags: [] } }],
         '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
           { id: 10, name: 'Artista recém-enviado', created: '2026-03-10 01:00:00', next_contact: '2026-03-10' },
         ] },
+        '/api/bdr?country=': [],
         '/api/users': [user, ...reps],
       })[path] };
     };
@@ -168,8 +186,13 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'funnel' });
     assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*>76\/100 · Alta<\/span>/);
     assert.match(node('main').innerHTML, /Artista em avaliação[\s\S]*Artista sem evidência/);
-    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id };
+    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id, country: 'US',
+      created: '2026-03-10 12:00:00', icp_snapshot: JSON.stringify({ score: 82, verdict: 'high', reasons: ['streaming'],
+        at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };
+    await click({ action: 'detail', id: '10' });
+    assert.match(node('dialog').innerHTML, /Avaliação de prospecção[\s\S]*82\/100 · Alta aderência[\s\S]*Fórmula v2 · Pesos v0[\s\S]*09\/03\/2026/);
     await click({ action: 'edit', id: '10' });
+    assert.match(node('dialog').innerHTML, /<option selected disabled>US<\/option>/);
     assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);
     assert.match(node('dialog').innerHTML, /A comissão continua com Nova representante/);
     await click({ action: 'new' });
@@ -180,6 +203,26 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     assert.equal(download.filename, 'handa-leads.csv');
     const csv = await (await originalFetch(download.url)).text();
     assert.match(csv, /;"10\/03\/2026";"";"09\/03\/2026"\r?$/m);
+    await click({ page: 'alerts' });
+    assert.match(node('main').innerHTML, /Revisar promessas/);
+    await click({ action: 'meetings', id: '10' });
+    assert.match(node('dialog').innerHTML, /Resumo de teste/);
+    assert.match(node('dialog').innerHTML, /Informei o artista que a reunião foi gravada/);
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /US\$\s123,45/);
+    assert.doesNotMatch(node('main').innerHTML, /&lt;span/);
+    const compare = { querySelector: () => ({}), dataset: { form: 'performance-compare' }, values: { partner: ['5', '7'] } };
+    await listeners.get('submit')({ target: { closest: () => compare }, preventDefault() {} });
+    await click({ action: 'performance-export' });
+    assert.equal(download.filename, 'handa-performance.csv');
+    const performanceCsv = await (await originalFetch(download.url)).text();
+    assert.match(performanceCsv, /"Nova representante"[\s\S]*"Selecionado"/);
+    assert.doesNotMatch(performanceCsv, /Não selecionado/);
+    await click({ page: 'prospecting' });
+    const upload = { querySelector: () => ({}), dataset: { form: 'bdr-ingest' },
+      values: { file: new File(['name,country\n"CSV artist",BR'], 'bdr.csv') } };
+    await listeners.get('submit')({ target: { closest: () => upload }, preventDefault() {} });
+    assert.match(node('main').innerHTML, /Importadas: 1 · Duplicadas: 0 · Inválidas: 0[\s\S]*csv-fixture/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;

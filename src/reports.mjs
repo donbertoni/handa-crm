@@ -1,4 +1,4 @@
-import { crmDateMillis, hasSignedContract, saoPauloDate as day, saoPauloDay, stages } from './domain.mjs';
+import { crmDateMillis, hasSignedContract, marketCode, saoPauloDate as day, saoPauloDay, stages } from './domain.mjs';
 import { viewLead } from './db.mjs';
 
 const ordered = stages.map(([key]) => key);
@@ -18,10 +18,10 @@ function stageEvent(entry) {
   return to && (!legacy[1] || from) ? { from, to, at: entry.at } : null;
 }
 
-export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, now, today = saoPauloDay(now) }) {
+export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, country, now, today = saoPauloDay(now) }) {
   const inPeriod = value => value && (!from || day(value) >= from) && (!to || day(value) <= to);
   const asOf = !to || to > today ? today : to;
-  const tierLeads = leads.filter(lead => !tier || lead.tier === tier);
+  const tierLeads = leads.filter(lead => (!tier || lead.tier === tier) && (!country || marketCode(lead.country) === country));
   const all = new Map(tierLeads.map(lead => [lead.id, viewLead(lead)]));
   const current = [...all.values()].filter(lead => !partner || lead.rep === partner);
   const entries = new Map();
@@ -95,4 +95,48 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
       approvalRate: ratio(approvals, approvals + rejections), approvalDays: average(approvalTimes) };
   });
   return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)), recoveries: receipts };
+}
+
+export function buildPerformance(data, filters, user) {
+  const months = new Map();
+  const month = value => day(value)?.slice(0, 7);
+  const intoPeriod = value => day(value) && (!filters.from || day(value) >= filters.from) && (!filters.to || day(value) <= filters.to);
+  const leads = new Map(data.leads.filter(lead => !filters.country || marketCode(lead.country) === filters.country).map(lead => [lead.id, lead]));
+  const rows = data.partners.map(partner => {
+    const report = buildReport(data, { ...filters, partner: partner.id });
+    const result = report.partners[0];
+    const open = key => {
+      if (!months.has(key)) months.set(key, { leads: 0, contracts: 0, recovered: 0, commission: 0 });
+      return months.get(key);
+    };
+    months.clear();
+    for (const lead of report.leads) if (month(lead.created)) open(month(lead.created)).leads++;
+    const signings = new Set();
+    for (const entry of data.activity) {
+      const lead = leads.get(entry.lead);
+      const event = lead && stageEvent(entry);
+      if (!event || signings.has(entry.lead) || !hasSignedContract(event.to) || hasSignedContract(event.from)) continue;
+      signings.add(entry.lead);
+      if ((event.partner ?? lead.commission_rep ?? lead.rep) === partner.id && intoPeriod(event.at)) open(month(event.at)).contracts++;
+    }
+    for (const row of report.recoveries) {
+      if (row.status === 'expected' || !intoPeriod(row.recovered)) continue;
+      const entry = open(month(row.recovered));
+      entry.recovered += row.amount;
+      entry.commission += row.commission;
+    }
+    return { ...result,
+      icp: average(report.leads.filter(lead => lead.origin === 'partner' && !lead.icp_pending_revision && lead.icp_score != null).map(lead => lead.icp_score)),
+      stages: report.conversion,
+      months: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, row]) => ({ month, ...row })),
+    };
+  });
+  if (user.role !== 'partner') return { partners: rows, team: null };
+  const metrics = ['leads', 'contracts', 'conversion', 'overdue', 'days', 'icp'];
+  const teammates = rows.filter(row => row.active && row.id !== user.id);
+  const team = Object.fromEntries(metrics.map(key => {
+    const values = teammates.map(row => row[key]).filter(value => value != null);
+    return [key, values.length >= 3 ? average(values) : null];
+  }));
+  return { partners: rows.filter(row => row.id === user.id), team: Object.values(team).some(value => value != null) ? team : null };
 }

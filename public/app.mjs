@@ -1,4 +1,4 @@
-import { audienceFields, canReview, commission, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, socialFields, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, commission, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -7,6 +7,9 @@ const dialog = q('dialog');
 const auth = q('auth');
 const t = (key, values) => translate(locale, key, values);
 let locale, number, amountFormat, timestamp;
+const countryName = code => marketCode(code) ? new Intl.DisplayNames([locale], { type: 'region' }).of(marketCode(code)) : code ?? '';
+const countries = (codes = latamMarkets) => codes.map(code => [code, countryName(code)])
+  .sort((a, b) => a[1].localeCompare(b[1], locale));
 function setLocale(value) {
   locale = locales.includes(value) ? value : defaultLocale;
   try { globalThis.localStorage?.setItem('handa-locale', locale); } catch {}
@@ -27,14 +30,14 @@ const dateEntry = value => {
   return (locale === 'en' ? [month, day, year] : [day, month, year]).join('/');
 };
 const date = value => dateEntry(value) || t("Não definido");
-const at = value => timestamp.format(new Date(value.replace(' ', 'T') + 'Z'));
+const at = value => timestamp.format(crmDateMillis(value));
 const parseDate = value => parseDateEntry(value, locale);
 const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
 const scoreFilters = { icpFilter: '', icpMinimum: '', icpSort: -1 };
-const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', ...scoreFilters };
+const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', ...scoreFilters };
 let navigation = 0;
 
 const paths = {
@@ -46,6 +49,9 @@ const paths = {
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
+  prospecting: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+  performance: '<path d="M4 19V5m0 14h16M8 15l4-5 4 2 4-6"/>',
+  alerts: '<path d="M12 8v5m0 4h.01M10.3 4.5 3 17a2 2 0 0 0 1.7 3h14.6a2 2 0 0 0 1.7-3L13.7 4.5a2 2 0 0 0-3.4 0Z"/>',
   icp: '<path d="m3 17 6-6 4 4 7-8m-5 0h5v5"/>',
   documents: '<path d="M6 3h9l4 4v14H6zM9 12h7m-7 4h7"/>',
   import: '<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
@@ -85,10 +91,10 @@ const stat = (label, value, caption, glyph) => `<article class="metric"><div cla
 const addLead = () => canEdit() ? `<button class="primary" data-action="new">${icon('plus')} ${t("Cadastrar artista")}</button>` : '';
 const artistCount = count => t(count === 1 ? '{count} artista' : '{count} artistas', { count: number.format(count) });
 
-async function api(path, method = 'GET', body) {
+async function api(path, method = 'GET', body, contentType = 'application/json') {
   const response = await fetch('/api/' + path, {
-    method, headers: { 'Accept-Language': locale, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+    method, headers: { 'Accept-Language': locale, ...(body != null ? { 'Content-Type': contentType } : {}) },
+    ...(body != null ? { body: contentType === 'application/json' ? JSON.stringify(body) : body } : {}),
   });
   const data = await response.json();
   if (!response.ok) {
@@ -104,11 +110,11 @@ async function api(path, method = 'GET', body) {
 
 function pages() {
   return isManager() ? [
-    ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
-    ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
+    ['dashboard', t("Visão geral")], ['prospecting', t("Prospecção inicial")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
+    ['approvals', t("Aprovações")], ['reports', t("Relatórios")], ['performance', t("Performance")], ['alerts', t("Alertas")],
     ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")], ['documents', t("Documentação")],
     ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
-  ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['documents', t("Documentação")]];
+  ] : [['funnel', t("Meu funil")], ['prospecting', t("Prospecção inicial")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['performance', t("Performance")], ['documents', t("Documentação")]];
 }
 
 function render() {
@@ -126,7 +132,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, icp: icpPage, documents, users, import: importPage })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, prospecting, leads, wallet, approvals, reports, performance, alerts, settings, icp: icpPage, documents, users, import: importPage })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -170,6 +176,7 @@ function filters(board = false) {
     <label class="search">${icon('search')}<input id="search" type="search" value="${e(state.search)}" placeholder="${t("Buscar por artista, IPI, sociedade ou contato")}" aria-label="${t("Buscar leads")}"></label>
     ${board ? '' : `<select id="stage-filter" aria-label="${t("Filtrar por etapa")}">${options([['', t("Todas as etapas")], ...translated(stages)], state.stage)}</select>`}
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
+    <select id="country-filter" aria-label="${t("Filtrar por país")}">${options([['', t("Todos os países")], ...countries()], state.country)}</select>
     <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
     <select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
@@ -192,9 +199,10 @@ const icpBand = lead => {
 
 function matching(board = false) {
   const query = normalizeSearch(state.search);
-  const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
+  const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, countryName(l.country), l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
     (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
+    (!state.country || marketCode(l.country) === state.country) &&
     (!state.icpFilter || icpBand(l) === state.icpFilter) &&
     (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
   rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
@@ -216,7 +224,7 @@ function followUps() {
 function leads() {
   const actions = isAdmin() ? `<div class="lead-actions">${addLead()}<button class="secondary" data-page="import">${t("Importar leads")}</button></div>` : addLead();
   return title(t("Relacionamento"), isManager() ? t("Leads") : t("Meus leads"), t("Organize os contatos e acompanhe o histórico de cada artista."), actions) +
-    prospectingAssistant() + (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
+    (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
 }
 
 function leadResults() {
@@ -226,7 +234,7 @@ function leadResults() {
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
   <th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -252,7 +260,7 @@ function boardResults() {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
       ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}
-        ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
+        ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([countryName(l.country), l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
         ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
         ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
     </section>`;
@@ -396,6 +404,7 @@ function reports() {
       ${dateField('to', t("Fim do período"), f.to)}
       ${select('partner', t("Partner"), [['', t("Todos os Partners")], ...state.data.reps.map(row => [row.id, row.name])], f.partner ?? '')}
       ${select('tier', t("Tier"), [['', t("Todos os tiers")], ...tiers], f.tier ?? '')}
+      ${select('country', t("País"), [['', t("Todos os países")], ...countries()], f.country ?? '')}
       <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>
       <p class="report-period">${e([f.from && dateEntry(f.from), f.to && dateEntry(f.to), f.partner && repName(Number(f.partner)), f.tier && tierName(f.tier)].filter(Boolean).join(' · ') || t("Todo o período · Todos os Partners"))}</p>
       <div class="report-exports"><button class="secondary" data-action="report-export" data-id="leads">${t("Exportar leads")}</button>
@@ -407,6 +416,49 @@ function reports() {
 async function loadReport(filters = {}) {
   state.report = await api('reports?' + new URLSearchParams(filters));
   state.reportFilters = filters;
+}
+
+const performanceMetrics = [['leads', 'Leads', 'number'], ['conversion', 'Conversão', 'percent'],
+  ['contracts', 'Contratos assinados', 'number'], ['days', 'Dias até a assinatura', 'days'],
+  ['overdue', 'Contatos atrasados', 'number'], ['recovered', 'Valor recuperado (US$)', 'money'],
+  ['commission', 'Comissão (US$)', 'money'], ['icp', 'ICP médio dos leads próprios', 'days']];
+const performanceValue = (value, format) => value == null ? '—' : format === 'percent'
+  ? new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(value)
+  : format === 'money' ? 'US$\u00a0' + amountFormat.format(value / 100) : new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value);
+function performanceColumns() {
+  const { partners, team } = state.performance;
+  const comparison = state.performanceComparison ?? partners.slice(0, 4).map(row => row.id);
+  const selected = partners.filter(row => !isManager() || comparison.includes(row.id));
+  const columns = team ? [...selected, { ...team, name: t("Média anônima da equipe") }] : selected;
+  return { comparison, selected, columns };
+}
+function performance() {
+  const { partners } = state.performance;
+  const f = state.performanceFilters ?? {};
+  const { comparison, selected, columns } = performanceColumns();
+  const perfTable = (metrics, rows) => `<div class="table-wrap" tabindex="0"><table>
+    <thead><tr><th scope="col">${t("Indicador")}</th>${columns.map(row => `<th scope="col">${e(row.name)}</th>`).join('')}</tr></thead>
+    <tbody>${metrics.map(([key, label, format]) => `<tr><th scope="row">${t(label)}</th>${rows.map(row => `<td>${e(performanceValue(row?.[key], format))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  return title(t("Área de trabalho"), t("Performance"), t("Compare resultados dos Partners no período."),
+    `<button class="secondary" data-action="performance-export">${t("Exportar CSV")}</button>`) +
+    `<form data-form="performance-filters" class="panel report-filters">
+      ${dateField('from', t("Início do período"), f.from)}
+      ${dateField('to', t("Fim do período"), f.to)}
+      ${select('country', t("País"), [['', t("Todos os países")], ...countries()], f.country ?? '')}
+      <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>
+    ${isManager() && partners.length > 1 ? `<form data-form="performance-compare" class="panel document-section">
+      <h2>${t("Comparar de 2 a 4 Partners")}</h2><div class="form-grid">${partners.map(row =>
+        `<label><input type="checkbox" name="partner" value="${row.id}" ${comparison.includes(row.id) ? 'checked' : ''}> ${e(row.name)}</label>`).join('')}</div>
+      <button class="secondary">${t("Comparar")}</button><p class="form-error" role="alert"></p></form>` : ''}
+    <section class="panel document-section">${columns.length ? perfTable(performanceMetrics, columns) : empty(t("Nenhum registro."))}</section>
+    <section class="panel document-section"><h2>${t("Conversão por etapa")}</h2>
+      <div class="table-wrap" tabindex="0"><table><thead><tr><th>${t("Etapa")}</th>${selected.map(row => `<th>${e(row.name)}</th>`).join('')}</tr></thead>
+      <tbody>${stages.map(([stage, label]) => `<tr><th scope="row">${t(label)}</th>${selected.map(row =>
+        `<td>${e(performanceValue(row.stages.find(item => item.stage === stage)?.conversion, 'percent'))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
+    <section class="panel document-section"><h2>${t("Tendência mensal")}</h2>
+      <div class="table-wrap" tabindex="0"><table><thead><tr>${['Partner', 'Mês', 'Leads', 'Contratos assinados', 'Valor recuperado (US$)', 'Comissão (US$)'].map(label => `<th>${t(label)}</th>`).join('')}</tr></thead>
+      <tbody>${selected.flatMap(row => row.months.map(month => `<tr><td>${e(row.name)}</td><td>${e(month.month)}</td>
+        <td>${e(month.leads)}</td><td>${e(month.contracts)}</td><td>${money(month.recovered)}</td><td>${money(month.commission)}</td></tr>`)).join('')}</tbody></table></div></section>`;
 }
 
 function downloadCsv(filename, rows) {
@@ -492,14 +544,15 @@ function icpBadge(lead) {
 }
 
 const prospectNumbers = ['youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
-function prospectingAssistant() {
+function prospecting() {
   const draft = state.prospectDraft ?? {};
-  return `<details class="panel document-section" ${state.prospectResult ? 'open' : ''}><summary><strong>${t("Assistente de prospecção Gemini")}</strong></summary>
+  return title(t("Relacionamento"), t("Prospecção inicial"), t("Assistente de prospecção Gemini")) +
+    `<section class="panel document-section">
     <p>${t("Avalie um artista por sinais públicos. Não informe nomes, contatos, links ou contratos.")}</p>
     <form data-form="prospect"><div class="form-grid">
       ${select('tier', t("Tier"), [['', t("Não definido")], ...tiers], draft.tier ?? '')}
       ${field('genre', t("Gênero musical"), draft.genre, 'text', 'maxlength="60"')}
-      ${field('country', t("País"), draft.country, 'text', 'maxlength="60"')}
+      ${select('country', t("País"), [['', t("Selecione")], ...countries(state.data.markets)], draft.country ?? '', 'required')}
       ${audienceFields.map(([key, label]) => field(key, t(label), draft[key], 'number', key === 'us_share_bps' ? 'min="0" max="100" step="0.01"' : 'min="0" step="1"')).join('')}
       ${field('tracks', t("Número de faixas no catálogo"), draft.tracks, 'number', 'min="0" max="1000000" step="1"')}
       ${field('catalog_start_year', t("Ano do primeiro lançamento"), draft.catalog_start_year, 'number', 'min="1900" step="1"')}
@@ -508,8 +561,43 @@ function prospectingAssistant() {
       ${select('audience_growth', t("Crescimento recente"), growthOptions(), draft.audience_growth ?? '')}
     </div><button class="primary">${t("Avaliar potencial")}</button><p class="form-error" role="alert"></p></form>
     ${state.prospectResult ? `<div role="status">${assessmentResult(state.prospectResult)}
-      ${canEdit() ? `<button class="secondary" data-action="prospect-create">${t("Criar lead a partir da avaliação")}</button>` : ''}</div>` : ''}
-  </details>`;
+      ${['low', 'insufficient'].includes(state.prospectResult.verdict) ? `<p>${t("Verifique os sinais antes do contato. Você ainda pode adicionar o artista.")}</p>` : ''}
+      <button class="secondary" data-action="prospect-create">${t("Adicionar ao pipeline")}</button></div>` : ''}
+  </section>` + (isManager() ? bdrQueue() : '');
+}
+
+function bdrQueue() {
+  const rows = state.bdr ?? [];
+  return `<section class="panel document-section"><h2>${t("Sugestões BDR")}</h2>
+    ${isAdmin() ? `<form data-form="bdr-ingest" class="form-grid">
+      <label class="field">${t("Arquivo JSON ou CSV")}<input type="file" name="file" accept=".json,.csv" required></label>
+      <button class="primary">${t("Importar sugestões")}</button><p class="form-error" role="alert"></p>
+    </form>` : ''}
+    ${state.bdrSummary ? `<p role="status">${e(t("Importadas: {queued} · Duplicadas: {duplicate} · Inválidas: {invalid}", state.bdrSummary))} · <code>${e(state.bdrSummary.runId)}</code></p>
+      ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
+    <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
+    ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>
+      <p>${e([countryName(row.country), row.payload.city, row.payload.genre].filter(Boolean).join(' · '))}</p>
+      ${assessmentResult(row.evaluation)}
+      ${bdrSources(row.payload)}
+      <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
+        ${select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
+        <button class="primary">${t("Aprovar como lead")}</button><p class="form-error" role="alert"></p>
+      </form>
+      <form data-form="bdr-dismiss" data-id="${e(row.id)}" class="form-grid">
+        ${field('reason', t("Motivo"), '', 'text', 'required maxlength="2000"')}
+        <button class="secondary">${t("Descartar")}</button><p class="form-error" role="alert"></p>
+      </form>
+    </article>`).join('') || empty(t("Nenhuma sugestão pendente."))}
+  </section>`;
+}
+function bdrSources(payload) {
+  const links = [...new Set(Object.entries(payload).flatMap(([key, value]) => key.endsWith('_url') && publicUrl(value) ? [publicUrl(value)] : []))];
+  return links.length ? `<details><summary>${t("Fontes")}</summary><ul>${links.map(url =>
+    `<li><a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(new URL(url).hostname)}</a></li>`).join('')}</ul></details>` : '';
+}
+async function loadBdr() {
+  state.bdr = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '' }));
 }
 function assessmentResult(result) {
   if (result.unscored) return `<p>${t("Sem pontuação")}</p>`;
@@ -518,6 +606,15 @@ function assessmentResult(result) {
     ${result.stale ? `<small> · ${t("Pontuação desatualizada")}</small>` : ''}</p>
     <p>${result.reasons.map(reason => t(icpLabels[reason])).join(' · ')}</p>
     ${icpEvidenceText(result.evidence).map(line => `<p>${e(line)}</p>`).join('')}`;
+}
+
+function prospectAssessment(lead) {
+  if (!lead.icp_snapshot || lead.source === 'BDR') return '';
+  const result = JSON.parse(lead.icp_snapshot);
+  return `<section class="panel document-section"><h3>${t("Avaliação de prospecção")}</h3>
+    ${assessmentResult(result)}
+    <p><small>${e(t("Fórmula v{formula} · Pesos v{weights}", { formula: result.formulaVersion, weights: result.version }))}
+      · ${e(at(result.at))}</small></p></section>`;
 }
 
 async function loadIcp() { state.icp = await api('icp'); }
@@ -549,7 +646,66 @@ function settings() {
     `<section class="panel settings"><h2>${t("Comissão dos representantes")}</h2><p>${t("O percentual incide sobre o valor recuperado para o artista, não sobre a taxa da Handa. Alterações não afetam os recebimentos já registrados.")}</p>
       <form data-form="settings" novalidate>${rateFields.map(([key, label]) => field(key, t(label), state.data[key] / 100, 'number', 'min="0" max="100" step="0.01" required')).join('')}
       <button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form>
-    </section>`;
+    </section>` + (isAdmin() ? `<section class="panel document-section"><h2>${t("Mercados ativos")}</h2>
+    <form data-form="markets"><div class="form-grid">${countries().map(([code, name]) =>
+      `<label class="check-line"><input type="checkbox" name="market" value="${code}" ${(state.data.markets ?? latamMarkets).includes(code) ? 'checked' : ''}> ${e(name)}</label>`).join('')}
+    </div><button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form></section>` + agentSettings() : '');
+}
+
+const agentLabels = { icp: 'Avaliador ICP', meeting: 'Auditor de reuniões' };
+function agentSettings() {
+  const config = state.fireflies ?? {};
+  return `<section class="panel document-section"><h2>Fireflies</h2>
+    <p>${t(config.configured ? "Fireflies configurado." : "Fireflies não configurado.")}</p>
+    ${config.encryptionReady ? '' : `<p>${t("Configure a criptografia do Fireflies no servidor.")}</p>`}
+    <form data-form="fireflies">
+      ${field('key', t("Nova chave Fireflies"), '', 'password', 'autocomplete="new-password" maxlength="500"')}
+      <label class="contact-check"><input type="checkbox" name="clear"> ${t("Remover chave salva")}</label>
+      <label class="contact-check"><input type="checkbox" name="deleteAfter" ${config.deleteAfter ? 'checked' : ''}> ${t("Apagar do Fireflies após importar")}</label>
+      <button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p>
+    </form></section>
+    <section class="panel document-section"><h2>${t("Instruções dos agentes")}</h2>
+    ${Object.entries(agentLabels).map(([agent, label]) => {
+      const versions = (state.instructions ?? []).filter(row => row.agent === agent);
+      return `<article class="document-item"><h3>${t(label)}</h3>
+        <form data-form="agent-instructions" data-id="${agent}">
+        ${textarea('instruction', t("Instruções"), versions[0]?.instruction, 8000)}
+        <button class="primary">${t("Salvar nova versão")}</button><p class="form-error" role="alert"></p></form>
+        <details><summary>${t("Histórico de versões")}</summary><ul>${versions.map(row => `<li>v${e(row.version)} · ${at(row.created)}<p>${e(row.instruction)}</p></li>`).join('')}</ul></details>
+      </article>`;
+    }).join('')}</section>`;
+}
+
+function localizedAudit(value) { return value?.[locale] ?? value?.['pt-BR'] ?? ''; }
+function alerts() {
+  return title(t("Área de trabalho"), t("Alertas"), t("Revise possíveis violações do Playbook e falhas de exclusão.")) +
+    `<section class="panel document-section">${(state.alerts ?? []).map(row => `<article class="document-item">
+      <button class="text-button" data-action="meetings" data-id="${row.lead}">${e(row.artist)}</button>
+      <p>${at(row.created)}</p><ul>${row.flags.map(flag => `<li>${e(localizedAudit(flag))}</li>`).join('')}</ul>
+      ${row.cleanup ? `<p>${e(t("Exclusão no Fireflies falhou; transcrição preservada. Tentativas: {count}.", { count: row.attempts }))}</p><p>${at(row.lastAttempt)}</p>` : ''}
+    </article>`).join('') || empty(t("Nenhum alerta."))}</section>`;
+}
+
+async function showMeetings(id) {
+  const rows = await api('leads/' + id + '/meetings');
+  const consent = `<label class="contact-check"><input type="checkbox" name="consent" required> ${t("Informei o artista que a reunião foi gravada")}</label>`;
+  showDialog(t("Reuniões"), `<div class="form-content document-section">
+    <p>${t("LGPD: informe o artista e obtenha consentimento antes de gravar a reunião.")}</p>
+    <form data-form="meeting-manual" data-id="${id}">
+      ${textarea('transcript', t("Cole a transcrição"), '', 100000)}
+      <label class="field">${t("Ou anexe um arquivo TXT, VTT ou SRT")}<input type="file" name="file" accept=".txt,.vtt,.srt"></label>
+      ${consent}<button class="primary">${t("Salvar e analisar")}</button><p class="form-error" role="alert"></p>
+    </form>
+    ${isManager() ? `<form data-form="meeting-fireflies" data-id="${id}">
+      ${field('externalId', t("ID da reunião no Fireflies"), '', 'text', 'required maxlength="128"')}
+      ${consent}<button class="secondary">${t("Importar do Fireflies")}</button><p class="form-error" role="alert"></p>
+    </form>` : ''}
+    ${rows.map(row => `<article class="document-item meeting-result"><h3>${at(row.created)} · ${t(row.source === 'fireflies' ? 'Fireflies' : 'Manual')}</h3>
+      ${[['summary', 'Resumo'], ['critiques', 'Críticas de coaching'], ['suggestions', 'Sugestões']].map(([key, label]) =>
+        `<h4>${t(label)}</h4><p>${e(localizedAudit(row.analysis[key]))}</p>`).join('')}
+      ${row.analysis.flags.length ? `<h4>${t("Possíveis violações do Playbook")}</h4><ul>${row.analysis.flags.map(flag => `<li>${e(localizedAudit(flag))}</li>`).join('')}</ul>` : ''}
+      <details><summary>${t("Transcrição")}</summary><p class="meeting-transcript">${e(row.transcript)}</p></details></article>`).join('') || empty(t("Nenhuma reunião."))}
+  </div>`);
 }
 
 const documentKinds = { partner_agreement: 'Contrato do Partner', playbook: 'Playbook do Partner', artist_contract_template: 'Modelo de contrato do artista' };
@@ -609,9 +765,10 @@ async function readDocumentFile(file) {
 function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
-  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
+  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
-    prospectDraft: null, prospectResult: null });
+    prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null,
+    performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -694,19 +851,26 @@ const amountField = (key, label, value, required = '') => field(key, label, valu
 const dateField = (key, label, value) => field(key, label, dateEntry(value), 'text', `inputmode="numeric" placeholder="${t("dd/mm/aaaa")}" maxlength="10" data-date`);
 
 function leadForm(lead = {}) {
+  const country = marketCode(lead.country);
+  const legacyCountry = lead.id && lead.country && !country ? lead.country : null;
+  const marketChoices = countries([...new Set([...(state.data.markets ?? latamMarkets), ...(country ? [country] : [])])]);
   showDialog(lead.id ? t("Editar artista") : t("Cadastrar artista"), `<form class="dialog-form" data-form="lead" data-id="${lead.id || ''}" novalidate><div class="form-content">
     <p class="form-hint">${isManager() ? t("Preencha o nome completo e selecione o responsável.") : t("Só o nome completo é obrigatório. Você pode preencher os outros dados depois.")}</p>
     <div class="form-grid">
     ${field('name', t("Nome completo do artista *"), lead.name, 'text', 'required maxlength="250" autocomplete="off"')}
     ${isManager() ? select('rep', t("Responsável *"), [['', t("Selecione")], ...repOptions()], lead.rep, 'required') : ''}
     </div>${isManager() && lead.commission_rep ? `<p class="form-hint">${e(t("A comissão continua com {name} (responsável na assinatura).", { name: repName(lead.commission_rep) }))}</p>` : ''}
-    <details class="optional-fields" ${lead.id ? 'open' : ''}><summary>${t("Dados opcionais")}</summary><div class="form-grid">
+    ${lead.evaluationId ? `<input type="hidden" name="evaluationId" value="${e(lead.evaluationId)}">` : ''}
+    <details class="optional-fields" ${lead.id || lead.evaluationId ? 'open' : ''}><summary>${t("Dados opcionais")}</summary><div class="form-grid">
     ${field('artist', t("Nome artístico"), lead.artist, 'text', `placeholder="${t("Como aparece no Spotify, por exemplo")}" maxlength="250"`)}
     ${field('ipi', 'IPI', lead.ipi, 'text', 'inputmode="numeric" maxlength="250"')}
     ${field('society', t("Sociedade de gestão coletiva"), lead.society, 'text', `placeholder="${t("Ex.: UBC, ABRAMUS")}" maxlength="250"`)}
     ${field('email', t("E-mail"), lead.email, 'email', 'maxlength="250"')}
     ${field('phone', t("Telefone / WhatsApp"), lead.phone, 'tel', 'maxlength="250"')}
-    ${field('country', t("País"), lead.country, 'text', 'maxlength="250"')}
+    <label class="field">${t("País")}<select name="country">
+      ${legacyCountry ? `<option selected disabled>${e(legacyCountry)}</option>` : ''}
+      ${options([['', t("Não definido")], ...marketChoices], legacyCountry ? null : country ?? '')}
+    </select></label>
     ${field('genre', t("Gênero musical"), lead.genre, 'text', 'maxlength="250"')}
     ${field('distributor', t("Distribuidora"), lead.distributor, 'text', 'maxlength="250"')}
     ${field('publisher', t("Editora / publishing"), lead.publisher, 'text', 'maxlength="250"')}
@@ -764,7 +928,7 @@ async function showDetail(id) {
   const { lead, activity, can_delete } = await api('leads/' + id);
   const pairs = [[t("Nome completo"), e(lead.name)], [t("Nome artístico"), e(lead.artist)], ['IPI', e(lead.ipi)], [t("Sociedade de gestão coletiva"), e(lead.society)],
     [t("E-mail"), e(lead.email)], [t("Telefone / WhatsApp"), e(lead.phone)],
-    [t("País"), e(lead.country)], [t("Gênero musical"), e(lead.genre)], [t("Representante"), e(repName(lead.rep))],
+    [t("País"), e(countryName(lead.country))], [t("Gênero musical"), e(lead.genre)], [t("Representante"), e(repName(lead.rep))],
     [t("Distribuidora"), e(lead.distributor)], [t("Editora / publishing"), e(lead.publisher)], [t("Faixas"), lead.tracks ?? '—'],
     [t("Estimativa da Handa"), money(lead.estimate)], [t("Origem"), e(lead.source)], [t("Cadastrado em"), at(lead.created)],
     [t("Atualizado em"), at(lead.updated)], [t("Plataformas / links"), linkList(lead.links)], [t("Notas"), e(lead.notes)]];
@@ -787,6 +951,7 @@ async function showDetail(id) {
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${signingButton(lead)}
+    <button class="secondary" data-action="meetings" data-id="${id}">${t("Reuniões")}</button>
     ${lead.icp_reasons ? `<button class="secondary" data-action="icp-explain" data-id="${id}">${t("Explicar esta nota")}</button>` : ''}
     ${isManager() ? `<button class="secondary" data-action="icp-score" data-id="${id}">${t("Pontuar lead")}</button>` : ''}
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
@@ -795,6 +960,7 @@ async function showDetail(id) {
   ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
     <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
+  ${prospectAssessment(lead)}
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
     <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
@@ -853,7 +1019,7 @@ document.addEventListener('change', async event => {
     }
     return;
   }
-  if (['stage-filter', 'rep-filter', 'tier-filter', 'rank-filter'].includes(target.id)) {
+  if (['stage-filter', 'rep-filter', 'tier-filter', 'rank-filter', 'country-filter'].includes(target.id)) {
     state[target.id.split('-')[0]] = target.value;
     refreshResults();
   } else if (target.name === 'status' && target.form?.dataset.form === 'recovery') {
@@ -870,6 +1036,10 @@ document.addEventListener('change', async event => {
       target.disabled = false;
     }
   }
+  if (target.id === 'bdr-country') {
+    state.bdrCountry = target.value;
+    void loadBdr().then(() => { if (state.page === 'prospecting') render(); }).catch(error => toast(t(error.message)));
+  }
   if (target.id === 'icp-filter') {
     state.icpFilter = target.value;
     refreshResults();
@@ -885,12 +1055,17 @@ document.addEventListener('click', async event => {
     const page = button.dataset.page || pages()[0][0];
     const request = ++navigation;
     try {
-      const [data, users, report, icp, docs] = await Promise.all([
+      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions] = await Promise.all([
         api('bootstrap'),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
         page === 'icp' ? api('icp') : null,
         page === 'documents' ? api('documents') : null,
+        page === 'performance' ? api('performance?' + new URLSearchParams(state.performanceFilters ?? {})) : null,
+        page === 'alerts' ? api('alerts') : null,
+        page === 'settings' && isAdmin() ? api('fireflies/settings') : null,
+        page === 'settings' && isAdmin() ? api('agent-instructions') : null,
+        page === 'prospecting' && isManager() ? loadBdr() : null,
       ]);
       if (request !== navigation) return;
       state.data = data;
@@ -898,6 +1073,10 @@ document.addEventListener('click', async event => {
       if (report) state.report = report;
       if (icp) state.icp = icp;
       if (docs) state.documents = docs;
+      if (perf) state.performance = perf;
+      if (alertData) state.alerts = alertData;
+      if (fireflies) state.fireflies = fireflies;
+      if (instructions) state.instructions = instructions;
       state.page = page;
       render();
       main.focus({ preventScroll: true });
@@ -908,6 +1087,10 @@ document.addEventListener('click', async event => {
   }
   const { action, id, lead } = button.dataset;
   try {
+    if (action === 'meetings') {
+      await showMeetings(id);
+      return;
+    }
     if (action === 'icp-explain') {
       const result = await api('icp/explain/' + id);
       showDialog(t("Explicar esta nota"), `<div class="form-content">${assessmentResult(result)}</div>`);
@@ -915,9 +1098,15 @@ document.addEventListener('click', async event => {
     }
     if (action === 'prospect-create') {
       const draft = { ...state.prospectDraft };
+      draft.evaluationId = state.prospectResult.evaluationId;
       for (const key of prospectNumbers) draft[key] = draft[key] === '' ? null : Number(draft[key]);
       draft.us_share_bps = draft.us_share_bps == null ? null : Math.round(draft.us_share_bps * 100);
       leadForm(draft);
+      return;
+    }
+    if (action === 'performance-export') {
+      downloadCsv('handa-performance.csv', [[t("Partner"), ...performanceMetrics.map(([, label]) => t(label))],
+        ...performanceColumns().columns.map(row => [row.name, ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
       return;
     }
     if (action === 'document-download') {
@@ -1070,7 +1259,73 @@ document.addEventListener('submit', async event => {
       if (payload.us_share_bps != null) payload.us_share_bps = Math.round(payload.us_share_bps * 100);
       state.prospectResult = await api('icp/assess', 'POST', payload);
       state.prospectDraft = data;
-      if (state.page === 'leads') render();
+      if (state.page === 'prospecting') render();
+      return;
+    }
+    if (key === 'markets') await api('markets', 'PATCH', { markets: new FormData(form).getAll('market') });
+    if (key === 'fireflies') {
+      state.fireflies = await api('fireflies/settings', 'PATCH', { key: data.key, clear: data.clear === 'on', deleteAfter: data.deleteAfter === 'on' });
+      render();
+      return;
+    }
+    if (key === 'agent-instructions') {
+      await api('agent-instructions', 'POST', { agent: id, instruction: data.instruction });
+      state.instructions = await api('agent-instructions');
+      render();
+      return;
+    }
+    if (key === 'meeting-manual' || key === 'meeting-fireflies') {
+      const consent = data.consent === 'on';
+      let transcript = data.transcript;
+      if (data.file?.size) {
+        if (data.file.size > 400000 || !/\.(?:txt|vtt|srt)$/i.test(data.file.name)) throw new Error(t("Arquivo de transcrição inválido."));
+        transcript = await data.file.text();
+      }
+      await api('leads/' + id + '/meetings', 'POST', key === 'meeting-manual' ? { consent, transcript } :
+        { consent, source: 'fireflies', externalId: data.externalId });
+      await showMeetings(id);
+      return;
+    }
+    if (key === 'performance-filters') {
+      const { from, to, country } = data;
+      const filters = Object.fromEntries(Object.entries({ from: parseDate(from), to: parseDate(to), country }).filter(([, value]) => value));
+      state.performance = await api('performance?' + new URLSearchParams(filters));
+      state.performanceFilters = filters;
+      render();
+      return;
+    }
+    if (key === 'performance-compare') {
+      const ids = new FormData(form).getAll('partner').map(Number);
+      if (ids.length < 2 || ids.length > 4) throw new Error(t("Comparar de 2 a 4 Partners"));
+      state.performanceComparison = ids;
+      render();
+      return;
+    }
+    if (key === 'bdr-ingest') {
+      if (data.file.size > 1024 * 1024) throw new Error(t("O tamanho da solicitação excede o limite permitido."));
+      const text = await data.file.text();
+      const csv = /\.csv$/i.test(data.file.name);
+      let payload;
+      try { payload = csv ? text : JSON.parse(text); }
+      catch { throw new Error(t("Dados inválidos.")); }
+      state.bdrSummary = await api('bdr/ingest', 'POST', payload, csv ? 'text/csv' : 'application/json');
+      await loadBdr();
+      render();
+      return;
+    }
+    if (key === 'bdr-approve' || key === 'bdr-dismiss') {
+      const decision = key === 'bdr-approve' ? 'approve' : 'dismiss';
+      try {
+        await api('bdr/' + id + '/' + decision, 'POST', decision === 'approve' ? { rep: Number(data.rep) || null } : { reason: data.reason });
+      } catch (error) {
+        if (!error.existing) throw error;
+        await loadBdr();
+        render();
+        toast(error.message);
+        return;
+      }
+      await loadBdr();
+      await refresh();
       return;
     }
     if (key === 'document-invite') {

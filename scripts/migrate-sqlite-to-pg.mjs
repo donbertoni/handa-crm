@@ -9,7 +9,7 @@ import { icpLeadTypes } from '../src/icp.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
-  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct'],
+  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct', 'enabled_markets'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
     'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin', ...enrichmentFields, ...Object.keys(icpLeadTypes)],
@@ -20,11 +20,19 @@ export const tables = {
   onboarding_invites: ['id', 'code_hash', 'expires_at', 'created_at', 'created_by', 'revoked_at', 'used_at', 'gov_hash', 'gov_agreement', 'gov_details_hash', 'gov_pdf'],
   onboarding_submissions: ['id', 'invite', 'agreement', 'playbook', 'name', 'cpf', 'email', 'phone', 'method', 'pdf', 'pdf_hash', 'receipt',
     'signature', 'submitted_at', 'status', 'reason', 'reviewed_at', 'reviewed_by', 'account'],
+  prospect_evaluations: ['id', 'owner', 'snapshot'],
+  bdr_candidates: ['id', 'run_id', 'country', 'payload', 'evaluation', 'status', 'decision_reason', 'decided_by', 'lead', 'model', 'created'],
+  agent_instructions: ['id', 'agent', 'version', 'instruction', 'created', 'author'],
+  fireflies_config: ['id', 'ciphertext', 'delete_after'],
+  meetings: ['id', 'lead', 'author', 'transcript', 'analysis', 'playbook', 'instruction_version', 'created', 'source', 'external_id', 'delete_state', 'next_attempt'],
+  meeting_delete_attempts: ['id', 'meeting', 'at', 'state'],
 };
 
-const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions']);
+const nonSerialTables = ['prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts'];
+const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions', ...nonSerialTables]);
 const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
+  ['settings.enabled_markets', null],
   ['document_versions.activated_at', null],
   ['onboarding_invites.gov_pdf', null],
   ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
@@ -89,12 +97,14 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     for (const [table, columns] of Object.entries(tables)) {
       const insert = db.prepare('INSERT INTO ' + table + ' (' + columns.join(', ') + ') VALUES (' + columns.map(() => '?').join(', ') + ')');
       for (const row of rowsFor(table)) await insert.run(...columns.map(column => snapshotValue(row, column, table)));
-      if (table !== 'settings') {
+      if (table !== 'settings' && !nonSerialTables.includes(table)) {
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }
     }
     await db.prepare("INSERT INTO imports (name, fingerprint) VALUES ('initial-snapshot', ?)").run(fingerprint);
-    return Object.fromEntries(Object.keys(tables).map(table => [table, rowsFor(table).length]));
+    return Object.fromEntries(Object.keys(tables)
+      .filter(table => !nonSerialTables.includes(table) || rowsFor(table).length)
+      .map(table => [table, rowsFor(table).length]));
   }, true);
 }
 
