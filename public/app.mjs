@@ -701,7 +701,7 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
   musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',
   catalog_start_year: 'Ano do primeiro lançamento', lastfm_listeners: 'Ouvintes no Last.fm',
   company_country: 'Mercado na América Latina', catalog_release_count: 'Lançamentos no catálogo', official_website: 'Site oficial', genre: 'Gênero musical',
-  publisher_youtube: 'Canal da editora no YouTube',
+  publisher_youtube: 'Canal da editora no YouTube', publisher_work_count: 'Obras vinculadas à editora',
   us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
   ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };

@@ -7,6 +7,7 @@ export const segmentFields = {
   roster_size: 'INTEGER',
   distribution_markets: 'INTEGER',
   catalog_release_count: 'INTEGER',
+  publisher_work_count: 'INTEGER',
   publisher_profile: "TEXT CHECK (publisher_profile IN ('publisher', 'independent_publisher'))",
   global_subpublishing: "TEXT CHECK (global_subpublishing IN ('none', 'active'))",
 };
@@ -16,7 +17,7 @@ export const splitFields = {
   split_approved_by: 'BIGINT REFERENCES users(id)',
   split_approved_at: 'TEXT',
 };
-const numericFields = ['roster_size', 'distribution_markets', 'catalog_release_count'];
+const numericFields = ['roster_size', 'distribution_markets', 'catalog_release_count', 'publisher_work_count'];
 
 export function leadSegment(input) {
   const segment = input.segment ?? 'b2c';
@@ -31,7 +32,7 @@ export function leadSegment(input) {
     result[key] = value;
   }
   for (const key of numericFields) {
-    const raw = input[key];
+    const raw = key === 'publisher_work_count' && input.business_type !== 'catalog_owner' ? null : input[key];
     const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
     if (value != null && value !== '' && (!Number.isSafeInteger(value) || value < 0 ||
       value > (key === 'distribution_markets' ? 250 : 1000000))) throw new HttpError(400, 'Valor inválido.', {}, key);

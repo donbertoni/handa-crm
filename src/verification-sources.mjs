@@ -192,7 +192,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
       },
       async publisherEvidence(identity, country, spend) {
         if (!musicbrainzId.test(identity.id)) return [];
-        const label = await musicbrainz('label/' + identity.id, { inc: 'url-rels' }, spend);
+        const label = await musicbrainz('label/' + identity.id, { inc: 'url-rels work-rels' }, spend);
         if (label.country !== country || normalized(label.type) !== 'publisher' || normalized(label.name) !== normalized(identity.name)) return [];
         const sites = officialWebsites(label);
         const channels = (label.relations ?? []).flatMap(row => {
@@ -201,9 +201,9 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         });
         if (!sites.length && !channels.length) return [];
         const url = 'https://musicbrainz.org/label/' + identity.id;
-        const releases = await musicbrainz('release', { label: identity.id, limit: 1 }, spend);
-        return [...metric('company_country', country, url), ...numberMetric('catalog_release_count', releases['release-count'], url),
-          ...sites, ...channels.slice(0, 1), ...rightsEvidence(label, url)];
+        const works = new Set((label.relations ?? []).filter(row => row.type === 'publisher' && row.work?.id).map(row => row.work.id));
+        return [...metric('company_country', country, url), ...(works.size ? metric('publisher_work_count', works.size, url) : []),
+          ...sites, ...channels.slice(0, 1), ...rightsEvidence(label, url, true)];
       },
       async search(name, spend) {
         const result = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '"', limit: 6 }, spend);

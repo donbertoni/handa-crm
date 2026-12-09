@@ -110,6 +110,7 @@ const messages = {
   'Sem subedição global': ['Sin subedición global', 'No global sub-publishing'],
   'Com subedição global': ['Con subedición global', 'Has global sub-publishing'],
   'Canal da editora no YouTube': ['Canal de la editorial en YouTube', 'Publisher’s YouTube channel'],
+  'Obras vinculadas à editora': ['Obras vinculadas a la editorial', 'Works linked to the publisher'],
   'Prioridade: recuperação': ['Prioridad: recuperación', 'Priority: royalty recovery'],
   'Editora excluída da prospecção BDR.': ['Editorial excluida de la prospección BDR.', 'Publisher excluded from BDR prospecting.'],
   'Gravadora': ['Sello discográfico', 'Record label'],

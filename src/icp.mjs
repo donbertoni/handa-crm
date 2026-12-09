@@ -37,7 +37,8 @@ const genres = ['pop', 'mpb', 'rock', 'funk', 'rap', 'hip hop', 'trap', 'samba',
 export function scoringSignal(lead, year = new Date().getUTCFullYear()) {
   const start = safeNumber(lead.catalog_start_year, year);
   if (lead.segment === 'b2b') return {
-    segment: 'b2b', rosterSize: safeNumber(lead.roster_size, 1000000), catalogTracks: safeNumber(lead.tracks, 1000000),
+    segment: 'b2b', rosterSize: safeNumber(lead.roster_size, 1000000),
+    catalogTracks: safeNumber(lead.tracks, 1000000) ?? safeNumber(lead.publisher_work_count, 1000000),
     ...(lead.business_type === 'catalog_owner' ? {
       publisherProfile: exact(lead.publisher_profile, 'publisher', 'independent_publisher'),
       globalSubpublishing: exact(lead.global_subpublishing, 'none', 'active'),

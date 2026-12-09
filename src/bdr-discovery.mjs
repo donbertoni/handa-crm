@@ -93,7 +93,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           for (const item of result ?? []) {
             evidence.push({ ...item, source: 'musicbrainz', verified_at: iso(now()) });
             draft[item.field + '_source_url'] = item.url;
-            if (item.field === 'catalog_release_count') draft.catalog_release_count = item.value;
+            if (item.field === 'catalog_release_count' || item.field === 'publisher_work_count') draft[item.field] = item.value;
           }
         } catch { counts.issues++; }
       }

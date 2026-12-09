@@ -35,6 +35,24 @@ test('publisher priority and MusicBrainz recovery evidence do not change the num
   assert.ok(!excludedPublisher({ ...owner, name: 'Local Affiliate' }, 'Another Name'));
 });
 
+test('publisher evidence counts linked works, not record releases, and leaves missing work counts unknown', async () => {
+  const id = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const site = { type: 'official homepage', url: { resource: 'https://editorial.example/' } };
+  const work = { type: 'publisher', work: { id: 'work-1' } };
+  let relations = [site, work, work];
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'mock' }, wait: async () => {},
+    request: async raw => new URL(raw).pathname.endsWith('/release') ? Response.json({ 'release-count': 0 }) :
+      Response.json({ name: 'Editorial Sol', country: 'MX', type: 'Publisher', relations }),
+  });
+  const evidence = () => musicbrainz.publisherEvidence({ id, name: 'Editorial Sol' }, 'MX', async () => true);
+  assert.deepEqual((await evidence()).filter(row => /catalog|work_count/.test(row.field)).map(row => [row.field, row.value]),
+    [['publisher_work_count', 1]]);
+  relations = [site];
+  const fields = (await evidence()).map(row => row.field);
+  assert.ok(!fields.includes('catalog_release_count') && !fields.includes('publisher_work_count'));
+  assert.ok(scoringResult(scoringSignal({ segment: 'b2b', country: 'MX' })).evidence.missing.includes('catalog'));
+});
+
 test('publisher lookup uses a country-scoped public listing and MBID, and its Alta candidate takes the shared slot', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
@@ -63,7 +81,8 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
         return Response.json({ labels: [{ id: label, name: 'Brazilian Records', country: 'BR' }] });
       }
       if (u.pathname.endsWith(publisher)) return Response.json({ name: 'Editorial Sol', country: 'MX', type: 'Publisher',
-        ipis: ['00000000123'], relations: [{ type: 'official homepage', url: { resource: 'https://editorial.example/' } }] });
+        ipis: ['00000000123'], relations: [{ type: 'official homepage', url: { resource: 'https://editorial.example/' } },
+          ...Array.from({ length: 500 }, (_, i) => ({ type: 'publisher', work: { id: String(i) } }))] });
       if (u.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
       assert.equal(u.pathname, '/ws/2/release');
       return Response.json({ 'release-count': 240 });
@@ -83,6 +102,8 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
   assert.equal(payload.name, 'Editorial Sol');
   assert.equal(payload.publisher_profile, 'publisher');
   assert.equal(payload.global_subpublishing, null);
+  assert.equal(payload.publisher_work_count, 500);
+  assert.equal(payload.catalog_release_count, null);
   assert.equal(JSON.parse(result.evaluation).score, 95);
   assert.ok((await getVerification(db, 'bdr', result.id)).evidence.some(row => row.field === 'official_website'));
   assert.ok(requests.some(u => u.pathname.endsWith(label)));
