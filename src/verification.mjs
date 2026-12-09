@@ -1,0 +1,190 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
+import { resolveVerification, verificationSources } from './verification-sources.mjs';
+
+export const verificationSchema = `
+CREATE TABLE IF NOT EXISTS agent_sources (
+  source TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, budget INTEGER NOT NULL,
+  day TEXT, used INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS verification_jobs (
+  kind TEXT NOT NULL, target TEXT NOT NULL, source TEXT NOT NULL, next_at TEXT NOT NULL,
+  status TEXT NOT NULL, error TEXT, last_run TEXT, claim TEXT,
+  PRIMARY KEY (kind, target, source)
+);
+CREATE INDEX IF NOT EXISTS verification_due ON verification_jobs (source, next_at);
+CREATE TABLE IF NOT EXISTS verification_evidence (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, source TEXT NOT NULL,
+  field TEXT NOT NULL, value TEXT NOT NULL, url TEXT NOT NULL, verified_at TEXT NOT NULL, method TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS verification_target ON verification_evidence (kind, target, verified_at);
+CREATE TABLE IF NOT EXISTS bdr_chats (
+  owner BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  transcript TEXT NOT NULL
+);`;
+
+const iso = ms => new Date(ms).toISOString();
+const hour = 3600000;
+const scoredFields = new Set(['youtube_views', 'catalog_start_year', 'us_potential']);
+const defaultSource = source => ({ source, enabled: 1, budget: verificationSources[source], used: 0 });
+const limitedError = error => /^(budget|provider|token|HTTP \d{3})$/.test(error.message) ? error.message : 'provider';
+const digest = value => createHash('sha256').update(value).digest();
+export const agentTokenMatches = (expected, supplied) => Boolean(expected && typeof supplied === 'string' &&
+  timingSafeEqual(digest(expected), digest(supplied)));
+
+export async function getVerification(db, kind, target, history = false) {
+  const jobs = await db.prepare('SELECT source, status, error, last_run FROM verification_jobs WHERE kind = ? AND target = ? ORDER BY source').all(kind, String(target));
+  const rows = await db.prepare(`SELECT source, field, value, url, verified_at, method FROM verification_evidence
+    WHERE kind = ? AND target = ? ORDER BY verified_at DESC, id DESC`).all(kind, String(target));
+  const seen = new Set();
+  return { jobs, evidence: (history ? rows : rows.filter(row => {
+    const key = row.source + ':' + row.field;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })).map(row => ({ ...row, value: JSON.parse(row.value) })) };
+}
+
+export async function addVerificationEvidence(db, kind, target, items, at) {
+  for (const item of items) {
+    await db.prepare(`INSERT INTO verification_evidence
+      (id, kind, target, source, field, value, url, verified_at, method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(randomUUID(), kind, String(target), item.source, item.field, JSON.stringify(item.value), item.url, item.verified_at ?? at, item.method);
+  }
+}
+
+export function createVerification({ read, write, adapters, currentWeights, withModel, afterChange, now = Date.now }) {
+  let running = false;
+  async function config(db, source) {
+    return await db.prepare('SELECT * FROM agent_sources WHERE source = ?').get(source) ?? defaultSource(source);
+  }
+  async function spend(source, units) {
+    return write(async db => {
+      const row = await config(db, source);
+      const day = iso(now()).slice(0, 10);
+      const used = row.day === day ? row.used : 0;
+      if (!row.enabled || used + units > row.budget) return false;
+      await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used`).run(source, row.enabled, row.budget, day, used + units);
+      return true;
+    });
+  }
+  async function settings() {
+    return read(async db => {
+      const sources = await Promise.all(Object.keys(verificationSources).map(async source => {
+        const row = await config(db, source);
+        return { source, configured: Boolean(adapters[source]?.available), enabled: Boolean(row.enabled), budget: row.budget, maxBudget: verificationSources[source],
+          used: row.day === iso(now()).slice(0, 10) ? row.used : 0 };
+      }));
+      const queue = await db.prepare('SELECT status, COUNT(*) AS count, MAX(last_run) AS last_run FROM verification_jobs GROUP BY status').all();
+      const errors = await db.prepare("SELECT kind, target, source, error, last_run FROM verification_jobs WHERE error IS NOT NULL ORDER BY last_run DESC LIMIT 15").all();
+      return { sources, queue, errors, running };
+    });
+  }
+  async function configure(source, enabled, budget) {
+    await write(async db => {
+      await db.prepare(`INSERT INTO agent_sources (source, enabled, budget) VALUES (?, ?, ?)
+        ON CONFLICT (source) DO UPDATE SET enabled = excluded.enabled, budget = excluded.budget`).run(source, +enabled, budget);
+    });
+  }
+  async function activeSources(db) {
+    const rows = await db.prepare('SELECT source, enabled FROM agent_sources').all();
+    const disabled = new Set(rows.filter(row => !row.enabled).map(row => row.source));
+    return Object.keys(verificationSources).filter(source => adapters[source]?.available && !disabled.has(source));
+  }
+  async function findTarget(db, job) {
+    if (job.kind === 'lead') return db.prepare('SELECT * FROM leads WHERE id = ? AND is_demo = 0').get(Number(job.target));
+    const row = await db.prepare("SELECT payload, evaluation FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(job.target);
+    return row ? { ...JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) } : null;
+  }
+  async function persist(db, job, metrics, at) {
+    const subject = await findTarget(db, job);
+    if (!subject) return false;
+    const previous = await db.prepare(`SELECT id, source, field, value, url, method FROM verification_evidence
+      WHERE kind = ? AND target = ? ORDER BY verified_at DESC, id DESC`).all(job.kind, job.target);
+    const changed = {};
+    for (const item of metrics) {
+      const prior = previous.find(row => row.field === item.field && row.source === job.source);
+      const lastApplied = previous.find(row => row.field === item.field);
+      const current = subject[item.field];
+      if (scoredFields.has(item.field) && (current == null || current === '' || (lastApplied && current === JSON.parse(lastApplied.value))) &&
+          current !== item.value) changed[item.field] = item.value;
+      if (prior?.value !== JSON.stringify(item.value) || prior?.url !== item.url || prior?.method !== item.method) {
+        await addVerificationEvidence(db, job.kind, job.target, [{ ...item, source: job.source }], at);
+      } else await db.prepare('UPDATE verification_evidence SET verified_at = ? WHERE id = ?').run(at, prior.id);
+    }
+    const fields = Object.keys(changed);
+    if (!fields.length) return false;
+    const { version, weights } = await currentWeights(db);
+    const result = assessment(scoringResult(scoringSignal({ ...subject, ...changed }), weights));
+    if (job.kind === 'lead') {
+      await db.prepare(`UPDATE leads SET ${fields.map(field => field + ' = ?').join(', ')}, icp_pending_revision = ?,
+        icp_score = ?, icp_reasons = ?, icp_evidence = ?, icp_version = ?, icp_formula_version = ?, icp_scored_at = ?,
+        icp_model = NULL WHERE id = ?`)
+        .run(...Object.values(changed), withModel ? randomUUID() : null, result.score, JSON.stringify(result.reasons),
+          JSON.stringify(result.evidence), version, icpFormulaVersion, at, Number(job.target));
+    } else {
+      const { evaluation: _old, ...payload } = subject;
+      Object.assign(payload, changed);
+      const evaluation = { ...result, version, weights, formulaVersion: icpFormulaVersion, at };
+      await db.prepare('UPDATE bdr_candidates SET payload = ?, evaluation = ?, model = NULL WHERE id = ?')
+        .run(JSON.stringify(payload), JSON.stringify(evaluation), job.target);
+    }
+    return true;
+  }
+  async function tick() {
+    if (running || !Object.values(adapters).some(adapter => adapter.available)) return false;
+    running = true;
+    try {
+      const claimed = await write(async db => {
+        const sources = await activeSources(db);
+        const nowISO = iso(now());
+        for (const source of sources) {
+          await db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status)
+            SELECT 'lead', CAST(id AS TEXT), ?, ?, 'queued' FROM leads WHERE is_demo = 0
+            ON CONFLICT (kind, target, source) DO NOTHING`).run(source, nowISO);
+          await db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status)
+            SELECT 'bdr', id, ?, ?, 'queued' FROM bdr_candidates WHERE status = 'pending'
+            ON CONFLICT (kind, target, source) DO NOTHING`).run(source, nowISO);
+        }
+        if (!sources.length) return null;
+        const job = await db.prepare(`SELECT * FROM verification_jobs WHERE source IN (${sources.map(() => '?').join(',')})
+          AND next_at <= ? AND ((kind = 'lead' AND EXISTS (SELECT 1 FROM leads WHERE CAST(id AS TEXT) = target AND is_demo = 0))
+          OR (kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates WHERE id = target AND status = 'pending')))
+          ORDER BY next_at, kind, target, source LIMIT 1`).get(...sources, nowISO);
+        if (!job) return null;
+        const claim = randomUUID();
+        await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
+          WHERE kind = ? AND target = ? AND source = ?`).run(iso(now() + hour), claim, job.kind, job.target, job.source);
+        return { job: { ...job, claim }, subject: await findTarget(db, job) };
+      });
+      if (!claimed) return false;
+      const { job, subject } = claimed;
+      let status = 'unavailable', error = null, metrics = [];
+      try {
+        const adapter = adapters[job.source];
+        const resolved = subject && await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
+        if (resolved?.identity) {
+          metrics = await adapter.fetch(resolved.identity, spend);
+          status = metrics.length ? 'verified' : 'unavailable';
+        } else if (resolved) status = resolved.status;
+      } catch (failure) {
+        error = limitedError(failure);
+        status = error === 'budget' ? 'deferred' : 'error';
+      }
+      const at = iso(now());
+      const changed = await write(async db => {
+        const key = [job.kind, job.target, job.source, job.claim];
+        if (!await db.prepare('SELECT 1 FROM verification_jobs WHERE kind = ? AND target = ? AND source = ? AND claim = ?').get(...key)) return false;
+        const updated = await persist(db, job, metrics, at);
+        const retry = status === 'deferred' ? 4 : status === 'error' ? 12 : 168;
+        await db.prepare(`UPDATE verification_jobs SET status = ?, error = ?, last_run = ?, next_at = ?, claim = NULL
+          WHERE kind = ? AND target = ? AND source = ? AND claim = ?`).run(status, error, at, iso(now() + retry * hour), ...key);
+        return updated;
+      });
+      if (changed) afterChange(job);
+      return true;
+    } finally { running = false; }
+  }
+  return { spend, settings, configure, activeSources, tick };
+}

@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
+import { createApp } from '../server.mjs';
+import { hashPassword } from '../src/auth.mjs';
+import { openDb } from '../src/db.mjs';
+import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { createVerificationSources } from '../src/verification-sources.mjs';
+
+test('public adapters account for quota and do not substitute for missing ICP metrics', async () => {
+  assert.ok(Object.values(createVerificationSources({ env: {} })).every(adapter => !adapter.available));
+  let clock = Date.UTC(2026, 0, 1);
+  const mbCalls = [], spending = [];
+  const adapters = createVerificationSources({
+    env: { YOUTUBE_API_KEY: 'test', SPOTIFY_CLIENT_ID: 'test', SPOTIFY_CLIENT_SECRET: 'test',
+      MUSICBRAINZ_USER_AGENT: 'HandaTest/1.0 (ops@example.test)', LASTFM_API_KEY: 'test', BANDSINTOWN_APP_ID: 'test' },
+    now: () => clock, wait: async ms => { clock += ms; },
+    request: async (input, options) => {
+      const url = new URL(input);
+      if (url.hostname === 'www.googleapis.com') return Response.json(url.pathname.endsWith('/search') ?
+        { items: [{ id: { channelId: 'channel' }, snippet: { title: 'Artist' } }] } :
+        { items: [{ statistics: { viewCount: '5200', subscriberCount: '50' } }] });
+      if (url.hostname === 'accounts.spotify.com') return Response.json({ access_token: 'test' });
+      if (url.hostname === 'api.spotify.com') return Response.json({ followers: { total: 42 }, popularity: 54, genres: ['mpb'] });
+      if (url.hostname === 'musicbrainz.org') {
+        assert.equal(options.headers['User-Agent'], 'HandaTest/1.0 (ops@example.test)');
+        mbCalls.push(clock);
+        return Response.json(url.pathname.endsWith('release-group') ?
+          { 'release-group-count': 2, 'release-groups': [{ 'first-release-date': '2013' }, { 'first-release-date': '2015-01' }] } :
+          { relations: [{ type: 'composer', work: { id: 'work' } }] });
+      }
+      if (url.hostname === 'ws.audioscrobbler.com') return Response.json({ artist: { stats: { listeners: '20' } } });
+      assert.equal(url.searchParams.get('date'), 'upcoming');
+      return Response.json([{ venue: { country: 'United States' } }, { venue: { country: 'Brasil' } }]);
+    },
+  });
+  const spend = async (name, units) => { spending.push([name, units]); return true; };
+  const [youtube] = await adapters.youtube.search('Artist', spend);
+  assert.deepEqual((await adapters.youtube.fetch(youtube, spend)).map(item => item.value), [5200, 50]);
+  assert.deepEqual(spending.slice(0, 2), [['youtube', 100], ['youtube', 1]]);
+  const identity = { id: 'artist', url: 'https://example.test/artist' };
+  assert.deepEqual((await adapters.spotify.fetch(identity, spend)).map(item => item.field),
+    ['spotify_followers', 'spotify_popularity', 'spotify_genres']);
+  assert.deepEqual((await adapters.musicbrainz.fetch(identity, spend)).map(item => item.value), [2, 2013, 1]);
+  assert.equal(mbCalls[1] - mbCalls[0], 1100);
+  assert.equal((await adapters.lastfm.fetch(identity, spend))[0].value, 20);
+  assert.deepEqual((await adapters.bandsintown.fetch(identity, spend)).map(item => [item.field, item.value, item.method]),
+    [['us_events', 1, 'measured'], ['us_potential', 'medium', 'estimated']]);
+  await assert.rejects(adapters.youtube.search('Artist', async () => false), /budget/);
+});
+
+test('only ICP falls back from Gemini to the configured OpenRouter model', async () => {
+  const signals = scoringSignal({ youtube_views: 10000, notes: 'private detail' });
+  const llm = createLlm({ gemini: { key: 'test', wait: async () => {}, request: async () => new Response(null, { status: 403 }) },
+    openRouter: { key: 'test', model: 'test/hermes', request: async (url, options) => {
+      assert.match(url, /openrouter/);
+      const body = JSON.parse(options.body);
+      assert.equal(body.model, 'test/hermes');
+      assert.deepEqual(JSON.parse(body.messages[1].content), { signals, weights: initialWeights });
+      return Response.json({ choices: [{ message: { content: '{"score":90,"reasons":["streaming"]}' } }] });
+    } } });
+  assert.deepEqual(await llm.score(signals, initialWeights), { score: 90, reasons: ['streaming'], model: 'test/hermes' });
+  await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini HTTP 403/);
+});
+
+test('scheduler authorization, source controls, Partner chat isolation and evidence handoff', async t => {
+  const db = openDb(':memory:');
+  const password = 'local test password';
+  const hash = hashPassword(password);
+  db.prepare("UPDATE users SET email = 'admin@example.test', password_hash = ?, active = 1, must_change = 0 WHERE id = 1").run(hash);
+  const insert = db.prepare("INSERT INTO users(name, email, password_hash, role, active, must_change) VALUES (?, ?, ?, 'partner', 1, 0)");
+  insert.run('A', 'a@example.test', hash);
+  insert.run('B', 'b@example.test', hash);
+  const url = 'https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv';
+  const verificationAdapters = {
+    youtube: { available: true,
+      async search(name, spend) {
+        if (!await spend('youtube', 100)) throw new Error('budget');
+        return [{ source: 'youtube', id: 'artist', name, url }, { source: 'youtube', id: 'other', name, url: url + '2' }];
+      },
+      async linked(subject) { return subject.youtube_url === url ? { url } : null; },
+      async fetch(identity, spend) {
+        if (!await spend('youtube', 1)) throw new Error('budget');
+        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' }];
+      },
+    },
+  };
+  const modelCalls = [];
+  const server = createApp(db, { verificationInterval: 0, verificationAdapters, agentToken: 'fixture-token',
+    gemini: { model: 'mock', score: async signals => { modelCalls.push(signals); return { reasons: ['streaming'] }; } },
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  async function call(path, { data, method = data ? 'POST' : 'GET', cookie, authorization, status = 200 } = {}) {
+    const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...(authorization ? { authorization } : {}) },
+      body: data && JSON.stringify(data),
+    });
+    const result = await res.json();
+    assert.equal(res.status, status, path + ': ' + JSON.stringify(result));
+    return { result, cookie: res.headers.get('set-cookie')?.split(';')[0] };
+  }
+  const login = async name => (await call('login', { data: { email: name + '@example.test', password } })).cookie;
+  const a = await login('a'), b = await login('b'), admin = await login('admin');
+  await call('bdr/chat', { status: 401 });
+  await call('agent/settings', { cookie: a, status: 403 });
+  await call('bdr', { cookie: a, status: 403 });
+  await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'private@example.test', country: 'BR' }, status: 400 });
+  const { result: search } = await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'Public Artist', country: 'BR' } });
+  assert.equal(search.candidates.length, 2);
+  assert.equal(search.result, null);
+  assert.deepEqual((await call('bdr/chat', { cookie: b })).result.turns, []);
+  await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0, 1] }, status: 400 });
+  const { result: { result } } = await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0], notes: 'private detail' } });
+  assert.equal(result.evaluation.score, scoringResult(scoringSignal(result.draft)).score);
+  assert.ok(!JSON.stringify(modelCalls).includes('private detail'));
+  assert.ok(!JSON.stringify(modelCalls).includes('Public Artist'));
+  await call('bdr/chat', { cookie: a, data: { action: 'suggest' } });
+  const { result: items } = await call('bdr', { cookie: admin });
+  assert.equal(items[0].verification.evidence[0].value, 1500000);
+  const { result: created } = await call('leads', { cookie: a, data: { ...result.draft, evaluationId: result.evaluationId }, status: 201 });
+  const detail = (await call('leads/' + created.id, { cookie: a })).result;
+  assert.equal(detail.lead.origin, 'partner');
+  assert.equal(detail.verification.evidence[0].value, 1500000);
+  assert.equal((await call('bdr/chat', { cookie: a })).result.result.created, true);
+  await call('leads/' + created.id, { cookie: b, status: 404 });
+  const { result: lead } = await call('leads', { cookie: a, data: { name: 'Other legal name', artist: 'Other Artist', youtube_url: url }, status: 201 });
+  await call('agent/tick', { method: 'POST', authorization: 'fixture-token', status: 403 });
+  for (let i = 0; i < 3; i++) {
+    await call('agent/tick', { method: 'POST', authorization: 'Bearer fixture-token', status: 202 });
+    for (let wait = 0; wait < 100 && db.prepare("SELECT COUNT(*) AS n FROM verification_jobs WHERE last_run IS NOT NULL").get().n <= i; wait++) await setTimeout(5);
+  }
+  const verified = (await call('leads/' + lead.id, { cookie: a })).result;
+  assert.equal(verified.lead.youtube_views, 1500000);
+  assert.equal(verified.verification.jobs[0].status, 'verified');
+  assert.equal(verified.lead.icp_score, result.evaluation.score);
+  const { result: settings } = await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: false, budget: 300 } });
+  assert.equal(settings.sources.find(row => row.source === 'youtube').enabled, false);
+  await call('leads/' + lead.id, { cookie: a, method: 'DELETE' });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM verification_evidence WHERE kind = 'lead' AND target = ?").get(String(lead.id)).n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM verification_jobs WHERE kind = 'lead' AND target = ?").get(String(lead.id)).n, 0);
+});

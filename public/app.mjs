@@ -524,10 +524,10 @@ const icpEvidenceFields = {
   publishingOwnership: 'Titularidade editorial', audienceGrowth: 'Crescimento recente', tier: 'Tier',
   spreadsheetRank: 'Classificação na planilha',
 };
-function icpEvidenceText(evidence) {
+function icpEvidenceText(evidence, agent = false) {
   if (!evidence) return [];
   const confidence = t("Confiança") + ': ' + t(icpBands[evidence.confidence]) + ' (' + evidence.coverage + '%)';
-  return [confidence, ...(evidence.missing.length ? [t("O que verificar") + ': ' +
+  return [confidence, ...(evidence.missing.length ? [t(agent ? "Sem dados para pontuar" : "O que verificar") + ': ' +
     evidence.missing.map(key => t(icpEvidenceFields[key])).join(', ')] : [])];
 }
 
@@ -544,10 +544,67 @@ function icpBadge(lead) {
 }
 
 const prospectNumbers = ['youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
+const verificationSources = { youtube: 'YouTube', spotify: 'Spotify', musicbrainz: 'MusicBrainz', lastfm: 'Last.fm', bandsintown: 'Bandsintown' };
+const verificationFields = { youtube_views: 'Visualizações no YouTube', youtube_subscribers: 'Inscritos no YouTube',
+  spotify_followers: 'Seguidores no Spotify', spotify_popularity: 'Popularidade no Spotify', spotify_genres: 'Gêneros no Spotify',
+  musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',
+  catalog_start_year: 'Ano do primeiro lançamento', lastfm_listeners: 'Ouvintes no Last.fm',
+  us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
+const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
+  ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
+function verificationView(data, history = false) {
+  const rows = data?.evidence ?? [];
+  const latest = new Map();
+  for (const row of rows) {
+    const key = row.source + ':' + row.field;
+    if (!latest.has(key)) latest.set(key, row);
+  }
+  const entries = signals => signals.map(row => {
+    const url = publicUrl(row.url);
+    const source = verificationSources[row.source];
+    const value = typeof row.value === 'number' ? number.format(row.value) :
+      row.field === 'us_potential' ? Object.fromEntries(usPotentialOptions())[row.value] : row.value;
+    return `<li><strong>${t(verificationFields[row.field])}:</strong> ${e(value)} · ${t(row.method === 'estimated' ? "Estimado pelo agente" : "Verificado pelo agente")}
+      · ${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(source)}</a>` : e(source)} · ${e(at(row.verified_at))}</li>`;
+  }).join('');
+  return `<section class="verification-signals"><h3>${t("Status da verificação")}</h3>
+    ${data?.jobs?.length ? `<ul>${data.jobs.map(job => `<li>${e(verificationSources[job.source])}: ${t(verificationStates[job.status])}</li>`).join('')}</ul>` : ''}
+    ${rows.length ? `<ul>${entries([...latest.values()])}</ul>` : `<p>${t("Sem evidências verificadas")}</p>`}
+    ${history && rows.length > latest.size ? `<details><summary>${t("Histórico de verificações")}</summary><ul>${entries(rows)}</ul></details>` : ''}
+    </section>`;
+}
+
+function bdrChat() {
+  const chat = state.bdrChat ?? { turns: [], candidates: [] };
+  const result = chat.result;
+  return `<section class="panel document-section verification-chat"><h2>${t("Chat com o agente BDR")}</h2>
+    <p>${t("Digite o nome artístico público para verificar sinais e avaliar o potencial. Não informe dados pessoais.")}</p>
+    <ol aria-live="polite">${chat.turns.map(turn => `<li><strong>${e(turn.name)}</strong> · ${e(countryName(turn.country))}
+      <p>${e(t("Perfis encontrados: {count}", { count: turn.count }))}</p></li>`).join('')}</ol>
+    ${chat.candidates.length ? `<form data-form="bdr-chat-select">
+      <p>${t("Selecione até um perfil por fonte para o mesmo artista.")}</p>
+      ${Object.entries(verificationSources).filter(([source]) => chat.candidates.some(row => row.source === source)).map(([source, label]) =>
+        select('profile_' + source, label + ' · ' + t("Perfil do artista"), [['', t("Selecione")], ...chat.candidates.flatMap((row, i) =>
+          row.source === source ? [[String(i), [row.name, row.detail].filter(Boolean).join(' · ')]] : [])], '')).join('')}
+      <button class="secondary">${t("Avaliar perfil escolhido")}</button><p class="form-error" role="alert"></p></form>
+      <ul>${chat.candidates.map((row, i) => `<li><a href="${e(publicUrl(row.url))}" target="_blank" rel="noopener noreferrer">
+        ${i + 1}. ${e(row.name)} · ${e(verificationSources[row.source])}</a></li>`).join('')}</ul>` : ''}
+    ${chat.failedSources?.length ? `<p>${t("Fonte de verificação indisponível.")} ${e(chat.failedSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
+    ${result ? `<div role="status"><h3>${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
+      ${verificationView({ evidence: result.evidence })}
+      <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
+        `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
+      ${result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
+        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></div>` : ''}
+    <form data-form="bdr-chat-search"><div class="form-grid">
+      ${field('name', t("Nome artístico"), '', 'text', 'maxlength="100" required')}
+      ${select('country', t("País"), [['', t("Selecione")], ...countries(state.data.markets)], chat.turns.at(-1)?.country ?? '', 'required')}
+    </div><button class="primary">${t("Buscar artista")}</button><p class="form-error" role="alert"></p></form></section>`;
+}
 function prospecting() {
   const draft = state.prospectDraft ?? {};
-  return title(t("Relacionamento"), t("Prospecção inicial"), t("Assistente de prospecção Gemini")) +
-    `<section class="panel document-section">
+  return title(t("Relacionamento"), t("Prospecção inicial"), t("Assistente de prospecção")) + bdrChat() +
+    `<details class="panel document-section" ${state.prospectResult ? 'open' : ''}><summary>${t("Avaliação manual")}</summary>
     <p>${t("Avalie um artista por sinais públicos. Não informe nomes, contatos, links ou contratos.")}</p>
     <form data-form="prospect"><div class="form-grid">
       ${select('tier', t("Tier"), [['', t("Não definido")], ...tiers], draft.tier ?? '')}
@@ -563,7 +620,7 @@ function prospecting() {
     ${state.prospectResult ? `<div role="status">${assessmentResult(state.prospectResult)}
       ${['low', 'insufficient'].includes(state.prospectResult.verdict) ? `<p>${t("Verifique os sinais antes do contato. Você ainda pode adicionar o artista.")}</p>` : ''}
       <button class="secondary" data-action="prospect-create">${t("Adicionar ao pipeline")}</button></div>` : ''}
-  </section>` + (isManager() ? bdrQueue() : '');
+  </details>` + (isManager() ? bdrQueue() : '');
 }
 
 function bdrQueue() {
@@ -578,7 +635,7 @@ function bdrQueue() {
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
     ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>
       <p>${e([countryName(row.country), row.payload.city, row.payload.genre].filter(Boolean).join(' · '))}</p>
-      ${assessmentResult(row.evaluation)}
+      ${assessmentResult(row.evaluation, true)}${verificationView(row.verification)}
       ${bdrSources(row.payload)}
       <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
         ${select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
@@ -599,20 +656,20 @@ function bdrSources(payload) {
 async function loadBdr() {
   state.bdr = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '' }));
 }
-function assessmentResult(result) {
+function assessmentResult(result, agent = false) {
   if (result.unscored) return `<p>${t("Sem pontuação")}</p>`;
   const verdict = { high: 'Alta aderência', medium: 'Aderência moderada', low: 'Baixa aderência', insufficient: 'Evidência insuficiente' };
   return `<p><strong>${result.score == null ? '' : result.score + '/100 · '}${t(verdict[result.verdict])}</strong>
     ${result.stale ? `<small> · ${t("Pontuação desatualizada")}</small>` : ''}</p>
     <p>${result.reasons.map(reason => t(icpLabels[reason])).join(' · ')}</p>
-    ${icpEvidenceText(result.evidence).map(line => `<p>${e(line)}</p>`).join('')}`;
+    ${icpEvidenceText(result.evidence, agent).map(line => `<p>${e(line)}</p>`).join('')}`;
 }
 
 function prospectAssessment(lead) {
   if (!lead.icp_snapshot || lead.source === 'BDR') return '';
   const result = JSON.parse(lead.icp_snapshot);
   return `<section class="panel document-section"><h3>${t("Avaliação de prospecção")}</h3>
-    ${assessmentResult(result)}
+    ${assessmentResult(result, Boolean(result.verification))}
     <p><small>${e(t("Fórmula v{formula} · Pesos v{weights}", { formula: result.formulaVersion, weights: result.version }))}
       · ${e(at(result.at))}</small></p></section>`;
 }
@@ -649,7 +706,24 @@ function settings() {
     </section>` + (isAdmin() ? `<section class="panel document-section"><h2>${t("Mercados ativos")}</h2>
     <form data-form="markets"><div class="form-grid">${countries().map(([code, name]) =>
       `<label class="check-line"><input type="checkbox" name="market" value="${code}" ${(state.data.markets ?? latamMarkets).includes(code) ? 'checked' : ''}> ${e(name)}</label>`).join('')}
-    </div><button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form></section>` + agentSettings() : '');
+    </div><button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form></section>` + agentSettings() + verificationSettings() : '');
+}
+
+function verificationSettings() {
+  const status = state.verificationStatus ?? { sources: [], queue: [], errors: [] };
+  return `<section class="panel document-section verification-chat"><h2>${t("Agente de verificação")}</h2>
+    <p>${t(status.running ? "Em andamento" : "Agente ocioso")}</p>
+    <ul>${status.queue.map(row => `<li>${t(verificationStates[row.status])}: ${e(row.count)}
+      ${row.last_run ? ' · ' + e(at(row.last_run)) : ''}</li>`).join('')}</ul>
+    ${status.sources.map(row => `<article><h3>${e(verificationSources[row.source])}</h3><form data-form="verification-settings" data-id="${e(row.source)}">
+      <p>${t(row.configured ? "Fonte configurada" : "Fonte não configurada")} · ${e(t("Consumo hoje: {count}", { count: row.used }))}</p>
+      <label class="check-line"><input type="checkbox" name="enabled" ${row.enabled ? 'checked' : ''}> ${t("Fonte ativa")}</label>
+      ${field('budget', t("Orçamento diário de unidades"), row.budget, 'number', `min="0" max="${e(row.maxBudget)}" step="1" required`)}
+      <button class="secondary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p>
+    </form></article>`).join('')}
+    ${status.errors.length ? `<h3>${t("Falhas recentes")}</h3><ul>${status.errors.map(row => `<li>${e(verificationSources[row.source])}
+      · ${t(verificationStates[row.error === 'budget' ? 'deferred' : 'error'])} · ${e(at(row.last_run))}</li>`).join('')}</ul>` : ''}
+    </section>`;
 }
 
 const agentLabels = { icp: 'Avaliador ICP', meeting: 'Auditor de reuniões' };
@@ -767,7 +841,7 @@ function showAuth(user = null, message = '') {
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
-    prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null,
+    prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
     performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
@@ -925,7 +999,7 @@ function linkList(value) {
 }
 
 async function showDetail(id) {
-  const { lead, activity, can_delete } = await api('leads/' + id);
+  const { lead, activity, can_delete, verification } = await api('leads/' + id);
   const pairs = [[t("Nome completo"), e(lead.name)], [t("Nome artístico"), e(lead.artist)], ['IPI', e(lead.ipi)], [t("Sociedade de gestão coletiva"), e(lead.society)],
     [t("E-mail"), e(lead.email)], [t("Telefone / WhatsApp"), e(lead.phone)],
     [t("País"), e(countryName(lead.country))], [t("Gênero musical"), e(lead.genre)], [t("Representante"), e(repName(lead.rep))],
@@ -942,7 +1016,7 @@ async function showDetail(id) {
   if (lead.us_potential) pairs.push([t("Potencial nos EUA"), e(Object.fromEntries(usPotentialOptions())[lead.us_potential])]);
   if (lead.us_audience) pairs.push([t("Sinais de público nos EUA"), e(lead.us_audience)]);
   if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
-  const evidence = icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'));
+  const evidence = icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'), true);
   pairs.push([t("Pontuação ICP"), [icpBadge(lead), e(icpReasonText(lead)), ...evidence.map(e),
     lead.icp_model ? `<small>${e(lead.icp_model)} · v${e(lead.icp_version)}</small>` : ''].filter(Boolean).join('<br>')]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
@@ -961,6 +1035,7 @@ async function showDetail(id) {
     <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   ${prospectAssessment(lead)}
+  ${verificationView(verification, true)}
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
     <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
@@ -1055,7 +1130,7 @@ document.addEventListener('click', async event => {
     const page = button.dataset.page || pages()[0][0];
     const request = ++navigation;
     try {
-      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions] = await Promise.all([
+      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus] = await Promise.all([
         api('bootstrap'),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
@@ -1065,6 +1140,8 @@ document.addEventListener('click', async event => {
         page === 'alerts' ? api('alerts') : null,
         page === 'settings' && isAdmin() ? api('fireflies/settings') : null,
         page === 'settings' && isAdmin() ? api('agent-instructions') : null,
+        page === 'prospecting' ? api('bdr/chat') : null,
+        page === 'settings' && isAdmin() ? api('agent/settings') : null,
         page === 'prospecting' && isManager() ? loadBdr() : null,
       ]);
       if (request !== navigation) return;
@@ -1077,6 +1154,8 @@ document.addEventListener('click', async event => {
       if (alertData) state.alerts = alertData;
       if (fireflies) state.fireflies = fireflies;
       if (instructions) state.instructions = instructions;
+      if (chat) state.bdrChat = chat;
+      if (verificationStatus) state.verificationStatus = verificationStatus;
       state.page = page;
       render();
       main.focus({ preventScroll: true });
@@ -1102,6 +1181,20 @@ document.addEventListener('click', async event => {
       for (const key of prospectNumbers) draft[key] = draft[key] === '' ? null : Number(draft[key]);
       draft.us_share_bps = draft.us_share_bps == null ? null : Math.round(draft.us_share_bps * 100);
       leadForm(draft);
+      return;
+    }
+    if (action === 'bdr-chat-create') {
+      const { draft, evaluationId } = state.bdrChat.result;
+      leadForm({ ...draft, evaluationId });
+      return;
+    }
+    if (action === 'bdr-chat-suggest') {
+      button.disabled = true;
+      try {
+        state.bdrChat = await api('bdr/chat', 'POST', { action: 'suggest' });
+        if (isManager()) await loadBdr();
+        if (state.page === 'prospecting') render();
+      } finally { button.disabled = false; }
       return;
     }
     if (action === 'performance-export') {
@@ -1262,6 +1355,19 @@ document.addEventListener('submit', async event => {
       if (state.page === 'prospecting') render();
       return;
     }
+    if (key === 'bdr-chat-search' || key === 'bdr-chat-select') {
+      const request = navigation;
+      const chat = await api('bdr/chat', 'POST', key === 'bdr-chat-search'
+        ? { action: 'search', name: data.name, country: data.country } : { action: 'select', indices: Object.entries(data)
+          .filter(([key, value]) => key.startsWith('profile_') && value !== '').map(([, value]) => Number(value)) });
+      if (request === navigation && state.page === 'prospecting') { state.bdrChat = chat; render(); }
+      return;
+    }
+    if (key === 'verification-settings') {
+      state.verificationStatus = await api('agent/settings', 'PATCH', { source: id, enabled: data.enabled === 'on', budget: Number(data.budget) });
+      if (state.page === 'settings') render();
+      return;
+    }
     if (key === 'markets') await api('markets', 'PATCH', { markets: new FormData(form).getAll('market') });
     if (key === 'fireflies') {
       state.fireflies = await api('fireflies/settings', 'PATCH', { key: data.key, clear: data.clear === 'on', deleteAfter: data.deleteAfter === 'on' });
@@ -1381,6 +1487,9 @@ document.addEventListener('submit', async event => {
         if (!error.existing) throw error;
         if (!confirm(t("Já existe um artista parecido: {name}. Salvar mesmo assim?", { name: error.existing.name }))) return;
         await save({ ...data, force: true });
+      }
+      if (state.bdrChat?.result?.evaluationId === data.evaluationId && data.evaluationId) {
+        state.bdrChat.result.created = true;
       }
       dialog.close();
     }

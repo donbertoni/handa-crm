@@ -174,6 +174,10 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', request = f
     previous = run.catch(() => {});
     return run;
   };
+  return createIcpProvider(model, call);
+}
+
+function createIcpProvider(model, call) {
   return {
     model,
     async score(signals, weights, instructions = '') {
@@ -200,4 +204,38 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', request = f
       return { weights: result.weights, rationale: result.rationale.trim() };
     },
   };
+}
+
+function createOpenRouter({ key, model, request = fetch } = {}) {
+  if (!key || !model) return null;
+  const schema = value => Object.fromEntries(Object.entries(value).map(([key, child]) => [key,
+    key === 'type' ? child.toLowerCase() : key === 'items' ? schema(child) :
+      key === 'properties' ? Object.fromEntries(Object.entries(child).map(([field, definition]) => [field, schema(definition)])) : child]));
+  return createIcpProvider(model, async (instruction, data, responseSchema) => {
+    const result = await request('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({ model, temperature: 0.2, messages: [
+        { role: 'system', content: instruction + '\nReturn only a JSON object following this schema: ' + JSON.stringify(schema(responseSchema)) },
+        { role: 'user', content: JSON.stringify(data) },
+      ], response_format: { type: 'json_object' }, provider: { data_collection: 'deny' } }),
+    });
+    if (!result.ok) throw new Error('OpenRouter HTTP ' + result.status);
+    return JSON.parse((await result.json()).choices?.[0]?.message?.content ?? '');
+  });
+}
+
+export function createLlm({ gemini, openRouter } = {}) {
+  const google = createGemini(gemini);
+  const router = createOpenRouter(openRouter);
+  const providers = [google, router].filter(Boolean);
+  if (!providers.length) return null;
+  const run = method => async (...args) => {
+    for (let i = 0; i < providers.length; i++) {
+      const provider = providers[i];
+      try { return { ...await provider[method](...args), model: provider.model }; }
+      catch (error) { if (i === providers.length - 1) throw error; }
+    }
+  };
+  return { model: providers[0].model, score: run('score'), suggest: run('suggest'), audit: google?.audit };
 }

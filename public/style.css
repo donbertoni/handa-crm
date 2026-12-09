@@ -249,6 +249,9 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
 .form-grid, .details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .meeting-transcript { white-space: pre-wrap; overflow-wrap: anywhere; }
 .document-section article.meeting-result, .document-section article.bdr-item { display: block; overflow-wrap: anywhere; }
+.verification-chat, .verification-signals { overflow-wrap: anywhere; }
+.verification-chat article { display: block; }
+.verification-chat .detail-actions { flex-wrap: wrap; }
 .field { display: grid; gap: 5px; color: var(--text-muted); font-size: 12px; font-weight: 635; }
 .field textarea { resize: vertical; }
 .wide { grid-column: 1 / -1; }

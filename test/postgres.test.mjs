@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { importSnapshot, snapshot } from '../scripts/migrate-sqlite-to-pg.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
@@ -19,7 +20,11 @@ function localFixture(value) {
 
 test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip: !url }, async t => {
   const store = await openPostgres(localFixture(url));
-  const server = createApp(store).listen(0, '127.0.0.1');
+  const server = createApp(store, { verificationInterval: 0, agentToken: 'fixture-token', verificationAdapters: {
+    youtube: { available: true, search: async () => [], linked: subject => subject.youtube_url && { url: subject.youtube_url },
+      fetch: async (identity, spend) => await spend('youtube', 1) ?
+        [{ field: 'youtube_views', value: 100, url: identity.url, method: 'measured' }] : [] },
+  } }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await store.close(); });
   assert.equal(await store.withConnection(db => db.prepare('SELECT 1 FROM users LIMIT 1').get()), undefined);
@@ -78,6 +83,20 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
     assert.deepEqual(await store.withConnection(db => db.prepare('SELECT rate, fee_pct FROM recoveries WHERE id = ?').get(receipt.id)),
       { rate: 2000, fee_pct: 2000 });
   }
+  await call('leads/' + lead.id, { cookie, method: 'PATCH', body: { youtube_url: 'https://www.youtube.com/@artista' } });
+  await call('bdr/chat', { cookie, body: { action: 'search', name: 'Artist', country: 'BR' } });
+  assert.equal((await call('bdr/chat', { cookie })).result.turns.length, 1);
+  assert.equal((await fetch(base + '/api/agent/tick', { method: 'POST', headers: { Authorization: 'Bearer fixture-token' } })).status, 202);
+  for (let i = 0; i < 100; i++) {
+    const { result } = await call('leads/' + lead.id, { cookie });
+    if (result.verification.evidence.length) {
+      assert.equal(result.verification.evidence[0].value, 100);
+      assert.equal(result.lead.youtube_views, 100);
+      return;
+    }
+    await setTimeout(20);
+  }
+  assert.fail('verification queue did not persist the evidence');
 });
 
 test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequências', { skip: !migrationUrl }, async t => {

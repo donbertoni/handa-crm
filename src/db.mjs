@@ -6,6 +6,7 @@ import { assessmentSchema, icpLeadTypes, legacyIcpScore } from './icp.mjs';
 import { onboardingSchema } from './onboarding.mjs';
 import { bdrSchema } from './bdr.mjs';
 import { meetingSchema } from './meetings.mjs';
+import { verificationSchema } from './verification.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -72,6 +73,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     db.exec(onboardingSchema('INTEGER'));
     db.exec(assessmentSchema);
     db.exec(bdrSchema);
+    db.exec(verificationSchema);
     db.exec(meetingSchema);
     if (!db.prepare('PRAGMA table_info(document_versions)').all().some(column => column.name === 'activated_at')) {
       db.exec('ALTER TABLE document_versions ADD COLUMN activated_at TEXT');
