@@ -21,7 +21,9 @@ function localFixture(value) {
 
 test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip: !url }, async t => {
   const store = await openPostgres(localFixture(url));
-  const server = createApp(store, { verificationInterval: 0, agentToken: 'fixture-token', verificationAdapters: {
+  const server = createApp(store, { verificationInterval: 0, sdrInterval: 0,
+    gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem' }; } },
+    agentToken: 'fixture-token', verificationAdapters: {
     youtube: { available: true, search: async () => [], linked: subject => subject.youtube_url && { url: subject.youtube_url },
       fetch: async (identity, spend) => await spend('youtube', 1) ?
         [{ field: 'youtube_views', value: 100, url: identity.url, method: 'measured' }] : [] },
@@ -64,6 +66,12 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   }, true);
   const { result: user } = await call('users', { cookie, body: { role: 'partner', name: 'Rep teste', email: 'rep@example.test' }, status: 201 });
   const { result: lead } = await call('leads', { cookie, body: { name: 'Artista Postgres', rep: user.user.id, stage: 'signed', tier: 'A' }, status: 201 });
+  await call('leads/' + lead.id + '/handa-route', { cookie, method: 'PATCH', body: { route: 'handoff', partner: user.user.id } });
+  const sdrLead = 'sdr/leads/' + lead.id;
+  await call('leads/' + lead.id, { cookie, method: 'PATCH', body: { country: 'BR' } });
+  const { result: draft } = await call(sdrLead + '/drafts', { cookie, body: { kind: 'first_contact' }, status: 201 });
+  await call(sdrLead + '/drafts/' + draft.id, { cookie, method: 'PATCH', body: { action: 'approve', channel: 'copy' } });
+  await call(sdrLead + '/drafts/' + draft.id, { cookie, method: 'PATCH', body: { action: 'sent' } });
   const body = { lead: lead.id, amount: 999999999999, status: 'pending', recovered: '2024-02-01' };
   await call('recoveries', { cookie, body, status: 201 });
   await call('recoveries', { cookie, body, status: 409 });
@@ -80,6 +88,7 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   await store.withConnection(db => db.prepare('UPDATE settings SET rate = 2500, handa_supplied_pct = 2400 WHERE id = 1').run(), true);
   for (const origin of ['partner', 'handa']) {
     const { result: signed } = await call('leads', { cookie, body: { name: 'Legacy rate ' + origin, rep: user.user.id, stage: 'signed', tier: 'A', origin }, status: 201 });
+    if (origin === 'handa') await call('leads/' + signed.id + '/handa-route', { cookie, method: 'PATCH', body: { route: 'handoff', partner: user.user.id } });
     const { result: receipt } = await call('recoveries', { cookie, body: { ...body, lead: signed.id }, status: 201 });
     assert.deepEqual(await store.withConnection(db => db.prepare('SELECT rate, fee_pct FROM recoveries WHERE id = ?').get(receipt.id)),
       { rate: 2000, fee_pct: 2000 });
@@ -120,13 +129,24 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
     INSERT INTO bdr_discovery_runs (id, day, country, started, status, found, explanation_pending)
       VALUES ('run', '2026-01-01', 'BR', '2026-01-01', 'completed', 3, 1);
     INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
-      VALUES ('BR', 'artist', '{}', '[]', '2026-01-01')`);
+      VALUES ('BR', 'artist', '{}', '[]', '2026-01-01');
+    UPDATE settings SET sdr_followup_days = 5 WHERE id = 1;
+    UPDATE leads SET handa_route = 'direct' WHERE id = 109;
+    INSERT INTO sdr_drafts (id, lead, kind, status, language, subject, body, instruction_version, created_at)
+      VALUES ('first', 109, 'first_contact', 'sent', 'pt-BR', 'Subject', 'Body', 0, '2026-01-01');
+    INSERT INTO sdr_drafts (id, lead, parent, kind, status, language, subject, body, instruction_version, created_at)
+      VALUES ('follow', 109, 'first', 'follow_up', 'draft', 'pt-BR', 'Subject', 'Body', 0, '2026-01-05');
+    INSERT INTO sdr_events (id, draft, event, at) VALUES ('event', 'follow', 'generated', '2026-01-05');
+    INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at)
+      VALUES ('contact', 109, 'email', 'booking@example.test', 'https://example.test/booking', '2026-01-01');
+    INSERT INTO sdr_contact_checks (lead, day) VALUES (109, '2026-01-01')`);
   const data = await snapshot(db);
   data.leads[0].notes = 'Grupo / nicho: G3';
   const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
   assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2,
     document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0,
-    agent_sources: 1, verification_jobs: 1, verification_evidence: 1, bdr_chats: 1, bdr_discovery_config: 1, bdr_discovery_runs: 1, bdr_discovery_pending: 1 });
+    agent_sources: 1, verification_jobs: 1, verification_evidence: 1, bdr_chats: 1, bdr_discovery_config: 1, bdr_discovery_runs: 1, bdr_discovery_pending: 1,
+    sdr_drafts: 2, sdr_events: 1, sdr_contacts: 1, sdr_contact_checks: 1 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(derived));

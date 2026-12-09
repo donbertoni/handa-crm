@@ -7,14 +7,15 @@ import { openPostgres } from '../src/postgres.mjs';
 import { currentRole, enrichmentFields, spreadsheetRankFromNotes } from '../src/domain.mjs';
 import { icpLeadTypes } from '../src/icp.mjs';
 import { segmentFields, splitFields } from '../src/segments.mjs';
+import { sdrTables } from '../src/sdr.mjs';
 
 export const tables = {
-  users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
-  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct', 'enabled_markets'],
+  users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale', 'market'],
+  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct', 'enabled_markets', 'sdr_followup_days'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
     'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin',
-    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields)],
+    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields), 'handa_route'],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
@@ -32,16 +33,18 @@ export const tables = {
   verification_jobs: ['kind', 'target', 'source', 'next_at', 'status', 'error', 'last_run', 'claim'],
   verification_evidence: ['id', 'kind', 'target', 'source', 'field', 'value', 'url', 'verified_at', 'method'],
   bdr_chats: ['owner', 'transcript', 'quota_day', 'quota_used'],
+  ...sdrTables,
   bdr_discovery_config: ['id', 'daily_cap'],
   bdr_discovery_runs: ['id', 'day', 'country', 'started', 'finished', 'status', 'found', 'duplicate', 'below_threshold', 'queued', 'issues', 'explanation_pending'],
   bdr_discovery_pending: ['country', 'identity', 'payload', 'evidence', 'created'],
 };
 
-const nonSerialTables = ['prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
+const nonSerialTables = [...Object.keys(sdrTables), 'prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
   'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats', 'bdr_discovery_config', 'bdr_discovery_runs', 'bdr_discovery_pending'];
-const snapshotOrder = { agent_sources: 'source', verification_jobs: 'kind, target, source', bdr_chats: 'owner', bdr_discovery_pending: 'country, identity' };
+const snapshotOrder = { agent_sources: 'source', verification_jobs: 'kind, target, source', bdr_chats: 'owner',
+  bdr_discovery_pending: 'country, identity', sdr_drafts: 'parent IS NOT NULL, created_at, id', sdr_contact_checks: 'lead, day' };
 const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions', ...nonSerialTables]);
-const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
+const addedFields = new Set(['locale', 'market', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
   ['agent_sources.chat_used', 0], ['agent_sources.discovery_used', 0], ['bdr_chats.quota_day', null], ['bdr_chats.quota_used', 0],
   ['bdr_discovery_runs.explanation_pending', 0],
@@ -51,6 +54,7 @@ const optionalFields = new Map([
   ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
   ...Object.keys({ ...segmentFields, ...splitFields }).map(field => ['leads.' + field, field === 'segment' ? 'b2c' : null]),
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
+  ['settings.sdr_followup_days', 4],
   ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),
 ]);
 

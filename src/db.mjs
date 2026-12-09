@@ -8,6 +8,7 @@ import { bdrSchema } from './bdr.mjs';
 import { meetingSchema } from './meetings.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
+import { sdrSchema } from './sdr.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -95,6 +96,8 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     if (!settingsColumns.has('handa_fee_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_fee_pct INTEGER NOT NULL DEFAULT 2000');
     if (!settingsColumns.has('handa_supplied_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_supplied_pct INTEGER NOT NULL DEFAULT 800');
     if (!settingsColumns.has('enabled_markets')) db.exec('ALTER TABLE settings ADD COLUMN enabled_markets TEXT');
+    if (!settingsColumns.has('sdr_followup_days')) db.exec('ALTER TABLE settings ADD COLUMN sdr_followup_days INTEGER NOT NULL DEFAULT 4');
+    db.exec(sdrSchema);
     const activityColumns = new Set(db.prepare('PRAGMA table_info(activity)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
       if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);
@@ -116,7 +119,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
 function migrateUsers(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
   const columns = { email: 'TEXT', password_hash: 'TEXT', active: 'INTEGER NOT NULL DEFAULT 0', must_change: 'INTEGER NOT NULL DEFAULT 1',
-    locale: "TEXT CHECK(locale IN ('pt-BR', 'es', 'en'))" };
+    locale: "TEXT CHECK(locale IN ('pt-BR', 'es', 'en'))", market: 'TEXT' };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec('ALTER TABLE users ADD COLUMN ' + name + ' ' + definition);
   }
@@ -148,7 +151,7 @@ function migrateLeads(db) {
     commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT',
     signing_status: 'TEXT', signing_requested_at: 'TEXT', signed_at: 'TEXT', approved_by: 'INTEGER REFERENCES users(id)',
     signing_reason: 'TEXT', origin: "TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'))",
-    ...segmentFields, ...splitFields };
+    ...segmentFields, ...splitFields, handa_route: "TEXT CHECK(handa_route IN ('direct', 'handoff'))" };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }

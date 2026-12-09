@@ -118,7 +118,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
     return read(async db => {
       const sources = await Promise.all(Object.keys(verificationSources).map(async source => {
         const row = await config(db, source);
-        return { source, configured: Boolean(adapters[source]?.available), enabled: Boolean(row.enabled), budget: row.budget, maxBudget: verificationSources[source],
+        return { source, configured: source === 'public_contacts' || Boolean(adapters[source]?.available), enabled: Boolean(row.enabled), budget: row.budget, maxBudget: verificationSources[source],
           used: row.day === iso(now()).slice(0, 10) ? row.used : 0 };
       }));
       const queue = await db.prepare('SELECT status, COUNT(*) AS count, MAX(last_run) AS last_run FROM verification_jobs GROUP BY status').all();

@@ -14,6 +14,8 @@ import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeigh
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
+import { createSdr } from './src/sdr.mjs';
+import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
@@ -135,9 +137,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
   const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
   const splitWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/split$/.test(path);
+  const handaRouteWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/handa-route$/.test(path);
   const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
   const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss)$/);
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !splitWrite && !evaluatedLead && !bdrDecision && !bdr) {
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -223,7 +226,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   if (is('GET', 'agent-instructions') || is('POST', 'agent-instructions')) {
     if (!manager) forbid();
     if (method === 'GET') return db.prepare('SELECT agent, version, instruction, created FROM agent_instructions ORDER BY agent, version DESC').all();
-    if (!['icp', 'meeting'].includes(input.agent)) bad('Agente inválido.');
+    if (!['icp', 'meeting', ...(await enabledMarkets(db)).map(code => 'sdr:' + code)].includes(input.agent)) bad('Agente inválido.');
     const instruction = str(input.instruction ?? '', 'Instruções', 8000);
     return transaction(db, async () => {
       const version = (await latestInstruction(db, input.agent)).version + 1;
@@ -286,7 +289,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (input.country && !country) bad('Mercado inválido.');
     if (performance) {
       const markets = await enabledMarkets(db);
-      if (!markets.includes(country)) country = markets.includes('BR') ? 'BR' : markets[0];
+      if (!markets.includes(country)) country = user.role === 'gestor' && markets.includes(user.market) ? user.market :
+        markets.includes('BR') ? 'BR' : markets[0];
       if (!country) return { country: null, partners: [] };
     }
     const analytics = {
@@ -404,6 +408,27 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(validateOrigin(input.origin), timestamp(), lead.id);
     return { id: lead.id };
   }
+  if (handaRouteWrite) {
+    if (!reviewer) forbid();
+    const lead = await getLead(Number(path.split('/')[3]));
+    if (lead.origin !== 'handa' || !['direct', 'handoff'].includes(input.route)) bad('Canal Handa inválido.');
+    const handoff = input.route === 'handoff';
+    const rep = handoff ? await db.prepare("SELECT id FROM users WHERE id = ? AND active = 1 AND role = 'partner'").get(
+      integer(input.partner, Number.MAX_SAFE_INTEGER, 'Partner', 1)) : null;
+    if (handoff && !rep) bad('Responsável inválido.');
+    if (handoff && hasSignedContract(viewLead(lead).stage) && rep.id !== viewLead(lead).commission_rep) {
+      bad('A comissão permanece com o responsável na assinatura.');
+    }
+    if (handoff && lead.signing_status === 'pending' && rep.id !== lead.rep) {
+      throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
+    }
+    return transaction(db, async () => {
+      await db.prepare('UPDATE leads SET handa_route = ?, rep = ?, updated = ? WHERE id = ?')
+        .run(input.route, rep?.id ?? lead.rep, timestamp(), lead.id);
+      await log(lead.id, handoff ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.');
+      return { id: lead.id };
+    });
+  }
   if (splitWrite) {
     if (!reviewer) forbid();
     const lead = await getLead(Number(path.split('/')[3]));
@@ -437,6 +462,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
       can_delete: user.role !== 'gestor' && (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
         !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id) &&
+        !await db.prepare('SELECT 1 FROM sdr_drafts WHERE lead = ?').get(old.id) &&
         !await db.prepare('SELECT 1 FROM meetings WHERE lead = ?').get(old.id),
     };
   }
@@ -554,6 +580,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       }
       const id = old ? old.id : (await db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
         values.map(() => '?').join(',') + ') RETURNING id').get(...values)).id;
+      if (!old && next.origin === 'handa') await db.prepare("UPDATE leads SET handa_route = 'direct' WHERE id = ?").run(id);
       if (old) {
         await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
@@ -613,6 +640,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     }
     if (await db.prepare('SELECT 1 FROM meetings WHERE lead = ?').get(old.id)) {
       throw new HttpError(409, 'Este lead tem reuniões e não pode ser excluído.');
+    }
+    if (await db.prepare('SELECT 1 FROM sdr_drafts WHERE lead = ?').get(old.id)) {
+      throw new HttpError(409, 'Este lead tem histórico SDR e não pode ser excluído.');
     }
     await db.prepare("DELETE FROM verification_jobs WHERE kind = 'lead' AND target = ?").run(String(old.id));
     await db.prepare("DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?").run(String(old.id));
@@ -700,6 +730,8 @@ export function createApp(store, {
   agentToken = process.env.HANDA_AGENT_TOKEN,
   verificationInterval = 15000,
   discoveryInterval = 300000,
+  sdrInterval = 300000,
+  collectPublicContacts = createPublicContactCollector(),
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(trustProxy);
@@ -766,6 +798,9 @@ export function createApp(store, {
   };
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
+  const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft,
+    collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
+  const runSdr = () => void sdr.tick().catch(error => console.error('Falha interna: SDR:', error.code ?? error.name));
   const runVerification = () => void verification.tick().catch(error => console.error('Falha interna: verification:', error.code ?? error.name));
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
@@ -973,7 +1008,7 @@ export function createApp(store, {
             throw new HttpError(401, 'Token do agente ausente ou inválido.');
           }
           if (path === '/api/agent/discovery') runDiscovery();
-          else runVerification();
+          else { runVerification(); runSdr(); }
           return send(202, { queued: true });
         }
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
@@ -1093,6 +1128,13 @@ export function createApp(store, {
           if (operation) operation = 'GET /api/icp: status';
           return send(...await icpRoute(session.user, method, path, input));
         }
+        if (path.startsWith('/api/sdr/')) {
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          return send(method === 'POST' ? 201 : 200, await sdr.route(session.user, method, path, input));
+        }
         const scoreIds = new Set();
         const result = await withDatabase(async db => {
           const session = await readSession(db, req);
@@ -1115,7 +1157,7 @@ export function createApp(store, {
           }
           if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
           if (path === '/api/users' || path.startsWith('/api/users/')) {
-            const manage = () => manageUsers(db, user, method, path, input);
+            const manage = async () => manageUsers(db, user, method, path, input, await enabledMarkets(db));
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
           const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification });
@@ -1148,6 +1190,11 @@ export function createApp(store, {
   if (encryption) {
     let timer;
     server.once('listening', () => { timer = setInterval(runCleanup, 7000); timer.unref(); runCleanup(); });
+    server.once('close', () => clearInterval(timer));
+  }
+  if (gemini?.draft && sdrInterval > 0) {
+    let timer;
+    server.once('listening', () => { timer = setInterval(runSdr, sdrInterval); timer.unref(); runSdr(); });
     server.once('close', () => clearInterval(timer));
   }
   if (verificationInterval > 0 && Object.values(verificationAdapters).some(adapter => adapter.available)) {

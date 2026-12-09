@@ -7,6 +7,7 @@ import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
+import { createPublicContactCollector } from '../src/public-contacts.mjs';
 
 async function setup(t, options = {}) {
   const db = openDb(':memory:');
@@ -31,7 +32,7 @@ async function setup(t, options = {}) {
   };
   const login = name => request('login', null, 200, { email: name + '@example.test', password });
   const [admin, gestor, first, second] = await Promise.all(['admin', 'gestor', 'first', 'second'].map(login));
-  return { db, request, admin, gestor, first, second };
+  return { db, request, admin, gestor, first, second, base: 'http://127.0.0.1:' + server.address().port };
 }
 
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
@@ -40,6 +41,7 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   await request('leads', admin, 400, { ...company, business_type: '' });
   await request('leads', admin, 403, { ...company, deal_partner_pct: 500 });
   const { id } = await request('leads', admin, 201, company);
+  await request('leads/' + id + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const consumer = await request('leads', admin, 201, { name: 'Fixture artist', country: 'BR', rep: 3 });
   const receipt = (amount) => ({ lead: id, amount, status: 'pending', recovered: '2024-02-01' });
   await request('recoveries', admin, 201, receipt(10000));
@@ -153,6 +155,77 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.deepEqual([punctuation.duplicate, punctuation.queued], [1, 1]);
 });
 
+test('SDR uses public inputs, requires approval, and queues follow-ups without sending', async t => {
+  const prompts = [];
+  const { db, request, admin, gestor, first, base: origin } = await setup(t, {
+    agentToken: 'fixture-sdr', sdrInterval: 0, verificationAdapters: {},
+    gemini: { async draft(input) { prompts.push(input); return { subject: 'Hola', body: 'Mensaje', model: 'fixture' }; } },
+    collectPublicContacts: async urls => urls.map(source => ({ source, kind: 'email', value: 'booking@example.test' })),
+  });
+  const { id } = await request('leads', admin, 201, { name: 'Private legal name', artist: 'Public Artist',
+    notes: 'Private notes', country: 'MX', rep: 3 });
+  const lead = 'leads/' + id, base = 'sdr/' + lead, drafts = base + '/drafts';
+  assert.equal((await request(lead, admin, 200)).lead.handa_route, 'direct');
+  await request(lead + '/handa-route', first, 403, { route: 'handoff', partner: 3 }, 'PATCH');
+  await request(lead, admin, 200, { stage: 'signed' }, 'PATCH');
+  await request('recoveries', admin, 201, { lead: id, amount: 10000, status: 'pending', recovered: '2024-02-01' });
+  await request(lead + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
+  await request('recoveries', admin, 201, { lead: id, amount: 20000, status: 'pending', recovered: '2024-02-01' });
+  assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
+    [[0, 2000], [800, 2000]]);
+  await request(base, first, 403);
+  await request('sdr/settings', gestor, 403);
+  assert.equal((await request('sdr/settings', admin, 200)).sdr_followup_days, 4);
+  const { id: key } = await request(drafts, gestor, 201, { kind: 'first_contact' });
+  assert.equal(prompts[0].publicName, 'Public Artist');
+  assert.equal(prompts[0].language, 'es');
+  assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
+  const draft = drafts + '/' + key;
+  const decide = (body, status = 200) => request(draft, gestor, status, body, 'PATCH');
+  await decide({ action: 'sent' }, 409);
+  const site = 'https://example.test/booking';
+  db.prepare("INSERT INTO verification_evidence (kind, target, field, source, value, url, verified_at, method) VALUES ('lead', ?, 'official_website', 'musicbrainz', ?, ?, '2024-02-01T00:00:00.000Z', 'listed')")
+    .run(String(id), JSON.stringify(site), site);
+  const [contact] = await request(base + '/contacts', gestor, 201, {});
+  assert.equal(contact.source_url, site);
+  assert.ok(contact.listed_at);
+  await decide({ action: 'approve', channel: 'email' }, 400);
+  await request(base + '/contacts/' + contact.id, gestor, 200, {}, 'PATCH');
+  await decide({ action: 'approve', channel: 'email', body: 'Edited' });
+  assert.equal((await request(base, gestor, 200)).drafts[0].destination, 'booking@example.test');
+  await decide({ action: 'sent' });
+  db.prepare("UPDATE sdr_drafts SET sent_at = '2020-01-01' WHERE id = ?").run(key);
+  const tick = await fetch(origin + '/api/agent/tick', { method: 'POST', headers: { Authorization: 'Bearer fixture-sdr' } });
+  assert.equal(tick.status, 202);
+  let followUp;
+  for (let i = 0; i < 20 && !followUp; i++) {
+    followUp = (await request('sdr/queue', gestor, 200)).find(row => row.kind === 'follow_up');
+    if (!followUp) await setTimeout(10);
+  }
+  assert.equal(followUp?.status, 'draft');
+  await request(drafts, gestor, 201, { kind: 'reply', parent: key, classification: 'interested', text: 'Private inbound text' });
+  assert.equal(prompts.at(-1).classification, 'interested');
+  assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
+  const detail = await request(base, gestor, 200);
+  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'discarded');
+  assert.ok(detail.events.some(row => row.event === 'sent' && row.actor === 2));
+  assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
+});
+
+test('public contacts check robots, spend per fetch, and keep only labeled professional links', async () => {
+  const seen = [];
+  const collect = createPublicContactCollector({ fetchPage: async url => {
+    seen.push(url.pathname);
+    return { status: 200, body: url.pathname === '/robots.txt' ? 'User-agent: *\nDisallow: /blocked' :
+      '<a href="mailto:booking@example.test">Email</a><a href="mailto:personal@example.test">Personal</a><a href="https://wa.me/5511999999999">Booking</a>' };
+  } });
+  let units = 0;
+  assert.deepEqual((await collect(['https://example.test/blocked', 'https://example.test/official', 'https://example.test/third'],
+    async () => ++units <= 2)).map(row => row.value), ['booking@example.test', '+5511999999999']);
+  assert.deepEqual(seen, ['/robots.txt', '/official']);
+  assert.equal(units, 2);
+});
+
 test('Performance is staff-only and compares Partners in one enabled market', async t => {
   const { request, admin, gestor, first, second } = await setup(t);
   await request('leads', first, 201, { name: 'Brazil test', country: 'BR' });
@@ -178,6 +251,11 @@ test('Performance is staff-only and compares Partners in one enabled market', as
   assert.deepEqual(mexico.partners.map(row => [row.name, row.leads]), [['second', 1]]);
   assert.deepEqual((await request('performance?from=2000-01-01&to=2001-01-01', gestor, 200)).partners
     .map(row => [row.name, row.leads]), [['first', 0], ['second', 0], ['third', 0]]);
+  const profile = { name: 'gestor', email: 'gestor@example.test', role: 'gestor' };
+  await request('users/2', gestor, 400, { ...profile, market: 'XX' }, 'PATCH');
+  await request('users/2', gestor, 200, { ...profile, market: 'MX' }, 'PATCH');
+  assert.deepEqual(await request('performance', gestor, 200), mexico);
+  await request('users/2', admin, 200, { ...profile, market: 'BR' }, 'PATCH');
   await request('markets', admin, 200, { markets: ['MX', 'AR'] }, 'PATCH');
   assert.deepEqual(await request('performance?country=BR', gestor, 200), mexico);
   assert.deepEqual(await request('performance', gestor, 200), mexico);
@@ -192,6 +270,7 @@ test('Performance credits signing and recovery Partners after their leads are re
   const rep = name => reps.find(row => row.name === name).id;
   const signed = await request('leads', admin, 201, { name: 'Signed in Brazil', country: 'BR', rep: rep('first'), stage: 'signed' });
   const recovered = await request('leads', admin, 201, { name: 'Recovered in Brazil', country: 'BR', rep: rep('third'), stage: 'signed' });
+  await request('leads/' + recovered.id + '/handa-route', admin, 200, { route: 'handoff', partner: rep('third') }, 'PATCH');
   await request('recoveries', admin, 201, { lead: recovered.id, amount: 10000, status: 'pending', recovered: '2024-02-01' });
   db.prepare('DELETE FROM activity WHERE lead = ?').run(recovered.id);
   for (const lead of [signed, recovered]) await request('leads/' + lead.id, admin, 200, { rep: rep('second') }, 'PATCH');

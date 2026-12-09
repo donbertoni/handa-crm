@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeSearch } from './domain.mjs';
 
 export const verificationSources = {
-  youtube: 9500, spotify: 1000, musicbrainz: 1500, lastfm: 500, bandsintown: 500,
+  youtube: 9500, spotify: 1000, musicbrainz: 1500, lastfm: 500, bandsintown: 500, public_contacts: 40,
 };
 export const youtubeDetailUnits = 1;
 const normalized = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
@@ -13,6 +13,12 @@ const metric = (field, value, url, method = 'measured') => {
 };
 const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
   ? metric(field, Number(value), url) : [];
+const officialWebsites = profile => (profile.relations ?? []).filter(row => row.type === 'official homepage').flatMap(row => {
+  try {
+    const url = new URL(row.url?.resource);
+    return url.protocol === 'https:' && !url.username && !url.password ? metric('official_website', url.href, url.href, 'listed') : [];
+  } catch { return []; }
+}).slice(0, 2);
 function inputUrl(input, hosts) {
   try {
     const url = new URL(input);
@@ -178,7 +184,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
             if (linked?.id !== channel.id) continue;
             const url = 'https://musicbrainz.org/label/' + company.id;
             const catalogue = await musicbrainz('release', { label: company.id, limit: 1 }, spend);
-            return [...metric('company_country', country, url), ...numberMetric('catalog_release_count', catalogue['release-count'], url)];
+            return [...metric('company_country', country, url), ...numberMetric('catalog_release_count', catalogue['release-count'], url),
+              ...officialWebsites(label)];
           }
         }
         return [];
@@ -192,11 +199,11 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           groups.push(...(page['release-groups'] ?? []));
         }
         const years = groups.map(row => Number(row['first-release-date']?.slice(0, 4))).filter(year => year >= 1900 && year <= new Date(now()).getUTCFullYear());
-        const artist = profile ?? await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels' }, spend);
+        const artist = profile ?? await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels' }, spend);
         const credits = new Set((artist.relations ?? []).filter(row => ['composer', 'lyricist', 'writer'].includes(row.type) && row.work?.id).map(row => row.work.id));
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
-          ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url)];
+          ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url), ...officialWebsites(artist)];
       },
     },
     lastfm: {

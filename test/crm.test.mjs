@@ -160,6 +160,7 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.equal((await req(transferPath)).lead.origin, 'handa');
   await req(transferPath, { method: 'PATCH', data: { rep: 3 } });
   assert.equal((await req(transferPath)).lead.commission_rep, null);
+  await req(transferPath + '/handa-route', { method: 'PATCH', data: { route: 'handoff', partner: 3 } });
   await req(transferPath, { method: 'PATCH', data: { stage: 'signed' } });
   assert.equal((await req(transferPath)).lead.commission_rep, 3);
   const originalReceipt = { ...payout, lead: transferred, amount: 10000, status: 'paid', paid_on: '2024-03-01', payment_reference: 'Contrato 3' };
