@@ -125,6 +125,8 @@ test('Performance isolates Partner identities and filters period and market', as
   const staff = await request('performance?country=BR', admin, 200);
   assert.equal(staff.partners.length, 3);
   assert.equal(staff.partners.find(row => row.name === 'first').leads, 1);
+  assert.equal(staff.partners.find(row => row.name === 'first').recovered, 0);
+  assert.equal(staff.partners.find(row => row.name === 'first').commission, 0);
   assert.equal(staff.partners.find(row => row.name === 'second').leads, 0);
   const personal = await request('performance?country=BR', first, 200);
   assert.deepEqual(personal.partners.map(row => row.name), ['first']);
@@ -138,7 +140,8 @@ test('Performance isolates Partner identities and filters period and market', as
   const { team } = await request('performance?country=BR', first, 200);
   assert.equal(team.leads, 2 / 3);
   assert.equal(team.conversion, null);
-  assert.equal(team.recovered, 0);
+  assert.equal(Object.hasOwn(team, 'recovered'), false);
+  assert.equal(Object.hasOwn(team, 'commission'), false);
   db.prepare("UPDATE users SET active = 0 WHERE name = 'third'").run();
   assert.equal((await request('performance?country=BR', first, 200)).team, null);
   assert.equal((await request('performance?from=2000-01-01&to=2001-01-01', first, 200)).partners[0].leads, 0);

@@ -132,7 +132,7 @@ export function buildPerformance(data, filters, user) {
     };
   });
   if (user.role !== 'partner') return { partners: rows, team: null };
-  const metrics = ['leads', 'contracts', 'conversion', 'overdue', 'recovered', 'commission', 'days', 'icp'];
+  const metrics = ['leads', 'contracts', 'conversion', 'overdue', 'days', 'icp'];
   const teammates = rows.filter(row => row.active && row.id !== user.id);
   const team = Object.fromEntries(metrics.map(key => {
     const values = teammates.map(row => row[key]).filter(value => value != null);
