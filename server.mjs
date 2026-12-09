@@ -50,13 +50,15 @@ function date(value, label) {
 }
 
 async function body(req) {
-  let raw = '';
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    raw += chunk;
-    if (raw.length > 64000) throw new HttpError(413, 'Dados muito extensos.');
+    size += chunk.length;
+    if (size > 64000) throw new HttpError(413, 'Dados muito extensos.');
+    chunks.push(chunk);
   }
   try {
-    const data = JSON.parse(raw);
+    const data = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     return data;
   } catch {
