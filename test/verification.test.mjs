@@ -7,6 +7,25 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
+import { createVerification } from '../src/verification.mjs';
+
+test('chat usage is per account and cannot spend the worker half of a provider budget', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.prepare("INSERT INTO users (id, name, role) VALUES (2, 'Partner', 'partner')").run();
+  let now = Date.UTC(2026, 0, 1);
+  const agent = createVerification({ write: fn => fn(db), now: () => now });
+  const partner = { id: 2, role: 'partner' }, staff = { id: 1, role: 'admin' };
+  await agent.configure('youtube', true, 1000);
+  assert.equal(await agent.spend('youtube', 300, partner), true);
+  assert.equal(await agent.spend('spotify', 1, partner), false);
+  assert.equal(await agent.spend('youtube', 200, staff), true);
+  assert.equal(await agent.spend('youtube', 1, staff), false);
+  assert.equal(await agent.spend('youtube', 500), true);
+  assert.equal(await agent.spend('youtube', 1), false);
+  now += 86400000;
+  assert.equal(await agent.spend('youtube', 500, staff), true);
+});
 
 test('public adapters account for quota and do not substitute for missing ICP metrics', async () => {
   assert.ok(Object.values(createVerificationSources({ env: {} })).every(adapter => !adapter.available));

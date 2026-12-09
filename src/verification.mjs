@@ -5,7 +5,7 @@ import { resolveVerification, verificationSources } from './verification-sources
 export const verificationSchema = `
 CREATE TABLE IF NOT EXISTS agent_sources (
   source TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, budget INTEGER NOT NULL,
-  day TEXT, used INTEGER NOT NULL DEFAULT 0
+  day TEXT, used INTEGER NOT NULL DEFAULT 0, chat_used INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS verification_jobs (
   kind TEXT NOT NULL, target TEXT NOT NULL, source TEXT NOT NULL, next_at TEXT NOT NULL,
@@ -20,13 +20,14 @@ CREATE TABLE IF NOT EXISTS verification_evidence (
 CREATE INDEX IF NOT EXISTS verification_target ON verification_evidence (kind, target, verified_at);
 CREATE TABLE IF NOT EXISTS bdr_chats (
   owner BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  transcript TEXT NOT NULL
+  transcript TEXT NOT NULL, quota_day TEXT, quota_used INTEGER NOT NULL DEFAULT 0
 );`;
 
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
+const chatQuota = { partner: 300, staff: 1000 };
 const scoredFields = new Set(['youtube_views', 'catalog_start_year', 'us_potential']);
-const defaultSource = source => ({ source, enabled: 1, budget: verificationSources[source], used: 0 });
+const defaultSource = source => ({ source, enabled: 1, budget: verificationSources[source], used: 0, chat_used: 0 });
 const limitedError = error => /^(budget|provider|token|HTTP \d{3})$/.test(error.message) ? error.message : 'provider';
 const digest = value => createHash('sha256').update(value).digest();
 export const agentTokenMatches = (expected, supplied) => Boolean(expected && typeof supplied === 'string' &&
@@ -58,14 +59,25 @@ export function createVerification({ read, write, adapters, currentWeights, with
   async function config(db, source) {
     return await db.prepare('SELECT * FROM agent_sources WHERE source = ?').get(source) ?? defaultSource(source);
   }
-  async function spend(source, units) {
+  async function spend(source, units, user) {
     return write(async db => {
       const row = await config(db, source);
       const day = iso(now()).slice(0, 10);
       const used = row.day === day ? row.used : 0;
+      const chatUsed = row.day === day ? row.chat_used : 0;
       if (!row.enabled || used + units > row.budget) return false;
-      await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used`).run(source, row.enabled, row.budget, day, used + units);
+      if (user) {
+        if (chatUsed + units > Math.floor(row.budget / 2)) return false;
+        const usage = await db.prepare('SELECT quota_day, quota_used FROM bdr_chats WHERE owner = ?').get(user.id);
+        const personal = usage?.quota_day === day ? usage.quota_used : 0;
+        if (personal + units > chatQuota[user.role === 'partner' ? 'partner' : 'staff']) return false;
+        await db.prepare(`INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (?, ?, ?, ?)
+          ON CONFLICT (owner) DO UPDATE SET quota_day = excluded.quota_day, quota_used = excluded.quota_used`)
+          .run(user.id, '{"turns":[],"candidates":[],"result":null}', day, personal + units);
+      }
+      await db.prepare(`INSERT INTO agent_sources (source, enabled, budget, day, used, chat_used) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (source) DO UPDATE SET day = excluded.day, used = excluded.used, chat_used = excluded.chat_used`)
+        .run(source, row.enabled, row.budget, day, used + units, chatUsed + (user ? units : 0));
       return true;
     });
   }

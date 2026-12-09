@@ -23,7 +23,9 @@ export async function markChatLeadCreated(db, owner, evaluationId) {
 
 export function createBdrChat({ read, write, adapters, verification, currentWeights, enabledMarkets, evaluate, model, queueBdr }) {
   const busy = new Set();
-  return async function chatRoute(owner, method, input) {
+  return async function chatRoute(user, method, input) {
+    const owner = user.id;
+    const spend = (source, units) => verification.spend(source, units, user);
     if (method === 'GET') return read(db => readChat(db, owner));
     if (busy.has(owner)) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
     busy.add(owner);
@@ -55,7 +57,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         const country = marketCode(input.country);
         if (name.length > 100 || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'’&!+\-–()]*$/u.test(name) || /\d{7,}/u.test(name)) bad('Informe apenas o nome artístico público.');
         if (!country || !markets.includes(country)) bad('Mercado inválido ou desativado.');
-        const results = await Promise.allSettled(sources.map(source => adapters[source].search(name, verification.spend)));
+        const results = await Promise.allSettled(sources.map(source => adapters[source].search(name, spend)));
         const candidates = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
         const failedSources = sources.filter((_, i) => results[i].status === 'rejected');
         const next = { turns: [...state.turns.slice(-11), { name, country, count: candidates.length }], candidates, failedSources, result: null };
@@ -72,7 +74,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
       if (!query || !markets.includes(query.country) || profiles.some(profile => !profile || !sources.includes(profile.source)) ||
           new Set(profiles.map(profile => profile.source)).size !== profiles.length) bad('Selecione um perfil do artista.');
       const at = new Date().toISOString();
-      const fetched = await Promise.allSettled(profiles.map(profile => adapters[profile.source].fetch(profile, verification.spend)));
+      const fetched = await Promise.allSettled(profiles.map(profile => adapters[profile.source].fetch(profile, spend)));
       if (fetched.every(result => result.status === 'rejected')) throw new HttpError(503, 'Fonte de verificação indisponível.');
       const evidence = fetched.flatMap((result, i) => result.status === 'fulfilled' ?
         result.value.map(item => ({ ...item, source: profiles[i].source, verified_at: at })) : []);

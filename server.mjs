@@ -962,7 +962,7 @@ export function createApp(store, {
           if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
           locale = session.user.locale ?? locale;
           if (session.user.must_change) forbid();
-          return send(200, await bdrChat(session.user.id, method, hasBody ? await body(req, maxBodyBytes) : {}));
+          return send(200, await bdrChat(session.user, method, hasBody ? await body(req, maxBodyBytes) : {}));
         }
         if (path === '/api/agent/settings' && ['GET', 'PATCH'].includes(method)) {
           const session = await withDatabase(db => readSession(db, req));
