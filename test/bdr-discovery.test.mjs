@@ -22,6 +22,7 @@ test('daily discovery promotes only a company corroborated by a linked label cat
   const channel = 'UC' + 'a'.repeat(22);
   const other = 'UC' + 'b'.repeat(22);
   const label = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  let releaseCount = 240;
   const now = () => Date.UTC(2026, 0, 1);
   const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture', MUSICBRAINZ_USER_AGENT: 'fixture' },
     now, wait: async () => {}, request: async raw => {
@@ -35,12 +36,13 @@ test('daily discovery promotes only a company corroborated by a linked label cat
         'Unlinked Records' : 'Fixture Records', country: 'BR', id: label }] });
       if (url.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
       assert.match(url.pathname, /\/release$/);
-      return Response.json({ 'release-count': 240 });
+      return Response.json({ 'release-count': releaseCount });
     } });
   const read = fn => fn(db);
   const write = read;
   const currentWeights = () => ({ version: 0, weights: initialWeights });
-  const verification = createVerification({ read, write, adapters, currentWeights, now });
+  const changed = [];
+  const verification = createVerification({ read, write, adapters, currentWeights, now, afterChange: job => changed.push(job.target) });
   const evaluate = async (signals, weights) => ({ ...scoringResult(signals, weights, ['catalog']), model: 'gemini-fixture' });
   const discovery = createBdrDiscovery({ read, write, adapters, verification, currentWeights, now, evaluate, enabledMarkets: async () => ['BR'] });
   await discovery.tick();
@@ -53,6 +55,15 @@ test('daily discovery promotes only a company corroborated by a linked label cat
   assert.equal(JSON.parse(row.evaluation).score, 95);
   assert.ok((await getVerification(db, 'bdr', row.id)).evidence.some(item =>
     item.field === 'catalog_release_count' && item.url === 'https://musicbrainz.org/label/' + label));
+  releaseCount = 2;
+  db.prepare("INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('bdr', ?, 'musicbrainz', ?, 'queued')")
+    .run(row.id, new Date(now()).toISOString());
+  await verification.tick();
+  const refreshed = db.prepare('SELECT payload, evaluation, model FROM bdr_candidates WHERE id = ?').get(row.id);
+  assert.equal(JSON.parse(refreshed.payload).catalog_release_count, 2);
+  assert.ok(JSON.parse(refreshed.evaluation).score < 70);
+  assert.equal(refreshed.model, null);
+  assert.deepEqual(changed, [row.id]);
 });
 
 test('daily discovery studies providers before promoting only verified high-fit candidates under a shared cap', async t => {

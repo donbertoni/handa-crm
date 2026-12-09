@@ -1532,7 +1532,7 @@ document.addEventListener('submit', async event => {
       return;
     }
     if (key === 'lead') {
-      if (id) for (const field of ['youtube_views', 'catalog_start_year', 'us_potential']) {
+      if (id) for (const field of ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count']) {
         const control = form.elements[field];
         const initial = control?.options ? [...control.options].find(option => option.defaultSelected)?.value ?? '' : control?.defaultValue;
         if (data[field] === initial) delete data[field];
