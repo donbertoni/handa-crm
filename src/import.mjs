@@ -19,7 +19,7 @@ export const importFields = {
   rep: ['Partner', 'Responsável', 'Responsable', 'Assigned to'],
   ipi: ['IPI'],
   society: ['Sociedade de gestão coletiva', 'Sociedad de gestión colectiva', 'Collecting society'],
-  next_contact: ['Próximo contato', 'Próximo contacto', 'Next contact'],
+  next_contact: ['Próximo contato', 'Próximo contacto', 'Next contact', 'Next follow-up'],
   contact_note: ['Nota do próximo contato', 'Nota del próximo contacto', 'Next contact note', 'Next follow-up note'],
   notes: ['Notas', 'Notes'],
 };

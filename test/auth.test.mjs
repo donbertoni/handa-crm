@@ -107,6 +107,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const decide = (cookie, decision, status, reason) => req(signing, { cookie, method: 'POST', status, data: { decision, reason } });
   await decide(rep.cookie, 'approve', 403);
   await decide(rep.cookie, 'request', 201);
+  await req('leads/' + newLead.data.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 }, status: 409 });
   await decide(gestor.cookie, 'reject', 400);
   await decide(gestor.cookie, 'reject', 201, 'Rever divisão');
   const rejected = (await req('leads/' + newLead.data.id, { cookie: rep.cookie })).data.lead;
@@ -120,6 +121,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.equal(signed.commission_rep, repId);
   assert.equal(signed.approved_by, gestorAccount.data.user.id);
   assert.ok(signed.signed_at);
+  assert.equal((await req('leads/' + signed.id, { cookie: rep.cookie })).data.lead.commission_owner_name, created.data.user.name);
   await req('leads/' + signed.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 } });
   assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.signedContracts[0].artist, 'Novo contrato');
   await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });

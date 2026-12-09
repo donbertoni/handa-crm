@@ -214,8 +214,8 @@ function funnel() {
 const canMove = lead => canEdit() && (isAdmin() || (!hasSignedContract(lead.stage) && lead.signing_status !== 'pending'));
 const stageOptions = lead => translated(stages.filter(([key]) => isAdmin() || !hasSignedContract(key) || key === lead.stage));
 const signedLabel = partner => e(t("Assinado, trazido por {name}", { name: partner }));
-const signingBadge = lead => lead.commission_rep && hasSignedContract(lead.stage)
-  ? `<span class="pill stage-signed">${signedLabel(repName(lead.commission_rep))}</span>`
+const signingBadge = lead => (lead.commission_rep || lead.commission_owner_name) && hasSignedContract(lead.stage)
+  ? `<span class="pill stage-signed">${signedLabel(lead.commission_owner_name || repName(lead.commission_rep))}</span>`
   : lead.signing_status === 'pending' ? `<span class="pill stage-verified">${t("Aguardando assinatura")}</span>` : '';
 const signingButton = lead => state.data.user.role === 'partner' && lead.stage === 'splits_confirmed' && lead.signing_status !== 'pending'
   ? `<button class="secondary" data-action="request-signing" data-id="${lead.id}">${t("Enviar para assinatura")}</button>` : '';
@@ -355,8 +355,8 @@ function reports() {
   return title(t("Gestão de direitos musicais"), t("Relatórios"), t("Acompanhe a conversão do funil e o desempenho dos Partners."),
     `<button class="secondary" data-action="report-print">${t("Imprimir / salvar PDF")}</button>`) +
     `<form data-form="report-filters" class="panel report-filters">
-      ${field('from', t("Início do período"), f.from, 'date')}
-      ${field('to', t("Fim do período"), f.to, 'date')}
+      ${dateField('from', t("Início do período"), f.from)}
+      ${dateField('to', t("Fim do período"), f.to)}
       ${select('partner', t("Partner"), [['', t("Todos os Partners")], ...state.data.reps.map(row => [row.id, row.name])], f.partner ?? '')}
       ${select('tier', t("Tier"), [['', t("Todos os tiers")], ...tiers], f.tier ?? '')}
       <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>
@@ -783,7 +783,8 @@ document.addEventListener('submit', async event => {
       await showDetail(id);
     }
     if (key === 'report-filters') {
-      await loadReport(Object.fromEntries(Object.entries(data).filter(([, value]) => value)));
+      const filters = { ...data, from: parseDate(data.from), to: parseDate(data.to) };
+      await loadReport(Object.fromEntries(Object.entries(filters).filter(([, value]) => value)));
       render();
       return;
     }

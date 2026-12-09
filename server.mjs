@@ -132,7 +132,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       reps: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY id").all() : [],
       managers: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'admin' ORDER BY id").all() : [],
       leads: (await (reviewer ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
-        : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id))).map(row => viewLead(row, reviewer)),
+        : db.prepare(`SELECT l.*, u.name AS commission_owner_name FROM leads l
+          LEFT JOIN users u ON u.id = l.commission_rep WHERE l.rep = ? ORDER BY l.updated DESC, l.id DESC`).all(user.id))).map(row => viewLead(row, reviewer)),
       signedContracts: user.role === 'partner' ? await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at
         FROM leads WHERE commission_rep = ? AND (stage = 'signed' OR signing_status = 'approved')
         ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
@@ -257,7 +258,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
-      lead: viewLead(stored, reviewer),
+      lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.commission_rep ? {
+        commission_owner_name: (await db.prepare('SELECT name FROM users WHERE id = ?').get(old.commission_rep))?.name,
+      } : {}) },
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
       recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
       can_delete: user.role !== 'gestor' && (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
@@ -281,6 +284,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     }
     if (!manager && 'rep' in input && input.rep !== user.id) forbid();
     next.rep = manager ? await getRep(next.rep) : user.id;
+    if (old?.signing_status === 'pending' && next.rep !== old.rep) {
+      throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
+    }
     next.stage = input.stage ?? old?.stage ?? 'prospecting';
     if (!stageName(next.stage)) bad('Etapa inválida.');
     if (!manager && next.stage !== old?.stage && (hasSignedContract(next.stage) ||
