@@ -784,6 +784,7 @@ export const dictionaries = Object.fromEntries(locales.map((locale, index) => [
 ]));
 
 export function translate(locale, key, values = {}) {
+  if (typeof key !== 'string') return '';
   const dictionary = dictionaries[locale];
   const message = dictionary && Object.hasOwn(dictionary, key) ? dictionary[key] : key;
   return message.replace(/\{(\w+)\}/g, (token, name) => values[name] ?? token);
