@@ -163,3 +163,26 @@ test('market searches get quota before studies and budget-only skips can retry t
   assert.deepEqual(events.slice(4), ['search ' + skipped, 'study ' + skipped]);
   assert.equal((await agent.settings()).runs.length, 3);
 });
+
+test('YouTube discovery only returns the artist’s own plausible channel', async () => {
+  const rows = [
+    ['topic', 'Ana Luz - Topic', 'Song title'],
+    ['official', 'Banda Lua (Official)', 'Another track'],
+    ['name', 'Mar Azul', 'Mar Azul — Canción'],
+    ['vevo', 'LuaVEVO', 'Lua - Video'],
+    ['label', 'Som Records', 'Mar Azul - Canción'],
+    ['production', 'Som Produções', 'Mar Azul - Canción'],
+    ['aggregator', 'Various Artists VEVO', 'Lua - Video'],
+    ['unsigned-match', 'Som TV', 'Artista - Canción'],
+    ['generic', 'Random Channel', 'A new song'],
+  ];
+  const { youtube } = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture' },
+    request: async () => Response.json({ items: rows.map(([channelId, channelTitle, title]) => ({ snippet: { channelId, channelTitle, title } })) }) });
+  const artists = await youtube.discover({ country: 'BR', market: 'Brasil' }, () => true);
+  assert.deepEqual(artists.map(({ name, url }) => [name, url]), [
+    ['Ana Luz', 'https://www.youtube.com/channel/topic'],
+    ['Banda Lua', 'https://www.youtube.com/channel/official'],
+    ['Mar Azul', 'https://www.youtube.com/channel/name'],
+    ['Lua', 'https://www.youtube.com/channel/vevo'],
+  ]);
+});

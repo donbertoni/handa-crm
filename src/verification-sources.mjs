@@ -22,6 +22,20 @@ function inputUrl(input, hosts) {
 const candidate = (source, id, name, url, detail = '') => typeof id === 'string' && id && typeof name === 'string' && name
   ? [{ source, id, name, url, detail: String(detail).slice(0, 160) }] : [];
 
+function youtubeArtist({ channelTitle = '', title = '' }) {
+  const topic = /\s+-\s+Topic$/i.test(channelTitle);
+  const official = /\s+(?:[-–]\s*)?\(?(?:Official(?: Artist Channel)?|Oficial)\)?$/i;
+  const name = channelTitle.replace(/\s+-\s+Topic$/i, '').replace(official, '').replace(/VEVO$/i, '').trim();
+  if (!name) return null;
+  const titleArtist = title.split(/\s+[-–—]\s+/, 2);
+  const matches = titleArtist.length === 2 && normalized(titleArtist[0]) === normalized(name);
+  const distributor = /\b(?:records?|music|musica|label|entertainment|producoes|producciones|distribuidora)\b/i.test(normalized(name)) ||
+    /VEVO$/i.test(channelTitle);
+  if (matches) return name;
+  if (!distributor && (topic || official.test(channelTitle)) && titleArtist.length === 1) return name;
+  return null;
+}
+
 export function createVerificationSources({ env = process.env, request = fetch, wait = delay, now = Date.now } = {}) {
   let mbLast = 0, mbQueue = Promise.resolve(), spotifyToken, tokenUntil = 0;
   const read = async (source, url, spend, units = 1, options = {}) => {
@@ -72,8 +86,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
       async discover({ country, term, market }, spend) {
         const result = await youtube('search', { part: 'snippet', type: 'video', videoCategoryId: '10', maxResults: 10,
           q: [term || (country === 'BR' ? 'música independente' : 'música independiente'), market].join(' '), regionCode: country }, spend, 100);
-        return (result.items ?? []).flatMap(row => candidate('youtube', row.snippet?.channelId,
-          row.snippet?.channelTitle?.replace(/ - Topic$/, ''), ytLink(row.snippet?.channelId)));
+        return (result.items ?? []).flatMap(({ snippet }) => snippet ? candidate('youtube', snippet.channelId,
+          youtubeArtist(snippet), ytLink(snippet.channelId)) : []);
       },
       async search(name, spend) {
         const result = await youtube('search', { part: 'snippet', type: 'channel', maxResults: 5, q: name }, spend, 100);
