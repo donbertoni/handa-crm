@@ -197,7 +197,9 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const sites = officialWebsites(label);
         const channels = (label.relations ?? []).flatMap(row => {
           const channel = inputUrl(row.url?.resource, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
-          return channel ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
+          return channel && !channel.username && !channel.password &&
+            /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/?$/.test(channel.pathname)
+            ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
         });
         if (!sites.length && !channels.length) return [];
         const url = 'https://musicbrainz.org/label/' + identity.id;

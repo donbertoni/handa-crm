@@ -84,7 +84,8 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const publishers = profiles.filter(row => row.publisher_profile === 'publisher');
       const publisher = publishers.length === 1 ? publishers[0] : null;
       const draft = { name, country, segment: 'b2b', business_type: publisher?.business_type ?? channel.business_type,
-        publisher_profile: publisher?.publisher_profile, youtube_url: profiles.find(row => row.source === 'youtube')?.url };
+        publisher_profile: publisher?.publisher_profile,
+        youtube_url: publishers.length ? undefined : profiles.find(row => row.source === 'youtube')?.url };
       const evidence = [];
       if (sources.includes('musicbrainz')) {
         try {
@@ -94,6 +95,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
             evidence.push({ ...item, source: 'musicbrainz', verified_at: iso(now()) });
             draft[item.field + '_source_url'] = item.url;
             if (item.field === 'catalog_release_count' || item.field === 'publisher_work_count') draft[item.field] = item.value;
+            if (item.field === 'publisher_youtube') draft.youtube_url = item.url;
           }
         } catch { counts.issues++; }
       }

@@ -61,6 +61,8 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
   const major = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   const label = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const channel = 'UC' + 'a'.repeat(22);
+  const matchedByName = 'UC' + 'b'.repeat(22);
+  const linkedPublisherChannel = 'https://www.youtube.com/@editorialsol';
   const requests = [];
   const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'mock', MUSICBRAINZ_USER_AGENT: 'mock' },
     wait: async () => {}, now, request: async raw => {
@@ -82,12 +84,18 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
       }
       if (u.pathname.endsWith(publisher)) return Response.json({ name: 'Editorial Sol', country: 'MX', type: 'Publisher',
         ipis: ['00000000123'], relations: [{ type: 'official homepage', url: { resource: 'https://editorial.example/' } },
+          { type: 'social network', url: { resource: linkedPublisherChannel } },
           ...Array.from({ length: 500 }, (_, i) => ({ type: 'publisher', work: { id: String(i) } }))] });
       if (u.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
       assert.equal(u.pathname, '/ws/2/release');
       return Response.json({ 'release-count': 240 });
     },
   });
+  const discoverYouTube = adapters.youtube.discover;
+  adapters.youtube.discover = async (input, spend) => input.country === 'MX' ? [
+    { name: 'Editorial Sol', segment: 'b2b', business_type: 'label', id: matchedByName,
+      url: 'https://www.youtube.com/channel/' + matchedByName },
+  ] : discoverYouTube(input, spend);
   const read = fn => fn(db), write = read;
   const currentWeights = () => ({ version: 0, weights: initialWeights });
   const verification = createVerification({ read, write, adapters, currentWeights, now });
@@ -104,6 +112,7 @@ test('publisher lookup uses a country-scoped public listing and MBID, and its Al
   assert.equal(payload.global_subpublishing, null);
   assert.equal(payload.publisher_work_count, 500);
   assert.equal(payload.catalog_release_count, null);
+  assert.equal(payload.youtube_url, linkedPublisherChannel);
   assert.equal(JSON.parse(result.evaluation).score, 95);
   assert.ok((await getVerification(db, 'bdr', result.id)).evidence.some(row => row.field === 'official_website'));
   assert.ok(requests.some(u => u.pathname.endsWith(label)));
