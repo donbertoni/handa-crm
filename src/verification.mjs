@@ -192,7 +192,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
       if (verificationFields.includes(item.field) && (owned || (item.value != null && (current == null || current === ''))) &&
           current !== item.value) {
         changed[item.field] = item.value;
-        owners[item.field] = job.source;
+        if (item.value == null) delete owners[item.field];
+        else owners[item.field] = job.source;
       }
       if (prior?.value !== JSON.stringify(item.value) || prior?.url !== item.url || prior?.method !== item.method) {
         await addVerificationEvidence(db, job.kind, job.target, [{ ...item, source: job.source }], at);

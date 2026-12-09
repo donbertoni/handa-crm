@@ -78,6 +78,32 @@ test('correcting a B2B label name clears MusicBrainz rights evidence', async t =
   assert.deepEqual(detail.verification.evidence, []);
 });
 
+test('replacing or removing the MusicBrainz label link clears only agent-owned publisher work counts', async t => {
+  const { db, request, admin } = await setup(t, { verificationAdapters: {} });
+  const link = 'https://musicbrainz.org/label/46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const replacement = 'https://musicbrainz.org/label/5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  for (const [newLink, name] of [[replacement, 'Replacement'], ['', 'Removal']]) {
+    const { id } = await request('leads', admin, 201, { name, segment: 'b2b', business_type: 'catalog_owner',
+      publisher_profile: 'publisher', country: 'BR', links: link, publisher_work_count: 120, rep: 3 });
+    const detail = () => request('leads/' + id, admin, 200);
+    db.prepare('UPDATE leads SET verification_owners = ?, icp_score = 90, icp_pending_revision = NULL WHERE id = ?')
+      .run(JSON.stringify({ publisher_work_count: 'musicbrainz' }), id);
+    await addVerificationEvidence(db, 'lead', id, [{ source: 'musicbrainz', field: 'publisher_work_count',
+      value: 120, url: link, method: 'measured', verified_at: '2026-01-01T00:00:00.000Z' }]);
+    await request('leads/' + id, admin, 200, { links: link + ' https://example.test/' }, 'PATCH');
+    assert.equal((await detail()).lead.publisher_work_count, 120);
+    await request('leads/' + id, admin, 200, { links: newLink }, 'PATCH');
+    const updated = await detail();
+    assert.equal(updated.lead.publisher_work_count, null);
+    assert.ok(updated.lead.icp_pending_revision);
+    assert.equal(db.prepare('SELECT verification_owners FROM leads WHERE id = ?').get(id).verification_owners, null);
+    assert.deepEqual(updated.verification.evidence, []);
+    await request('leads/' + id, admin, 200, { links: link, publisher_work_count: 200 }, 'PATCH');
+    await request('leads/' + id, admin, 200, { links: newLink }, 'PATCH');
+    assert.equal((await detail()).lead.publisher_work_count, 200);
+  }
+});
+
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
   const { db, request, admin, gestor, first } = await setup(t);
   const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };

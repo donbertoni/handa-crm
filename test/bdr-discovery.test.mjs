@@ -48,8 +48,9 @@ test('publisher evidence counts linked works, not record releases, and leaves mi
   assert.deepEqual((await evidence()).filter(row => /catalog|work_count/.test(row.field)).map(row => [row.field, row.value]),
     [['publisher_work_count', 1]]);
   relations = [site];
-  const fields = (await evidence()).map(row => row.field);
-  assert.ok(!fields.includes('catalog_release_count') && !fields.includes('publisher_work_count'));
+  const withoutWorks = await evidence();
+  assert.ok(!withoutWorks.some(row => row.field === 'catalog_release_count'));
+  assert.equal(withoutWorks.find(row => row.field === 'publisher_work_count')?.value, null);
   assert.ok(scoringResult(scoringSignal({ segment: 'b2b', country: 'MX' })).evidence.missing.includes('catalog'));
 });
 

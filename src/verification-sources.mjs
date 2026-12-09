@@ -217,11 +217,12 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           const channel = youtubeChannel(row.url?.resource);
           return channel ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
         });
-        if (!sites.length && !channels.length) return [];
         const url = 'https://musicbrainz.org/label/' + identity.id;
         const works = new Set((label.relations ?? []).filter(row => row.type === 'publisher' && row.work?.id).map(row => row.work.id));
-        return [...metric('company_country', country, url), ...(works.size ? metric('publisher_work_count', works.size, url) : []),
-          ...sites, ...channels.slice(0, 1), ...rightsEvidence(label, url, true)];
+        const workCount = { field: 'publisher_work_count', value: works.size || null, url, method: 'measured' };
+        const rights = rightsEvidence(label, url, true);
+        if (!sites.length && !channels.length) return works.size ? [] : [workCount, ...rights];
+        return [...metric('company_country', country, url), workCount, ...sites, ...channels.slice(0, 1), ...rights];
       },
       async search(name, spend) {
         const result = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '"', limit: 6 }, spend);

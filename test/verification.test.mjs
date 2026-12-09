@@ -230,6 +230,16 @@ test('publisher verification fills and refreshes the scoring field but leaves a 
   assert.ok(refreshed.icp_score > first.icp_score);
   assert.equal(lead('Manual Publisher').publisher_work_count, 250);
   assert.deepEqual(changes, [first.id, first.id]);
+  clock += 8 * 86400000;
+  workCount = null;
+  await agent.tick();
+  await agent.tick();
+  const cleared = lead('Verified Publisher');
+  assert.equal(cleared.publisher_work_count, null);
+  assert.equal(cleared.icp_score, null);
+  assert.equal(cleared.verification_owners, null);
+  assert.equal(lead('Manual Publisher').publisher_work_count, 250);
+  assert.deepEqual(changes, [first.id, first.id, first.id]);
 });
 
 test('MusicBrainz artist work relations and label profiles provide budgeted rights evidence', async t => {

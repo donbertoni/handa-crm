@@ -611,23 +611,30 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         values.map(() => '?').join(',') + ') RETURNING id').get(...values)).id;
       if (!old && next.origin === 'handa') await db.prepare("UPDATE leads SET handa_route = 'direct' WHERE id = ?").run(id);
       if (old) {
+        const owners = leadVerificationOwners(old);
+        const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
+        const labelChanged = linkedMusicBrainz(old, 'label') !== linkedMusicBrainz(savedSignals, 'label');
+        if (labelChanged && !Object.hasOwn(input, 'publisher_work_count') && owners.publisher_work_count === 'musicbrainz') {
+          values[leadFields.indexOf('publisher_work_count')] = savedSignals.publisher_work_count = null;
+          delete owners.publisher_work_count;
+        }
         await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
         if (old.segment !== next.segment) await db.prepare('UPDATE leads SET deal_fee_pct = NULL, deal_partner_pct = NULL, split_approved_by = NULL, split_approved_at = NULL WHERE id = ?').run(id);
         if (old.verification_owners) {
-          const owners = leadVerificationOwners(old);
           for (const field of verificationFields) if (Object.hasOwn(input, field)) delete owners[field];
           await saveLeadVerificationOwners(db, id, owners);
         }
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
-        const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
         if (old.artist !== savedSignals.artist || old.segment !== savedSignals.segment ||
             (old.segment === 'b2b' && old.name !== savedSignals.name) ||
-            old.business_type !== savedSignals.business_type || ['artist', 'label'].some(kind =>
-              linkedMusicBrainz(old, kind) !== linkedMusicBrainz(savedSignals, kind))) {
+            old.business_type !== savedSignals.business_type || labelChanged ||
+            linkedMusicBrainz(old, 'artist') !== linkedMusicBrainz(savedSignals, 'artist')) {
           await db.prepare(`DELETE FROM verification_evidence
             WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz' AND field = 'musicbrainz_rights'`).run(String(id));
+          if (labelChanged) await db.prepare(`DELETE FROM verification_evidence
+            WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz' AND field = 'publisher_work_count'`).run(String(id));
           await db.prepare(`UPDATE verification_jobs SET status = 'queued', next_at = ?, claim = NULL, error = NULL, last_run = NULL
             WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz'`).run(new Date().toISOString(), String(id));
         }
