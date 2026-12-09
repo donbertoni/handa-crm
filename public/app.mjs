@@ -102,7 +102,8 @@ function pages() {
   return isManager() ? [
     ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
     ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
-    ...(isAdmin() ? [['import', t("Importar leads")], ['settings', t("Configurações")], ['users', t("Usuários")]] : []),
+    ['settings', t("Configurações")],
+    ...(isAdmin() ? [['import', t("Importar leads")], ['users', t("Usuários")]] : []),
   ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
 }
 
@@ -250,8 +251,7 @@ function wallet() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const rateNote = rate === 1000 ? '' : ' ' + t("O percentual atual para novos recebimentos é de {rate}%.", { rate: number.format(rate / 100) });
-  const commissionNote = t("A comissão padrão é de 10% do valor que a Handa recupera para o artista. A comissão aparece assim que um recebimento é registrado no CRM, não na assinatura do contrato.") + rateNote;
+  const commissionNote = t("A comissão para novos recebimentos é de {rate}% do valor que a Handa recupera para o artista. O valor aparece quando um recebimento é registrado.", { rate: number.format(rate / 100) });
   const columns = [t("Artista"), ...(manager ? [t("Comissão de")] : []), t("Valor recuperado / previsto"), t("Comissão"),
     t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(admin ? [t("Ações")] : [])];
   const rowCells = row => row.limited ? [

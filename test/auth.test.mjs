@@ -68,6 +68,8 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('users', { cookie: rep.cookie, status: 403 });
   await req('users', { cookie: rep.cookie, method: 'POST', data: {}, status: 403 });
   await req('settings', { cookie: rep.cookie, method: 'PATCH', data: { rate: 0 }, status: 403 });
+  await req('settings', { cookie: rep.cookie, method: 'PUT', data: { rate: 0 }, status: 403 });
+  await req('settings', { cookie: rep.cookie, status: 403 });
   await req('recoveries/1', { cookie: rep.cookie, method: 'PATCH', data: {}, status: 403 });
   const gestorAccount = await req('users', { cookie: manager.cookie, method: 'POST', status: 201,
     data: { name: 'Gestor externo', email: 'gestor@example.test', role: 'gestor' } });
@@ -76,6 +78,10 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.leads.length, 12);
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.recoveries.length, 4);
   await req('users', { cookie: gestor.cookie, status: 403 });
+  assert.equal((await req('settings', { cookie: gestor.cookie })).data.rate, 1000);
+  await req('settings', { cookie: gestor.cookie, method: 'PUT', data: { rate: 1200 } });
+  assert.equal((await req('settings', { cookie: manager.cookie })).data.rate, 1200);
+  assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.rate, 1200);
   await req('reports', { cookie: rep.cookie, status: 403 });
   assert.equal((await req('reports', { cookie: gestor.cookie })).data.conversion.length, 9);
   const csvFile = Buffer.from('\uFEFFNome artístico;E-mail;Tier\nÁgua Viva;water@example.test;B\nAgua Viva;water@example.test;A\nInválido;invalid;A').toString('base64');
@@ -92,7 +98,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const saved = db.prepare("SELECT tier, workflow_stage, rep, source FROM leads WHERE email = 'water@example.test'").get();
   assert.deepEqual({ ...saved }, { tier: 'A', workflow_stage: 'prospecting', rep: manager.data.user.id, source: 'leads.csv' });
   for (const [path, method] of [['leads', 'POST'], ['leads/10', 'PATCH'], ['leads/10', 'DELETE'],
-    ['leads/10/activity', 'POST'], ['settings', 'PATCH'], ['recoveries', 'POST']]) {
+    ['leads/10/activity', 'POST'], ['recoveries', 'POST']]) {
     await req(path, { cookie: gestor.cookie, method, data: {}, status: 403 });
   }
   const newLead = await req('leads', { cookie: rep.cookie, method: 'POST', status: 201,

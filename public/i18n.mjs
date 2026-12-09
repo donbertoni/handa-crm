@@ -14,6 +14,7 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'A comissão para novos recebimentos é de {rate}% do valor que a Handa recupera para o artista. O valor aparece quando um recebimento é registrado.': ['La comisión para nuevos cobros es del {rate}% del importe que Handa recupera para el artista. El importe aparece al registrar un cobro.', 'The commission on new recoveries is {rate}% of the amount Handa recovers for the artist. The amount appears when a recovery is recorded.'],
   'Gênero': ['Género', 'Genre'],
   'Editora': ['Editorial', 'Publisher'],
   'Links': ['Enlaces', 'Links'],
@@ -104,7 +105,7 @@ const messages = {
   'Assinatura rejeitada.': ['Firma rechazada.', 'Signing rejected.'],
   'Assinatura aprovada.': ['Firma aprobada.', 'Signing approved.'],
   'Contrato enviado para assinatura.': ['Contrato enviado para firma.', 'Contract submitted for signing.'],
-  'Gestores só podem aprovar ou rejeitar assinaturas.': ['Los gestores solo pueden aprobar o rechazar firmas.', 'Reviewers can only approve or reject signings.'],
+  'Gestores só podem revisar assinaturas ou ajustar a comissão.': ['Los gestores solo pueden revisar firmas o ajustar la comisión.', 'Reviewers can only review signings or change the commission.'],
   'Confirme os splits antes de enviar para assinatura.': ['Confirma los splits antes de enviar para firma.', 'Confirm the splits before submitting for signing.'],
   'Decisão de assinatura inválida.': ['Decisión de firma no válida.', 'Invalid signing decision.'],
   'Não há assinatura pendente para este lead.': ['No hay una firma pendiente para este lead.', 'There is no pending signature for this lead.'],
@@ -404,7 +405,7 @@ const errorCodes = {
   'Escolha como tratar duplicatas.': 'import_invalid_duplicate_policy',
   'Os dados correspondem a mais de um lead.': 'import_ambiguous_duplicate',
   'O início do período deve vir antes do fim.': 'invalid_report_period',
-  'Gestores só podem aprovar ou rejeitar assinaturas.': 'reviewer_read_only',
+  'Gestores só podem revisar assinaturas ou ajustar a comissão.': 'reviewer_read_only',
   'Confirme os splits antes de enviar para assinatura.': 'signing_requires_splits',
   'Decisão de assinatura inválida.': 'invalid_signing_decision',
   'Não há assinatura pendente para este lead.': 'no_pending_signature',

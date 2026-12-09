@@ -101,8 +101,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const manager = user.role === 'admin';
   const reviewer = canReview(user.role);
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction)) {
-    throw new HttpError(403, 'Gestores só podem aprovar ou rejeitar assinaturas.');
+  const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite) {
+    throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
     const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
@@ -242,8 +243,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       return { id: lead.id };
     });
   }
-  if (is('PATCH', 'settings')) {
-    if (!manager) forbid();
+  if (is('GET', 'settings') || settingsWrite) {
+    if (!reviewer) forbid();
+    if (!settingsWrite) return { rate: await rate() };
     const value = integer(input.rate, 10000, 'Percentual');
     await db.prepare('UPDATE settings SET rate = ? WHERE id = 1').run(value);
     return { rate: value };
@@ -469,7 +471,7 @@ export function createApp(store, {
         if (apiRequests.count(ip, Date.now()) >= 300) {
           throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
         }
-        const hasBody = ['POST', 'PATCH'].includes(method);
+        const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
         if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
@@ -515,7 +517,7 @@ export function createApp(store, {
             return [path === '/api/users' && method === 'POST' ? 201 : 200, await manageUsers(db, user, method, path, input)];
           }
           return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
-        }, ['POST', 'PATCH', 'DELETE'].includes(method));
+        }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
         return send(...result);
       }
       const file = publicFiles.get(path);
