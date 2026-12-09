@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { PDFDocument } from 'pdf-lib';
+import { decodePDFRawStream, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
@@ -93,9 +93,15 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   assert.equal(unconfirmed.code, 'prepared_pdf_comparison_required');
   await req(pendingPath, 'PATCH', gestor, { decision: 'approve', verified: true, confirmDifferentContent: true });
 
-  const matching = { ...gov, email: 'matching@example.test', code: await invite() };
+  const matching = { ...gov, name: 'Łukasz Nguyễn', email: 'matching@example.test', code: await invite() };
   const matchingPdf = await req('onboarding/prepare', 'POST', null, matching);
   const original = Buffer.from(matchingPdf.pdf, 'base64');
+  const unicodePdf = await PDFDocument.load(original);
+  const unicodeMaps = unicodePdf.context.enumerateIndirectObjects().flatMap(([, object]) => {
+    const stream = object.lookupMaybe?.(PDFName.of('ToUnicode'), PDFRawStream);
+    return stream ? [Buffer.from(decodePDFRawStream(stream).decode()).toString('utf8').toUpperCase()] : [];
+  });
+  assert.ok(unicodeMaps.some(map => map.includes('<0141>') && map.includes('<1EC5>')), 'PDF maps Ł and ễ to their Unicode characters');
   const incremental = Buffer.concat([original, Buffer.from('\n% synthetic incremental update\n')]).toString('base64');
   await req('onboarding/submit', 'POST', null, { ...matching, pdf: incremental });
   const match = (await req('documents', 'GET', gestor)).submissions.find(row => row.email === matching.email);

@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument } from 'pdf-lib';
 import { HttpError, manageUsers, normalizeEmail } from './auth.mjs';
 import { canReview } from './domain.mjs';
@@ -27,6 +29,7 @@ export const onboardingSchema = id => `
 `;
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+let notoSans;
 const now = () => new Date().toISOString();
 const invalid = () => { throw new HttpError(400, 'Dados inválidos.'); };
 const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); };
@@ -97,16 +100,27 @@ const signatureBytes = value => {
 
 async function filledPdf(agreement, person, reference, receipt, signature) {
   const pdf = await readPdf(Buffer.from(agreement.pdf, 'base64'));
+  pdf.registerFontkit(fontkit);
+  const font = await pdf.embedFont(await (notoSans ??= readFile(new URL('./NotoSans.ttf', import.meta.url))), { subset: true });
   const [width, height] = [595, 842];
   const page = pdf.addPage([width, height]);
-  const safe = value => String(value).replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
+  const size = 11;
   let y = height - 45;
   function line(label, value) {
-    const valueText = safe(label + ': ' + value);
-    for (const part of valueText.match(/.{1,76}/g) ?? []) {
-      page.drawText(part, { x: 45, y, size: 11 });
+    const draw = part => {
+      page.drawText(part, { x: 45, y, size, font });
       y -= 17;
+    };
+    const valueText = (label + ': ' + value).normalize('NFC').replace(/[\x00-\x1f\x7f]/g, ' ');
+    let part = '';
+    for (const character of valueText) {
+      if (font.widthOfTextAtSize(part + character, size) > width - 90) {
+        draw(part);
+        part = '';
+      }
+      part += character;
     }
+    if (part) draw(part);
     y -= 7;
   }
   line('Handa', receipt ? 'Certificado de assinatura eletrônica' : 'Identificação do Partner');
