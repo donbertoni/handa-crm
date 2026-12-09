@@ -226,6 +226,9 @@ test('a MusicBrainz homonym contributes evidence only with a matching channel re
       if (url.hostname === 'www.googleapis.com') {
         if (url.pathname.endsWith('/search')) return Response.json({ items: performers.map(row =>
           ({ snippet: { channelId: row.channel, channelTitle: row.name + ' - Topic' } })) });
+        const handle = url.searchParams.get('forHandle');
+        if (handle) return Response.json({ items: [{ id: performers[handle === '@linked' ? 0 : 1].channel,
+          snippet: { title: 'Artist' } }] });
         return Response.json({ items: [{ snippet: { country: 'BR' }, statistics: { viewCount: '2000000000' } }] });
       }
       assert.equal(url.hostname, 'musicbrainz.org');
@@ -258,4 +261,20 @@ test('a MusicBrainz homonym contributes evidence only with a matching channel re
     assert.equal(evidence.find(row => row.field === 'youtube_views')?.url, channelUrl(performers[linked ? 0 : 1].channel));
   }
   assert.deepEqual(studied, [performers[0].id, performers[0].id]);
+  const linkedCandidate = candidates.find(row => JSON.parse(row.payload).name === performers[0].name);
+  const addLead = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher,
+    links, source, rep, notes, stage, youtube_url) VALUES ('Linked Artist', '', '', '', 'BR', '', '', '', '', '', 1, '', 'new', ?) RETURNING id`);
+  const lead = addLead.get('https://m.youtube.com/@linked/videos?view=0');
+  db.prepare('UPDATE bdr_candidates SET lead = ? WHERE id = ?').run(lead.id, linkedCandidate.id);
+  const enqueue = db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status)
+    VALUES ('lead', ?, 'musicbrainz', '2026-01-01', 'queued')
+    ON CONFLICT (kind, target, source) DO UPDATE SET next_at = excluded.next_at, status = excluded.status`);
+  enqueue.run(String(lead.id));
+  assert.equal(await verification.tick(), true);
+  assert.equal((await getVerification(db, 'lead', String(lead.id))).jobs[0].status, 'verified');
+  db.prepare('UPDATE leads SET youtube_url = ? WHERE id = ?').run('https://youtube.com/@unlinked', lead.id);
+  enqueue.run(String(lead.id));
+  assert.equal(await verification.tick(), true);
+  assert.equal((await getVerification(db, 'lead', String(lead.id))).jobs[0].status, 'unavailable');
+  assert.deepEqual(studied, [performers[0].id, performers[0].id, performers[0].id]);
 });

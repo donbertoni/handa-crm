@@ -156,6 +156,13 @@ export function createVerification({ read, write, adapters, currentWeights, with
       WHERE b.` + target + ' = ? LIMIT 1').get(value);
     return row ? JSON.parse(row.payload) : null;
   }
+  async function sameYouTubeChannel(subject, profile) {
+    if ((subject.youtube_url || null) === (profile.youtube_url || null)) return true;
+    if (!subject.youtube_url || !profile.youtube_url || !adapters.youtube?.available) return false;
+    const expected = await adapters.youtube.linked(profile, spend);
+    const actual = await adapters.youtube.linked(subject, spend);
+    return Boolean(expected && actual?.id === expected.id);
+  }
   async function persist(db, job, metrics, at) {
     const subject = await findTarget(db, job);
     if (!subject) return false;
@@ -228,7 +235,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
       try {
         const adapter = adapters[job.source];
         const resolved = !subject ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
-          musicbrainz_artist_source_url: (subject.youtube_url || null) === (profile.youtube_url || null) ? profile.musicbrainz_artist_source_url : null,
+          musicbrainz_artist_source_url: job.source === 'musicbrainz' && profile.musicbrainz_artist_source_url &&
+            await sameYouTubeChannel(subject, profile) ? profile.musicbrainz_artist_source_url : null,
         }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
         if (resolved?.identity) {
           metrics = await adapter.fetch(resolved.identity, spend);
