@@ -6,13 +6,15 @@ import { pathToFileURL } from 'node:url';
 import { openPostgres } from '../src/postgres.mjs';
 import { currentRole, enrichmentFields, spreadsheetRankFromNotes } from '../src/domain.mjs';
 import { icpLeadTypes } from '../src/icp.mjs';
+import { segmentFields, splitFields } from '../src/segments.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
   settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct', 'enabled_markets'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
-    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin', ...enrichmentFields, ...Object.keys(icpLeadTypes)],
+    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin',
+    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields)],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
@@ -47,6 +49,7 @@ const optionalFields = new Map([
   ['document_versions.activated_at', null],
   ['onboarding_invites.gov_pdf', null],
   ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
+  ...Object.keys({ ...segmentFields, ...splitFields }).map(field => ['leads.' + field, field === 'segment' ? 'b2c' : null]),
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
   ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),
 ]);

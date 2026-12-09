@@ -109,7 +109,8 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   db.exec(`INSERT INTO icp_proposals (id, base_version, weights, rationale, model, status, requested_by, requested_at, decided_by, decided_at)
     VALUES (8, 0, '{}', 'Rationale', 'flash', 'approved', 1, '2026-01-01 00:00:00', 1, '2026-01-02 00:00:00'),
            (9, 8, '{}', 'Next proposal', 'flash', 'pending', 1, '2026-01-03 00:00:00', NULL, NULL);
-    UPDATE leads SET icp_version = 8 WHERE id = 109`);
+    UPDATE leads SET icp_version = 8, segment = 'b2b', business_type = 'label', roster_size = 22,
+      deal_fee_pct = 1900, split_approved_by = 1, split_approved_at = '2026-01-02' WHERE id = 109`);
   db.exec(`INSERT INTO agent_sources (source, budget, used, chat_used, discovery_used) VALUES ('youtube', 800, 112, 100, 11);
     INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('lead', '109', 'youtube', '2026-01-01', 'queued');
     INSERT INTO verification_evidence (id, kind, target, source, field, value, url, verified_at, method)

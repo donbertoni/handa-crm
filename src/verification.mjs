@@ -46,7 +46,7 @@ export const verificationQuotaColumns = [
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
 const chatQuota = { partner: 300, staff: 1000 };
-export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential'];
+export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count'];
 export const leadVerificationOwners = lead => JSON.parse(lead?.verification_owners ?? '{}');
 export const evidenceOwners = (items, subject) => Object.fromEntries(items.filter(item =>
   verificationFields.includes(item.field) && item.value != null && item.value === subject[item.field])
@@ -234,7 +234,13 @@ export function createVerification({ read, write, adapters, currentWeights, with
       let status = 'unavailable', error = null, metrics = [];
       try {
         const adapter = adapters[job.source];
-        const resolved = !subject ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
+        if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
+            adapter.companyEvidence && adapters.youtube?.available && await sameYouTubeChannel(subject, profile)) {
+          const channel = await adapters.youtube.linked(profile, spend);
+          if (channel) metrics = await adapter.companyEvidence(channel, subject.country, adapters.youtube, spend);
+          status = metrics.length ? 'verified' : 'unavailable';
+        }
+        const resolved = !subject || subject.segment === 'b2b' ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
           musicbrainz_artist_source_url: job.source === 'musicbrainz' && profile.musicbrainz_artist_source_url &&
             await sameYouTubeChannel(subject, profile) ? profile.musicbrainz_artist_source_url : null,
         }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);

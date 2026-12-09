@@ -10,9 +10,10 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMa
 import { clientIp, counters } from './src/request.mjs';
 import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
-import { assessment, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
+import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
@@ -48,7 +49,7 @@ const stageName = id => stages.find(([value]) => value === id)?.[1];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier', 'origin'];
-leadFields.push(...enrichmentFields, 'catalog_start_year', 'publishing_ownership', 'audience_growth');
+leadFields.push(...enrichmentFields, 'catalog_start_year', 'publishing_ownership', 'audience_growth', ...Object.keys(segmentFields));
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -133,9 +134,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
   const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
+  const splitWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/split$/.test(path);
   const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
   const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss)$/);
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !evaluatedLead && !bdrDecision && !bdr) {
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !splitWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -276,6 +278,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const to = date(input.to, 'Fim do período');
     if (from && to && from > to) bad('O início do período deve vir antes do fim.');
     if (input.tier && !tiers.some(([key]) => key === input.tier)) bad('Selecione TIER A ou TIER B.');
+    if (input.segment && !['b2b', 'b2c'].includes(input.segment)) bad('Segmento inválido.');
     const partners = await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY name, id").all();
     const partner = input.partner ? Number(input.partner) : null;
     if (input.partner && !partners.some(row => row.id === partner)) bad('Responsável inválido.');
@@ -293,8 +296,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         .map(row => performance ? row : viewRecovery(row, user)),
       partners,
     };
-    return performance ? buildPerformance(analytics, { from, to, country }) :
-      buildReport(analytics, { from, to, tier: input.tier, partner, country });
+    return performance ? buildPerformance(analytics, { from, to, country, segment: input.segment }) :
+      buildReport(analytics, { from, to, tier: input.tier, partner, country, segment: input.segment });
   }
   if (is('POST', 'leads/import')) {
     if (!manager) forbid();
@@ -401,6 +404,22 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(validateOrigin(input.origin), timestamp(), lead.id);
     return { id: lead.id };
   }
+  if (splitWrite) {
+    if (!reviewer) forbid();
+    const lead = await getLead(Number(path.split('/')[3]));
+    if (lead.segment !== 'b2b') bad('A divisão personalizada exige um lead B2B.');
+    const percentage = field => !Object.hasOwn(input, field) ? lead[field] :
+      input[field] == null ? null : integer(input[field], 10000, 'Percentual');
+    const proposed = { ...lead, deal_fee_pct: percentage('deal_fee_pct'), deal_partner_pct: percentage('deal_partner_pct') };
+    const { fee } = receiptTerms(proposed, await rates());
+    if (proposed.deal_partner_pct > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
+    return transaction(db, async () => {
+      await db.prepare('UPDATE leads SET deal_fee_pct = ?, deal_partner_pct = ?, split_approved_by = ?, split_approved_at = ?, updated = ? WHERE id = ?')
+        .run(proposed.deal_fee_pct, proposed.deal_partner_pct, user.id, timestamp(), timestamp(), lead.id);
+      await log(lead.id, 'Divisão comercial aprovada.');
+      return { id: lead.id };
+    });
+  }
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
   if (match && !Number.isSafeInteger(Number(match[1]))) missing();
@@ -408,7 +427,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
-      lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.commission_rep ? {
+      lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.segment === 'b2b' &&
+        (old.commission_rep ?? old.rep) === user.id ? { partner_commission_pct: receiptTerms(stored, await rates()).partner } : {}),
+        ...(!reviewer && old.commission_rep ? {
         commission_owner_name: (await db.prepare('SELECT name FROM users WHERE id = ?').get(old.commission_rep))?.name,
       } : {}) },
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
@@ -430,12 +451,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     });
   }
   if (is('POST', 'leads') || (old && !match[2] && method === 'PATCH')) {
+    if (Object.keys(splitFields).some(field => Object.hasOwn(input, field))) forbid();
     const next = { ...old };
     for (const field of leadFields) {
       if (field in input) next[field] = input[field];
     }
     if (!reviewer && 'rep' in input && input.rep !== user.id) forbid();
     if (!reviewer && 'origin' in input) forbid();
+    Object.assign(next, leadSegment(next));
+    if (!reviewer && old?.segment !== next.segment && stored?.split_approved_at) forbid();
     next.origin = old ? next.origin : reviewer ? (manager ? input.origin ?? 'handa' : 'handa') : 'partner';
     next.rep = reviewer ? await getRep(next.rep) : user.id;
     if (old?.signing_status === 'pending' && next.rep !== old.rep) {
@@ -461,6 +485,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       }
       if (field === 'rep') return next.rep;
       if (field === 'origin') return validateOrigin(next.origin);
+      if (Object.hasOwn(segmentFields, field)) return next[field];
       if (audienceFields.some(([key]) => key === field)) return next[field] == null || next[field] === ''
         ? null : integer(next[field], field === 'us_share_bps' ? 10000 : Number.MAX_SAFE_INTEGER, 'Valor');
       if (socialFields.some(([key]) => key === field)) {
@@ -532,6 +557,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (old) {
         await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
+        if (old.segment !== next.segment) await db.prepare('UPDATE leads SET deal_fee_pct = NULL, deal_partner_pct = NULL, split_approved_by = NULL, split_approved_at = NULL WHERE id = ?').run(id);
         if (old.verification_owners) {
           const owners = leadVerificationOwners(old);
           for (const field of verificationFields) if (Object.hasOwn(input, field)) delete owners[field];
@@ -544,7 +570,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       } else {
         let seeded = false;
         if (evaluation) {
-          if (!profileChanged) seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
+          if (!profileChanged && next.segment !== 'b2b') seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
           await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
           const { signals, verification } = snapshot;
           if (verification) {
@@ -628,11 +654,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         await db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS NOT DISTINCT FROM ? AND id != ?').get(lead.id, amount, recovered, other)) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
-      const currentRates = existing ? null : await rates();
+      const terms = existing ? null : receiptTerms(lead, await rates());
       const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
         .get(lead.id, commission_rep, amount, recovered, due, input.status,
-          Math.min(currentRates.handa_fee_pct, lead.origin === 'partner' ? currentRates.partner_sourced_pct : currentRates.handa_supplied_pct),
-          currentRates.handa_fee_pct, ...payment, timestamp())).id;
+          terms.partner, terms.fee, ...payment, timestamp())).id;
       if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
@@ -749,6 +774,10 @@ export function createApp(store, {
     const result = scoringResult(signals, weights);
     if (result.score == null) return result;
     const model = await gemini.score(signals, weights, instructions);
+    if (signals.segment === 'b2b' && !model.reasons?.some(reason => result.reasons.includes(reason) ||
+        (Object.hasOwn(businessWeights, reason) && !result.evidence.missing.includes(reason)))) {
+      throw new Error('Invalid B2B ICP explanation');
+    }
     return { ...scoringResult(signals, weights, model.reasons), model: model.model ?? gemini.model };
   };
   const bdrChat = createBdrChat({ read: withDatabase, write, adapters: verificationAdapters, verification,

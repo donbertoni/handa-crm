@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
-import { autoMap, duplicateIds, importPayload, parseCsv, readImport } from '../src/import.mjs';
+import { autoMap, duplicateIds, importFields, importPayload, parseCsv, readImport } from '../src/import.mjs';
+import { locales, translate } from '../public/i18n.mjs';
+import { csvText } from '../src/domain.mjs';
+
+test('the localized B2B template headers round-trip in all three CRM languages', () => {
+  const keys = ['name', 'segment', 'business_type', 'roster_size', 'distribution_markets', 'catalog_release_count'];
+  for (const locale of locales) {
+    const headers = keys.map(key => translate(locale, importFields[key][0]));
+    const [header, row] = parseCsv(Buffer.from(csvText([headers, ['Fixture', 'B2B', translate(locale, 'Gravadora'), 50, 2, 100]], locale)));
+    const mapping = autoMap(header);
+    assert.deepEqual(mapping, Object.fromEntries(keys.map((key, i) => [key, i])), locale);
+    assert.deepEqual(importPayload(row, mapping, {}, [], locale), {
+      name: 'Fixture', segment: 'b2b', business_type: 'label', roster_size: '50', distribution_markets: '2', catalog_release_count: '100',
+    }, locale);
+  }
+});
 
 test('import parses BOM, both CSV delimiters, multiline cells and trilingual headers', () => {
   assert.deepEqual(parseCsv(Buffer.from('\uFEFFArtista;Correo electrónico;Notes\r\nBanda;a@example.test;"linha\n""duas"""')),

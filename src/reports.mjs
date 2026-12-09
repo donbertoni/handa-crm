@@ -19,10 +19,11 @@ function stageEvent(entry) {
   return to && (!legacy[1] || from) ? { from, to, at: entry.at } : null;
 }
 
-export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, country, now, today = saoPauloDay(now) }) {
+export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, country, segment, now, today = saoPauloDay(now) }) {
   const inPeriod = value => value && (!from || day(value) >= from) && (!to || day(value) <= to);
   const asOf = !to || to > today ? today : to;
-  const tierLeads = leads.filter(lead => (!tier || lead.tier === tier) && (!country || marketCode(lead.country) === country));
+  const tierLeads = leads.filter(lead => (!tier || lead.tier === tier) && (!country || marketCode(lead.country) === country) &&
+    (!segment || (lead.segment ?? 'b2c') === segment));
   const all = new Map(tierLeads.map(lead => [lead.id, viewLead(lead)]));
   const current = [...all.values()].filter(lead => !partner || lead.rep === partner);
   const entries = new Map();
@@ -61,7 +62,8 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
       conversion: index < forward.length - 1 ? ratio(advanced, entered) : null, days: average(durations) };
   });
   const receipts = recoveries.filter(row => all.has(row.lead) && (!partner || row.rep === partner) &&
-    ((!from && !to) || inPeriod(row.recovered || row.due || row.created)));
+    ((!from && !to) || inPeriod(row.recovered || row.due || row.created)))
+    .map(row => ({ ...row, segment: all.get(row.lead).segment ?? 'b2c' }));
   const ranking = partners.filter(row => !partner || row.id === partner).map(owner => {
     const owned = current.filter(lead => lead.rep === owner.id);
     const cohort = owned.filter(lead => inPeriod(lead.created));
@@ -102,7 +104,8 @@ export function buildPerformance(data, filters) {
   const months = new Map();
   const month = value => day(value)?.slice(0, 7);
   const intoPeriod = value => day(value) && (!filters.from || day(value) >= filters.from) && (!filters.to || day(value) <= filters.to);
-  const leads = new Map(data.leads.filter(lead => marketCode(lead.country) === filters.country).map(lead => [lead.id, lead]));
+  const leads = new Map(data.leads.filter(lead => marketCode(lead.country) === filters.country &&
+    (!filters.segment || (lead.segment ?? 'b2c') === filters.segment)).map(lead => [lead.id, lead]));
   const owners = new Set(Array.from(leads.values(), lead => lead.rep));
   const signings = new Map();
   for (const entry of data.activity) {

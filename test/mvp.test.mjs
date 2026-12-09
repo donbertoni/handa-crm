@@ -34,6 +34,37 @@ async function setup(t, options = {}) {
   return { db, request, admin, gestor, first, second };
 }
 
+test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
+  const { db, request, admin, gestor, first } = await setup(t);
+  const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };
+  await request('leads', admin, 400, { ...company, business_type: '' });
+  await request('leads', admin, 403, { ...company, deal_partner_pct: 500 });
+  const { id } = await request('leads', admin, 201, company);
+  const consumer = await request('leads', admin, 201, { name: 'Fixture artist', country: 'BR', rep: 3 });
+  const receipt = (amount) => ({ lead: id, amount, status: 'pending', recovered: '2024-02-01' });
+  await request('recoveries', admin, 201, receipt(10000));
+  await request('leads/' + id + '/split', first, 403, { deal_partner_pct: 500 }, 'PATCH');
+  await request('leads/' + consumer.id + '/split', admin, 400, { deal_partner_pct: 500 }, 'PATCH');
+  await request('leads/' + id + '/split', gestor, 400, { deal_fee_pct: 500, deal_partner_pct: 600 }, 'PATCH');
+  await request('leads/' + id + '/split', gestor, 200, { deal_fee_pct: 1900, deal_partner_pct: 650 }, 'PATCH');
+  await request('recoveries', admin, 201, receipt(20000));
+  const saved = db.prepare('SELECT split_approved_by, split_approved_at FROM leads WHERE id = ?').get(id);
+  assert.equal(saved.split_approved_by, 2);
+  assert.ok(saved.split_approved_at);
+  assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
+    [[800, 2000], [650, 1900]]);
+  const { lead: partner, recoveries } = await request('leads/' + id, first, 200);
+  assert.equal(partner.partner_commission_pct, 650);
+  assert.equal(partner.deal_fee_pct, undefined);
+  assert.equal(partner.split_approved_by, undefined);
+  assert.ok(recoveries.every(row => !Object.hasOwn(row, 'fee_pct')));
+  await request('leads/' + id, first, 403, { segment: 'b2c' }, 'PATCH');
+  const report = await request('reports?segment=b2b', gestor, 200);
+  assert.deepEqual(report.leads.map(row => row.id), [id]);
+  assert.equal(report.recoveries.length, 2);
+  assert.equal((await request('performance?country=BR&segment=b2c', gestor, 200)).partners[0].leads, 1);
+});
+
 test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessment and BDR', async t => {
   const requests = [];
   const { db, request, admin, gestor, first, second } = await setup(t, {

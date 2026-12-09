@@ -3,9 +3,68 @@ import { test } from 'node:test';
 import { createBdrDiscovery } from '../src/bdr-discovery.mjs';
 import { ingestBdr } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
-import { initialWeights, scoringResult } from '../src/icp.mjs';
+import { initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification, getVerification } from '../src/verification.mjs';
+
+test('B2B scores use independently evidenced factors and leave unknown values unscored', () => {
+  const assess = lead => scoringResult(scoringSignal({ segment: 'b2b', country: 'BR', ...lead }));
+  assert.equal(assess({ youtube_views: 2000000000 }).score, null);
+  assert.deepEqual(assess({ catalog_release_count: 200 }), {
+    score: 95, reasons: ['catalog', 'latam'], evidence: { coverage: 40, confidence: 'medium', missing: ['roster', 'distribution', 'usAudience'] },
+  });
+  assert.equal(assess({ catalog_release_count: 200, roster_size: 0 }).score, 58);
+});
+
+test('daily discovery promotes only a company corroborated by a linked label catalogue', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const channel = 'UC' + 'a'.repeat(22);
+  const other = 'UC' + 'b'.repeat(22);
+  const label = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  let releaseCount = 240;
+  const now = () => Date.UTC(2026, 0, 1);
+  const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture', MUSICBRAINZ_USER_AGENT: 'fixture' },
+    now, wait: async () => {}, request: async raw => {
+      const url = new URL(raw);
+      if (url.hostname === 'www.googleapis.com') return Response.json({ items: [
+        { snippet: { channelTitle: 'Fixture Records', channelId: channel, title: 'Another Artist - Song' } },
+        { snippet: { channelTitle: 'Unlinked Records', channelId: other, title: 'Another Artist - Song' } },
+      ] });
+      if (url.pathname.endsWith('/artist')) return Response.json({ artists: [] });
+      if (url.pathname.endsWith('/label')) return Response.json({ labels: [{ name: url.searchParams.get('query').includes('Unlinked') ?
+        'Unlinked Records' : 'Fixture Records', country: 'BR', id: label }] });
+      if (url.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
+      assert.match(url.pathname, /\/release$/);
+      return Response.json({ 'release-count': releaseCount });
+    } });
+  const read = fn => fn(db);
+  const write = read;
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const changed = [];
+  const verification = createVerification({ read, write, adapters, currentWeights, now, afterChange: job => changed.push(job.target) });
+  const evaluate = async (signals, weights) => ({ ...scoringResult(signals, weights, ['catalog']), model: 'gemini-fixture' });
+  const discovery = createBdrDiscovery({ read, write, adapters, verification, currentWeights, now, evaluate, enabledMarkets: async () => ['BR'] });
+  await discovery.tick();
+  const rows = db.prepare('SELECT id, payload, evaluation, model FROM bdr_candidates').all();
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.equal(row.model, 'gemini-fixture');
+  assert.equal(JSON.parse(row.payload).segment, 'b2b');
+  assert.equal(JSON.parse(row.payload).name, 'Fixture Records');
+  assert.equal(JSON.parse(row.evaluation).score, 95);
+  assert.ok((await getVerification(db, 'bdr', row.id)).evidence.some(item =>
+    item.field === 'catalog_release_count' && item.url === 'https://musicbrainz.org/label/' + label));
+  releaseCount = 2;
+  db.prepare("INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('bdr', ?, 'musicbrainz', ?, 'queued')")
+    .run(row.id, new Date(now()).toISOString());
+  await verification.tick();
+  const refreshed = db.prepare('SELECT payload, evaluation, model FROM bdr_candidates WHERE id = ?').get(row.id);
+  assert.equal(JSON.parse(refreshed.payload).catalog_release_count, 2);
+  assert.ok(JSON.parse(refreshed.evaluation).score < 70);
+  assert.equal(refreshed.model, null);
+  assert.deepEqual(changed, [row.id]);
+});
 
 test('daily discovery studies providers before promoting only verified high-fit candidates under a shared cap', async t => {
   const db = openDb(':memory:', { demo: false });

@@ -79,6 +79,21 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
 
   async function study(country, profiles, sources, counts) {
     const name = profiles[0].name.trim();
+    if (profiles[0].segment === 'b2b') {
+      const channel = profiles[0];
+      const draft = { name, country, segment: 'b2b', business_type: channel.business_type, youtube_url: channel.url };
+      const evidence = [];
+      if (sources.includes('musicbrainz') && adapters.musicbrainz.companyEvidence) {
+        try {
+          for (const item of await adapters.musicbrainz.companyEvidence(channel, country, adapters.youtube, spend)) {
+            evidence.push({ ...item, source: 'musicbrainz', verified_at: iso(now()) });
+            draft[item.field + '_source_url'] = item.url;
+            if (item.field === 'catalog_release_count') draft.catalog_release_count = item.value;
+          }
+        } catch { counts.issues++; }
+      }
+      return { draft, evidence };
+    }
     const draft = { name, artist: name, country };
     const evidence = [];
     const identities = await publicProfiles(draft, profiles, sources, counts);
@@ -138,7 +153,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
 
   async function searchMarket(run, sources, leads) {
     const counts = emptyCounts();
-    const seeds = [...new Set(leads.filter(row => marketCode(row.country) === run.country)
+    const seeds = [...new Set(leads.filter(row => row.segment !== 'b2b' && marketCode(row.country) === run.country)
       .map(row => scoringSignal(row).genre).filter(Boolean))].slice(0, 5);
     const term = [...seeds, ''][Math.floor(now() / dayMs) % (seeds.length + 1)];
     const market = (run.country === 'BR' ? brazil : markets).of(run.country);
@@ -146,10 +161,10 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     let searched = 0, attempted = false;
     for (const source of sources.filter(source => adapters[source].discover)) {
       try {
-        for (const profile of await adapters[source].discover({ country: run.country, term, market }, spend)) {
+        for (const profile of await adapters[source].discover({ country: run.country, term, market, includeBusinesses: true }, spend)) {
           const name = profile.name?.trim();
           if (!name || name.length > 250) continue;
-          const group = profiles.find(group => leadDuplicate(group, { name }));
+          const group = profiles.find(group => (group[0].segment ?? 'b2c') === (profile.segment ?? 'b2c') && leadDuplicate(group, { name }));
           if (!group) profiles.push([{ ...profile, source }]);
           else if (!group.some(row => row.source === source && row.id === profile.id)) group.push({ ...profile, source });
         }
@@ -182,8 +197,9 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       if (pendingNames.has(leadIdentity({ name }).name)) continue;
       if (leadDuplicate(identities, { name })) { counts.duplicate++; continue; }
       const { draft, evidence } = await study(run.country, group, sources, counts);
-      if (!evidence.some(item => item.field === 'artist_country' && item.value === run.country) ||
-          !evidence.some(item => item.field !== 'artist_country' && item.method === 'measured' && item.value != null)) {
+      const countryField = draft.segment === 'b2b' ? 'company_country' : 'artist_country';
+      if (!evidence.some(item => item.field === countryField && item.value === run.country) ||
+          !evidence.some(item => item.field !== countryField && item.method === 'measured' && item.value != null)) {
         counts.below_threshold++;
         continue;
       }

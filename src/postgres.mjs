@@ -6,6 +6,7 @@ import { onboardingSchema } from './onboarding.mjs';
 import { bdrSchema } from './bdr.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
 import { meetingSchema } from './meetings.mjs';
+import { segmentFields, splitFields } from './segments.mjs';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS users (
@@ -59,6 +60,7 @@ const schema = `
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS created TEXT;
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS fee_pct INTEGER;
   ALTER TABLE leads ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'));
+  ${Object.entries({ ...segmentFields, ...splitFields }).map(([name, type]) => `ALTER TABLE leads ADD COLUMN IF NOT EXISTS ${name} ${type};`).join('\n')}
   ${enrichmentFields.map(name => `ALTER TABLE leads ADD COLUMN IF NOT EXISTS ${name} ${audienceFields.some(([key]) => key === name) ? 'BIGINT' : 'TEXT'};`).join('\n')}
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at BIGINT NOT NULL

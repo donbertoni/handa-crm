@@ -37,7 +37,7 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
 const scoreFilters = { icpFilter: '', icpMinimum: '', icpSort: -1 };
-const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', ...scoreFilters };
+const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', segment: '', ...scoreFilters };
 let navigation = 0;
 
 const paths = {
@@ -171,11 +171,17 @@ function dashboard() {
     </div>`;
 }
 
+const segments = [['b2c', 'B2C'], ['b2b', 'B2B']];
+const segmentChoices = () => [['', t("Todos os segmentos")], ...segments];
+const businessTypes = [['label', 'Gravadora'], ['distributor', 'Distribuidora'], ['catalog_owner', 'Titular de catálogo / editora'], ['music_fund', 'Fundo musical']];
+const segmentBadge = row => `<span class="pill">${row.segment === 'b2b' ? 'B2B' : 'B2C'}</span>`;
+
 function filters(board = false) {
   return `<div class="filters">
     <label class="search">${icon('search')}<input id="search" type="search" value="${e(state.search)}" placeholder="${t("Buscar por artista, IPI, sociedade ou contato")}" aria-label="${t("Buscar leads")}"></label>
     ${board ? '' : `<select id="stage-filter" aria-label="${t("Filtrar por etapa")}">${options([['', t("Todas as etapas")], ...translated(stages)], state.stage)}</select>`}
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
+    <select id="segment-filter" aria-label="${t("Segmento")}">${options(segmentChoices(), state.segment)}</select>
     <select id="country-filter" aria-label="${t("Filtrar por país")}">${options([['', t("Todos os países")], ...countries()], state.country)}</select>
     <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
@@ -202,7 +208,7 @@ function matching(board = false) {
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, countryName(l.country), l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
     (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
-    (!state.country || marketCode(l.country) === state.country) &&
+    (!state.country || marketCode(l.country) === state.country) && (!state.segment || (l.segment ?? 'b2c') === state.segment) &&
     (!state.icpFilter || icpBand(l) === state.icpFilter) &&
     (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
   rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
@@ -234,7 +240,7 @@ function leadResults() {
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
   <th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -259,7 +265,7 @@ function boardResults() {
   return stages.map(([stage, label]) => {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
-      ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}
+      ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}
         ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([countryName(l.country), l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
         ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
         ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
@@ -358,10 +364,11 @@ const reportColumns = {
     ['commission', 'Comissão (US$)', 'money'], ['days', 'Dias médios até assinatura', 'decimal'], ['approvalRate', 'Taxa de aprovação', 'percent'],
     ['approvalDays', 'Dias médios até aprovação', 'decimal']],
   leads: [['name', 'Nome completo'], ['artist', 'Nome artístico'], ['email', 'E-mail'], ['phone', 'Telefone'], ['country', 'País'],
+    ['segment', 'Segmento'], ['business_type', 'Tipo de empresa'],
     ['ipi', 'IPI'], ['society', 'Sociedade de gestão coletiva'], ['stage', 'Etapa', 'stage'], ['tier', 'Tier'],
     ['spreadsheet_rank', 'Classificação na planilha'], ['rep', 'Responsável', 'owner'], ['estimate', 'Estimativa', 'money'],
     ['next_contact', 'Próximo contato', 'date'], ['source', 'Origem'], ['created', 'Cadastrado em', 'date']],
-  recoveries: [['artist', 'Artista'], ['rep', 'Comissão de', 'owner'], ['amount', 'Valor recuperado / previsto', 'money'],
+  recoveries: [['artist', 'Artista'], ['segment', 'Segmento'], ['rep', 'Comissão de', 'owner'], ['amount', 'Valor recuperado / previsto', 'money'],
     ['commission', 'Comissão (US$)', 'money'], ['status', 'Status', 'status'], ['recovered', 'Data em que a Handa recebeu', 'date'],
     ['due', 'Previsão de pagamento', 'date'], ['paid_on', 'Data do pagamento da comissão', 'date'], ['payment_reference', 'Referência da transação']],
 };
@@ -405,6 +412,7 @@ function reports() {
       ${select('partner', t("Partner"), [['', t("Todos os Partners")], ...state.data.reps.map(row => [row.id, row.name])], f.partner ?? '')}
       ${select('tier', t("Tier"), [['', t("Todos os tiers")], ...tiers], f.tier ?? '')}
       ${select('country', t("País"), [['', t("Todos os países")], ...countries()], f.country ?? '')}
+      ${select('segment', t("Segmento"), segmentChoices(), f.segment ?? '')}
       <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>
       <p class="report-period">${e([f.from && dateEntry(f.from), f.to && dateEntry(f.to), f.partner && repName(Number(f.partner)), f.tier && tierName(f.tier)].filter(Boolean).join(' · ') || t("Todo o período · Todos os Partners"))}</p>
       <div class="report-exports"><button class="secondary" data-action="report-export" data-id="leads">${t("Exportar leads")}</button>
@@ -438,8 +446,8 @@ function applyPerformance(result, filters = {}) {
     state.performanceComparison = selected.length ? selected : null;
   }
   state.performance = result;
-  const { from, to } = filters;
-  state.performanceFilters = Object.fromEntries(Object.entries({ from, to, country: result.country }).filter(([, value]) => value));
+  const { from, to, segment } = filters;
+  state.performanceFilters = Object.fromEntries(Object.entries({ from, to, segment, country: result.country }).filter(([, value]) => value));
 }
 function performance() {
   const { country, partners } = state.performance;
@@ -454,6 +462,7 @@ function performance() {
       ${dateField('from', t("Início do período"), f.from)}
       ${dateField('to', t("Fim do período"), f.to)}
       ${select('country', t("País"), countries(state.data.markets), country, 'required')}
+      ${select('segment', t("Segmento"), segmentChoices(), f.segment ?? '')}
       <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>` : '') +
     (partners.length > 1 ? `<form data-form="performance-compare" class="panel document-section">
       <h2>${t("Comparar de 2 a 4 Partners")}</h2><div class="form-grid">${partners.map(row =>
@@ -524,6 +533,7 @@ const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos 
   ['independent', t("Editora independente")], ['major', t("Grande editora")]];
 const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda")], ['stable', t("Estável")], ['growing', t("Em crescimento")]];
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
+  roster: 'Artistas no catálogo', distribution: 'Mercados de distribuição', latam: 'Mercado na América Latina',
   ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes' };
 const icpReasonText = lead => icpReasons(lead).map(reason => t(icpLabels[reason])).join(' · ');
 const icpEvidenceFields = {
@@ -537,7 +547,7 @@ function icpEvidenceText(evidence, agent = false) {
   if (!evidence) return [];
   const confidence = t("Confiança") + ': ' + t(icpBands[evidence.confidence]) + ' (' + evidence.coverage + '%)';
   return [confidence, ...(evidence.missing.length ? [t(agent ? "Sem dados para pontuar" : "O que verificar") + ': ' +
-    evidence.missing.map(key => t(icpEvidenceFields[key])).join(', ')] : [])];
+    evidence.missing.map(key => t(icpEvidenceFields[key] ?? icpLabels[key])).join(', ')] : [])];
 }
 
 function icpBadge(lead) {
@@ -558,6 +568,7 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
   spotify_followers: 'Seguidores no Spotify', spotify_popularity: 'Popularidade no Spotify', spotify_genres: 'Gêneros no Spotify',
   musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',
   catalog_start_year: 'Ano do primeiro lançamento', lastfm_listeners: 'Ouvintes no Last.fm',
+  company_country: 'Mercado na América Latina', catalog_release_count: 'Lançamentos no catálogo',
   us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
   ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
@@ -643,7 +654,7 @@ function bdrQueue() {
     ${state.bdrSummary ? `<p role="status">${e(t("Importadas: {queued} · Duplicadas: {duplicate} · Inválidas: {invalid}", state.bdrSummary))} · <code>${e(state.bdrSummary.runId)}</code></p>
       ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
-    ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>
+    ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>${segmentBadge(row.payload)}
       <p>${e([countryName(row.country), row.payload.city, row.payload.genre].filter(Boolean).join(' · '))}</p>
       ${assessmentResult(row.evaluation, true)}${verificationView(row.verification)}
       ${bdrSources(row.payload)}
@@ -866,7 +877,7 @@ async function readDocumentFile(file) {
 function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
-  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '',
+  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', segment: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
     prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
     performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null });
@@ -958,8 +969,10 @@ function leadForm(lead = {}) {
   showDialog(lead.id ? t("Editar artista") : t("Cadastrar artista"), `<form class="dialog-form" data-form="lead" data-id="${lead.id || ''}" novalidate><div class="form-content">
     <p class="form-hint">${isManager() ? t("Preencha o nome completo e selecione o responsável.") : t("Só o nome completo é obrigatório. Você pode preencher os outros dados depois.")}</p>
     <div class="form-grid">
-    ${field('name', t("Nome completo do artista *"), lead.name, 'text', 'required maxlength="250" autocomplete="off"')}
+    ${field('name', t("Nome do artista ou da empresa *"), lead.name, 'text', 'required maxlength="250" autocomplete="off"')}
     ${isManager() ? select('rep', t("Responsável *"), [['', t("Selecione")], ...repOptions()], lead.rep, 'required') : ''}
+    ${select('segment', t("Segmento"), segments, lead.segment ?? 'b2c')}
+    ${select('business_type', t("Tipo de empresa"), [['', t("Não definido")], ...translated(businessTypes)], lead.business_type ?? '')}
     </div>${isManager() && lead.commission_rep ? `<p class="form-hint">${e(t("A comissão continua com {name} (responsável na assinatura).", { name: repName(lead.commission_rep) }))}</p>` : ''}
     ${lead.evaluationId ? `<input type="hidden" name="evaluationId" value="${e(lead.evaluationId)}">` : ''}
     <details class="optional-fields" ${lead.id || lead.evaluationId ? 'open' : ''}><summary>${t("Dados opcionais")}</summary><div class="form-grid">
@@ -976,6 +989,9 @@ function leadForm(lead = {}) {
     ${field('distributor', t("Distribuidora"), lead.distributor, 'text', 'maxlength="250"')}
     ${field('publisher', t("Editora / publishing"), lead.publisher, 'text', 'maxlength="250"')}
     ${field('tracks', t("Número de faixas no catálogo"), lead.tracks, 'number', 'min="0" max="1000000" step="1"')}
+    ${field('roster_size', t("Artistas no catálogo"), lead.roster_size, 'number', 'min="0" max="1000000" step="1"')}
+    ${field('distribution_markets', t("Mercados de distribuição"), lead.distribution_markets, 'number', 'min="0" max="250" step="1"')}
+    ${field('catalog_release_count', t("Lançamentos no catálogo"), lead.catalog_release_count, 'number', 'min="0" max="1000000" step="1"')}
     ${amountField('estimate', t("Estimativa da Handa (US$)"), lead.estimate)}
     ${field('source', t("Origem do lead"), lead.source, 'text', 'maxlength="250"')}
     ${isAdmin() ? select('origin', t("Origem para comissão"), originOptions(), lead.origin ?? 'handa') : ''}
@@ -1035,6 +1051,8 @@ async function showDetail(id) {
     [t("Atualizado em"), at(lead.updated)], [t("Plataformas / links"), linkList(lead.links)], [t("Notas"), e(lead.notes)]];
   if (lead.legacyStage) pairs.push([t("Etapa antes da migração"), e(lead.legacyStage)]);
   if (lead.tier) pairs.push([t("Tier"), tierBadge(lead.tier)]);
+  if (lead.business_type) pairs.push([t("Tipo de empresa"), e(t(Object.fromEntries(businessTypes)[lead.business_type]))]);
+  if (lead.partner_commission_pct != null) pairs.push([t("Comissão do Partner (%)"), number.format(lead.partner_commission_pct / 100) + '%']);
   if (lead.origin) pairs.push([t("Origem para comissão"), e(Object.fromEntries(originOptions())[lead.origin])]);
   for (const [key, label] of socialFields) if (lead[key]) pairs.push([t(label), linkList(lead[key])]);
   for (const [key, label] of audienceFields) if (lead[key] != null) {
@@ -1050,7 +1068,7 @@ async function showDetail(id) {
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
-    ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
+    ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${signingButton(lead)}
     <button class="secondary" data-action="meetings" data-id="${id}">${t("Reuniões")}</button>
     ${lead.icp_reasons ? `<button class="secondary" data-action="icp-explain" data-id="${id}">${t("Explicar esta nota")}</button>` : ''}
@@ -1060,6 +1078,11 @@ async function showDetail(id) {
   </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: lead.signing_reason }))}</p>` : ''}
   ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
     <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
+  ${isManager() && lead.segment === 'b2b' ? `<form data-form="deal-split" data-id="${id}" class="form-grid">
+    ${field('deal_fee_pct', t("Taxa da Handa (%)"), lead.deal_fee_pct == null ? '' : lead.deal_fee_pct / 100, 'number', 'min="0" max="100" step="0.01"')}
+    ${field('deal_partner_pct', t("Comissão do Partner (%)"), lead.deal_partner_pct == null ? '' : lead.deal_partner_pct / 100, 'number', 'min="0" max="100" step="0.01"')}
+    <p>${t("Em branco usa a taxa padrão. Só vale para novos recebimentos.")}</p>
+    <button class="secondary">${t("Aprovar divisão comercial")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   ${prospectAssessment(lead)}
   ${verificationView(verification, true)}
@@ -1121,7 +1144,7 @@ document.addEventListener('change', async event => {
     }
     return;
   }
-  if (['stage-filter', 'rep-filter', 'tier-filter', 'rank-filter', 'country-filter'].includes(target.id)) {
+  if (['stage-filter', 'rep-filter', 'tier-filter', 'rank-filter', 'country-filter', 'segment-filter'].includes(target.id)) {
     state[target.id.split('-')[0]] = target.value;
     refreshResults();
   } else if (target.name === 'status' && target.form?.dataset.form === 'recovery') {
@@ -1226,8 +1249,9 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'performance-export') {
-      downloadCsv('handa-performance.csv', [[t("Partner"), ...performanceMetrics.map(([, label]) => t(label))],
-        ...performanceColumns().selected.map(row => [row.name, ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
+      downloadCsv('handa-performance.csv', [[t("Partner"), t("Segmento"), ...performanceMetrics.map(([, label]) => t(label))],
+        ...performanceColumns().selected.map(row => [row.name, state.performanceFilters?.segment?.toUpperCase() || t("Todos os segmentos"),
+          ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
       return;
     }
     if (action === 'document-download') {
@@ -1301,7 +1325,8 @@ document.addEventListener('click', async event => {
     if (action === 'report-print') window.print();
     if (action === 'import-template') {
       const headers = ['Nome completo', 'Nome artístico', 'E-mail', 'Telefone', 'País', 'Gênero', 'Distribuidora', 'Editora', 'Links', 'Faixas',
-        'Estimativa', 'Tier', 'Partner', 'IPI', 'Sociedade de gestão coletiva', 'Próximo contato', 'Nota do próximo contato', 'Notas'];
+        'Estimativa', 'Tier', 'Segmento', 'Tipo de empresa', 'Artistas no catálogo', 'Mercados de distribuição', 'Lançamentos no catálogo',
+        'Partner', 'IPI', 'Sociedade de gestão coletiva', 'Próximo contato', 'Nota do próximo contato', 'Notas'];
       downloadCsv('handa-leads-template.csv', [headers.map(label => t(label))]);
     }
     if (action === 'import-commit') {
@@ -1321,8 +1346,15 @@ document.addEventListener('click', async event => {
     }
     if (action === 'report-export') {
       const columns = reportColumns[id];
-      const rows = reportRows(id).map(row => columns.map(([key, , format]) => reportValue(row[key] || (key === 'artist' ? row.name : row[key]), format)));
-      downloadCsv(`handa-${id}.csv`, [columns.map(([, label]) => t(label)), ...rows]);
+      const aggregate = id === 'partners' || id === 'funnel';
+      const segment = state.reportFilters?.segment?.toUpperCase() || t("Todos os segmentos");
+      const rows = reportRows(id).map(row => [
+        ...(aggregate ? [segment] : []),
+        ...columns.map(([key, , format]) => key === 'segment' ? row.segment?.toUpperCase() :
+          key === 'business_type' && row.business_type ? t(Object.fromEntries(businessTypes)[row.business_type]) :
+            reportValue(row[key] || (key === 'artist' ? row.name : row[key]), format)),
+      ]);
+      downloadCsv(`handa-${id}.csv`, [[...(aggregate ? [t("Segmento")] : []), ...columns.map(([, label]) => t(label))], ...rows]);
     }
     if (action === 'request-signing' || action === 'approve-signing') {
       button.disabled = true;
@@ -1426,8 +1458,8 @@ document.addEventListener('submit', async event => {
       return;
     }
     if (key === 'performance-filters') {
-      const { from, to, country } = data;
-      const filters = Object.fromEntries(Object.entries({ from: parseDate(from), to: parseDate(to), country }).filter(([, value]) => value));
+      const { from, to, country, segment } = data;
+      const filters = Object.fromEntries(Object.entries({ from: parseDate(from), to: parseDate(to), country, segment }).filter(([, value]) => value));
       applyPerformance(await api('performance?' + new URLSearchParams(filters)), filters);
       render();
       return;
@@ -1500,12 +1532,18 @@ document.addEventListener('submit', async event => {
       return;
     }
     if (key === 'lead') {
-      if (id) for (const field of ['youtube_views', 'catalog_start_year', 'us_potential']) {
+      if (id) for (const field of ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count']) {
         const control = form.elements[field];
         const initial = control?.options ? [...control.options].find(option => option.defaultSelected)?.value ?? '' : control?.defaultValue;
         if (data[field] === initial) delete data[field];
       }
       if (form.elements.tracks.validity.badInput) throw new Error(t("Informe um número inteiro de faixas."));
+      if (data.segment === 'b2b') for (const field of ['roster_size', 'distribution_markets', 'catalog_release_count']) {
+        if (!form.elements[field].checkValidity()) {
+          form.elements[field].reportValidity();
+          return;
+        }
+      }
       data.tracks = data.tracks === '' ? null : Number(data.tracks);
       data.estimate = parseUSD(data.estimate, locale);
       data.next_contact = parseDate(data.next_contact);
@@ -1592,6 +1630,14 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'origin') {
       await api('leads/' + id + '/origin', 'PATCH', data);
+      await refresh();
+      await showDetail(id);
+      return;
+    }
+    if (key === 'deal-split') {
+      if (!form.reportValidity()) return;
+      await api('leads/' + id + '/split', 'PATCH', Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
+        .map(key => [key, data[key] === '' ? null : Math.round(Number(data[key]) * 100)])));
       await refresh();
       await showDetail(id);
       return;
