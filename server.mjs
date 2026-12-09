@@ -9,6 +9,7 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, normali
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
+import { createGemini, initialWeights, learningSummary, scoringSignal } from './src/icp.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -36,7 +37,7 @@ const stageName = id => stages.find(([value]) => value === id)?.[1];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier', 'origin'];
-leadFields.push(...enrichmentFields);
+leadFields.push(...enrichmentFields, 'catalog_start_year', 'publishing_ownership', 'audience_growth');
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -204,6 +205,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         totals[status]++;
         if (commit || results.length < 10) {
           results.push({ line: row.line, artist: candidate.artist || candidate.name || '', status, error,
+            ...(commit && id != null && { id }),
             ...(!commit && { values: row.values.map(value => String(value ?? '').slice(0, 250)) }) });
         }
       }
@@ -326,6 +328,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (field === 'us_potential') return !next[field] ? null :
         ['low', 'medium', 'high'].includes(next[field]) ? next[field] : bad('Sinal de público nos EUA inválido.');
       if (field === 'us_audience') return str(next[field] ?? '', 'Campo', 2000) || null;
+      if (field === 'catalog_start_year') return next[field] == null || next[field] === '' ? null :
+        integer(next[field], new Date().getUTCFullYear(), 'Valor', 1900);
+      if (field === 'publishing_ownership' || field === 'audience_growth') {
+        const choices = field === 'publishing_ownership' ? ['self', 'independent', 'major'] : ['declining', 'stable', 'growing'];
+        return !next[field] ? null : choices.includes(next[field]) ? next[field] : bad('Sinal de ICP inválido.');
+      }
       if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
       if (field === 'tier') {
         if (next.tier == null || next.tier === '') return null;
@@ -467,6 +475,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
 export function createApp(store, {
   trustProxy = process.env.TRUST_PROXY === '1',
   maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
+  gemini = createGemini({ key: process.env.GEMINI_API_KEY }),
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(trustProxy);
@@ -477,6 +486,101 @@ export function createApp(store, {
     const result = sqliteQueue.then(() => work(store));
     sqliteQueue = result.catch(() => {});
     return result;
+  }
+  const currentWeights = async db => {
+    const row = await db.prepare("SELECT id, weights FROM icp_proposals WHERE status = 'approved' ORDER BY id DESC LIMIT 1").get();
+    return row ? { version: row.id, weights: JSON.parse(row.weights) } : { version: 0, weights: initialWeights };
+  };
+  const pendingScores = new Set();
+  let scoring = false, failedScores = 0, proposing = false;
+  function queueScores(ids) {
+    if (!gemini || !ids.length) return;
+    for (const id of ids) pendingScores.add(id);
+    if (scoring) return;
+    scoring = true;
+    failedScores = 0;
+    void (async () => {
+      while (pendingScores.size) {
+        const id = pendingScores.values().next().value;
+        try {
+          const data = await withDatabase(async db => {
+            const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+            return lead ? { signals: scoringSignal(lead), ...await currentWeights(db) } : null;
+          });
+          if (!data) continue;
+          const result = await gemini.score(data.signals, data.weights);
+          await withDatabase(db => db.prepare('UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?, icp_scored_at = ? WHERE id = ?')
+            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), id), true);
+        } catch {
+          failedScores++;
+        } finally { pendingScores.delete(id); }
+      }
+    })().finally(() => { scoring = false; });
+  }
+  async function icpRoute(user, method, path, input) {
+    if (!canReview(user.role)) forbid();
+    if (method === 'GET' && path === '/api/icp') {
+      return [200, await withDatabase(async db => ({
+        ...await currentWeights(db), available: Boolean(gemini), queued: pendingScores.size, failed: failedScores,
+        proposals: (await db.prepare('SELECT * FROM icp_proposals ORDER BY id DESC').all()).map(row => ({ ...row, weights: JSON.parse(row.weights) })),
+      }))];
+    }
+    if (method === 'POST' && path === '/api/icp/score') {
+      if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
+      const selected = input.id == null ? null : integer(input.id, Number.MAX_SAFE_INTEGER, 'Lead', 1);
+      const rows = await withDatabase(db => selected == null
+        ? db.prepare('SELECT id FROM leads WHERE is_demo = 0 ORDER BY id').all()
+        : db.prepare('SELECT id FROM leads WHERE id = ?').all(selected));
+      if (selected != null && !rows.length) missing();
+      queueScores(rows.map(row => row.id));
+      return [202, { queued: pendingScores.size }];
+    }
+    if (method === 'POST' && path === '/api/icp/proposals') {
+      if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
+      if (proposing) throw new HttpError(409, 'Já existe uma proposta de ICP pendente.');
+      proposing = true;
+      try {
+        const data = await withDatabase(async db => {
+          if (await db.prepare("SELECT 1 FROM icp_proposals WHERE status = 'pending'").get()) {
+            throw new HttpError(409, 'Já existe uma proposta de ICP pendente.');
+          }
+          const outcomes = learningSummary(await db.prepare(`SELECT l.*, COALESCE(r.recovered, 0) AS recovered
+            FROM leads l LEFT JOIN (SELECT lead, CAST(SUM(amount) AS BIGINT) AS recovered FROM recoveries
+              WHERE recovered IS NOT NULL AND status != 'expected' GROUP BY lead) r ON r.lead = l.id WHERE l.is_demo = 0`).all());
+          if (!outcomes || !Object.keys(outcomes).length) bad('Ainda não há resultados suficientes para sugerir novos pesos.');
+          return { outcomes, ...await currentWeights(db) };
+        });
+        let proposal;
+        try { proposal = await gemini.suggest(data.outcomes, data.weights); }
+        catch { throw new HttpError(503, 'A pontuação ICP não está disponível.'); }
+        const { id } = await withDatabase(async db => {
+          if (data.version !== (await currentWeights(db)).version ||
+              await db.prepare("SELECT 1 FROM icp_proposals WHERE status = 'pending'").get()) {
+            throw new HttpError(409, 'Já existe uma proposta de ICP pendente.');
+          }
+          return db.prepare(`INSERT INTO icp_proposals
+            (base_version, weights, rationale, model, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
+            .get(data.version, JSON.stringify(proposal.weights), proposal.rationale, gemini.model, user.id, timestamp());
+        }, true);
+        return [201, { id }];
+      } finally { proposing = false; }
+    }
+    const match = path.match(/^\/api\/icp\/proposals\/([1-9]\d*)$/);
+    if (method === 'PATCH' && match) {
+      const status = { approve: 'approved', reject: 'rejected' }[input.decision];
+      if (!['approved', 'rejected'].includes(status)) bad('Decisão de ICP inválida.');
+      return [200, await withDatabase(db => transaction(db, async () => {
+        const id = integer(Number(match[1]), Number.MAX_SAFE_INTEGER, 'Valor', 1);
+        const row = await db.prepare('SELECT * FROM icp_proposals WHERE id = ?').get(id);
+        if (!row) missing();
+        if (row.status !== 'pending' || (status === 'approved' && row.base_version !== (await currentWeights(db)).version)) {
+          throw new HttpError(409, 'Esta proposta de ICP não está mais pendente.');
+        }
+        await db.prepare('UPDATE icp_proposals SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?').run(status, user.id, timestamp(), id);
+        return { id, status };
+      }), true)];
+    }
+    missing();
   }
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
@@ -529,6 +633,13 @@ export function createApp(store, {
           locale = result.user.locale ?? locale;
           return send(200, { user: result.user }, result.cookie);
         }
+        if (path === '/api/icp' || path.startsWith('/api/icp/')) {
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          return send(...await icpRoute(session.user, method, path, input));
+        }
         const result = await withDatabase(async db => {
           const session = await readSession(db, req);
           if (path === '/api/logout' && method === 'POST') {
@@ -555,6 +666,10 @@ export function createApp(store, {
           }
           return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
+        if (method === 'POST' && path === '/api/leads') queueScores([result[1].id]);
+        if (importing && input.commit === true && gemini) {
+          queueScores(result[1].results.filter(row => row.status === 'imported').map(row => row.id));
+        }
         return send(...result);
       }
       const file = publicFiles.get(path);

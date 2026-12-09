@@ -99,9 +99,9 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   await req('recoveries/' + legacyPaid.id, { method: 'PATCH', data: legacyPaid });
   const { id } = await req('leads', { user: 3, method: 'POST', data: { name: 'Artista fictício', estimate: 50000 }, status: 201 });
   const path = 'leads/' + id;
-  const duplicate = await req('leads', { user: 2, method: 'POST', data: { name: 'Artísta fictício', force: true }, status: 409 });
-  assert.equal(duplicate.code, 'duplicate_lead');
-  assert.equal(duplicate.existing, undefined);
+  const partnerDuplicate = await req('leads', { user: 2, method: 'POST', data: { name: 'Artísta fictício', force: true }, status: 409 });
+  assert.equal(partnerDuplicate.code, 'duplicate_lead');
+  assert.equal(partnerDuplicate.existing, undefined);
   const adminWarning = await req('leads', { method: 'POST', data: { name: 'Artísta fictício', rep: 2 }, status: 409 });
   assert.equal(adminWarning.existing.id, id);
   await req(path, { user: 2, status: 404 });
@@ -179,7 +179,7 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
     { limited: true, artist: 'Artista reatribuído', amount: 10000, commission: 850, rate: 850 },
     { limited: true, artist: 'Artista reatribuído', amount: 20000, commission: 1700, rate: 850 },
   ]);
-  assert.equal(signingRep.commissionTotals.paid, 103750);
+  assert.equal(signingRep.commissionTotals.paid, 102550);
   await req('recoveries/' + newRecovery, { method: 'PATCH', data: { ...paid, paid_on: '2024-03-01' } });
   assert.equal((await req(path)).lead.stage, 'recovered');
   await req('recoveries/' + forecast, { method: 'PATCH', data: { ...paid, amount: 500000, paid_on: '2024-03-01' } });

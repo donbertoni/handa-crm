@@ -9,7 +9,10 @@ const sources = ['50 Targets Brasil', '50 Targets Emergentes Brasil'];
 const key = value => normalizeSearch(String(value ?? '')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const text = value => typeof value === 'string' && value.trim() ? value.trim() : null;
 const verified = (row, field) => publicUrl(row[field + '_source_url']) ? row[field] : null;
-const metric = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+function metric(value) {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 const potential = { high: 'high', alto: 'high', medium: 'medium', medio: 'medium', low: 'low', baixo: 'low' };
 
 function enrichment(row) {

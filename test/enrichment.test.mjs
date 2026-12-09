@@ -10,7 +10,7 @@ test('enrichment matches source and rank, preserves edits, and is idempotent', a
     VALUES ('Água Viva','', 'edited@example.test', '', '', '', '', '', '', '50 Targets Brasil', 1, 'João editou', 'new', 'A', 'Tier 3')`);
   const row = { name: 'Agua-Viva', pdf_group_niche: 'Tier 3 · MPB', business_email: 'source@example.test',
     business_email_source_url: 'https://example.test', booking_phone: '123', booking_phone_source_url: 'https://example.test',
-    youtube_total_views: 400, youtube_total_views_source_url: 'https://youtube.com/example',
+    youtube_total_views: '400', youtube_total_views_source_url: 'https://youtube.com/example',
     youtube_url: 'https://youtube.com/example', youtube_url_source_url: 'https://youtube.com/example',
     spotify_monthly_listeners: 1234, verification_notes: 'Source note' };
   const data = [[row], []];

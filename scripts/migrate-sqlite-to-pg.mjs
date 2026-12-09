@@ -5,13 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { openPostgres } from '../src/postgres.mjs';
 import { currentRole, enrichmentFields, spreadsheetRankFromNotes } from '../src/domain.mjs';
+import { icpLeadTypes } from '../src/icp.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale'],
   settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
-    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin', ...enrichmentFields],
+    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin', ...enrichmentFields, ...Object.keys(icpLeadTypes)],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
 };
@@ -20,7 +21,7 @@ const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice
 const optionalFields = new Map([
   ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
-  ...enrichmentFields.map(field => ['leads.' + field, null]),
+  ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),
 ]);
 
 export async function snapshot(db, { columnsByTable = {} } = {}) {

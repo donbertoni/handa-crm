@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { setTimeout } from 'node:timers/promises';
+import { test } from 'node:test';
+import { createApp } from '../server.mjs';
+import { hashPassword } from '../src/auth.mjs';
+import { openDb } from '../src/db.mjs';
+import { createGemini, initialWeights, scoringSignal } from '../src/icp.mjs';
+
+test('Gemini sees only allowlisted ICP signals, never identifiable data', async () => {
+  const pii = 'private-name@example.test';
+  const lead = { name: pii, email: pii, phone: pii, instagram_url: pii, notes: pii, contracts: pii,
+    country: pii, genre: pii, stage: pii, us_audience: pii, us_potential: pii,
+    tier: 'A', youtube_views: 100000, us_listeners: 1000, spreadsheet_rank: 'Tier 2' };
+  const gemini = createGemini({ key: 'test', request: async (_url, options) => {
+    assert.ok(!options.body.includes(pii));
+    const payload = JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+    assert.equal(payload.signals.youtubeViews, 100000);
+    assert.equal(payload.signals.usListeners, 1000);
+    assert.equal(payload.signals.country, null);
+    assert.equal(payload.signals.genre, null);
+    assert.deepEqual(payload.weights, initialWeights);
+    return Response.json({ candidates: [{ content: { parts: [{ text: '{"score":72,"reasons":["streaming"]}' }] } }] });
+  } });
+  assert.deepEqual(await gemini.score(scoringSignal(lead), initialWeights), { score: 72, reasons: ['streaming'] });
+});
+
+test('scoring is nonblocking and reviewers alone can propose, reject and approve weights', async t => {
+  const db = openDb(':memory:');
+  const password = 'local test password';
+  const hash = hashPassword(password);
+  db.prepare("UPDATE users SET email = 'admin@example.test', password_hash = ?, active = 1, must_change = 0 WHERE id = 1").run(hash);
+  const insertUser = db.prepare('INSERT INTO users (name, email, password_hash, role, active, must_change) VALUES (?, ?, ?, ?, 1, 0)');
+  insertUser.run('Reviewer', 'gestor@example.test', hash, 'gestor');
+  insertUser.run('Partner', 'partner@example.test', hash, 'partner');
+  const insertLead = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, us_potential)
+    VALUES ('private-name', '', 'private@example.test', '', '', '', '', '', '', '', 3, '', ?, ?) RETURNING id`);
+  for (let i = 0; i < 6; i++) {
+    const { id } = insertLead.get(i < 3 ? 'signed' : 'lost', i < 3 ? 'high' : null);
+    if (i < 3) db.prepare("INSERT INTO recoveries (lead, rep, amount, recovered, status, rate) VALUES (?, 3, 20000, '2026-01-01', 'paid', 800)").run(id);
+  }
+  let finishScore;
+  const scoreResult = new Promise(resolve => { finishScore = resolve; });
+  const changed = { ...initialWeights, usAudience: 35, streaming: 20 };
+  const gemini = { model: 'mock-flash', score: () => scoreResult, suggest: async (outcomes, weights) => {
+    assert.deepEqual(weights, initialWeights);
+    assert.deepEqual(outcomes, { usAudience: { high: { closed: 3, signed: 3, recovered: 3, meanRecoveredUSD: 200 },
+      other: { closed: 3, signed: 0, recovered: 0, meanRecoveredUSD: 0 } } });
+    return { weights: changed, rationale: 'Aggregated outcomes only.' };
+  } };
+  const server = createApp(db, { gemini }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { finishScore({ score: 65, reasons: ['catalog'] }); await new Promise(resolve => server.close(resolve)); db.close(); });
+  async function req(path, method = 'GET', cookie, body, expected = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, path + ': ' + JSON.stringify(data));
+    return { data, cookie: response.headers.get('set-cookie')?.split(';')[0] };
+  }
+  const login = async role => (await req('login', 'POST', null, { email: role + '@example.test', password })).cookie;
+  const admin = await login('admin'), gestor = await login('gestor'), partner = await login('partner');
+  await req('icp', 'GET', partner, null, 403);
+  await req('icp/score', 'POST', partner, {}, 403);
+  const created = (await req('leads', 'POST', partner, { name: 'New artist', tier: 'A' }, 201)).data;
+  assert.equal((await req('leads/' + created.id, 'GET', partner)).data.lead.icp_score, null);
+  finishScore({ score: 65, reasons: ['catalog'] });
+  for (let i = 0; i < 20 && (await req('icp', 'GET', admin)).data.queued; i++) await setTimeout(10);
+  assert.equal((await req('leads/' + created.id, 'GET', partner)).data.lead.icp_score, 65);
+  const first = (await req('icp/proposals', 'POST', gestor, {}, 201)).data.id;
+  const pending = (await req('icp', 'GET', admin)).data;
+  assert.equal(pending.version, 0);
+  assert.deepEqual(pending.weights, initialWeights);
+  assert.equal(pending.proposals[0].status, 'pending');
+  await req('icp/proposals/' + first, 'PATCH', partner, { decision: 'approve' }, 403);
+  await req('icp/proposals/' + first, 'PATCH', admin, { decision: 'reject' });
+  assert.equal((await req('icp', 'GET', admin)).data.version, 0);
+  const second = (await req('icp/proposals', 'POST', admin, {}, 201)).data.id;
+  await req('icp/proposals/' + second, 'PATCH', gestor, { decision: 'approve' });
+  const approved = (await req('icp', 'GET', admin)).data;
+  assert.equal(approved.version, second);
+  assert.deepEqual(approved.weights, changed);
+  assert.deepEqual(approved.proposals.map(row => row.status), ['approved', 'rejected']);
+});
