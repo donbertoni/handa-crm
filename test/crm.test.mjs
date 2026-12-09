@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createApp } from '../server.mjs';
+import { hashPassword } from '../src/auth.mjs';
 import { openDb, viewLead } from '../src/db.mjs';
 import { commission, formatDateEntry, parseDateEntry, parseUSD, stages } from '../src/domain.mjs';
 import { importLeads } from '../src/import-leads.mjs';
@@ -36,23 +37,35 @@ test('mostra datas com dia primeiro e converte para o formato da API', () => {
 
 test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t => {
   const db = openDb(':memory:');
+  const password = 'credencial de teste';
+  const accounts = [1, 2, 3].map(id => [id, 'perfil' + id + '@example.com']);
+  const configure = db.prepare('UPDATE users SET email = ?, active = 1, must_change = 0, password_hash = ? WHERE id = ?');
+  for (const [id, email] of accounts) configure.run(email, hashPassword(password), id);
   const server = createApp(db).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
     db.close();
   });
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const cookies = new Map();
+  for (const [id, email] of accounts) {
+    const response = await fetch(base + 'login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }) });
+    assert.equal(response.status, 200);
+    cookies.set(id, response.headers.get('set-cookie').split(';')[0]);
+  }
   async function req(path, { user = 1, method = 'GET', data, status = 200 } = {}) {
-    const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+    const response = await fetch(base + path, {
       method,
-      headers: { 'X-Demo-User': user, 'Content-Type': 'application/json' },
+      headers: { Cookie: cookies.get(user) ?? '', 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
     const json = await response.json();
     assert.equal(response.status, status, JSON.stringify(json));
     return json;
   }
-  await req('bootstrap', { user: 999, status: 403 });
+  await req('bootstrap', { user: 999, status: 401 });
   assert.equal((await req('users')).length, 4);
   const manager = await req('bootstrap');
   assert.equal(manager.rate, 1000);
@@ -66,6 +79,7 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   const { id } = await req('leads', { user: 3, method: 'POST', data: { name: 'Artista fictício', estimate: 50000 }, status: 201 });
   const path = 'leads/' + id;
   await req(path, { user: 2, status: 404 });
+  await req(path, { user: 2, method: 'PATCH', data: { next_contact: '2026-03-01' }, status: 404 });
   await req(path, { user: 3, method: 'PATCH', data: { rep: 2 }, status: 403 });
   await req('recoveries', { method: 'POST', data: { lead: id, amount: 1000 }, status: 400 });
   await req(path, { user: 3, method: 'PATCH', data: { stage: 'signed', artist: 'Nome de palco' } });
@@ -73,11 +87,15 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   const detail = await req(path);
   assert.equal(detail.lead.artist, 'Nome de palco');
   assert.deepEqual(detail.activity.map(a => a.body).slice(0, 2), ['Contrato conferido.', 'Prospecção → Contrato assinado']);
-  await req(path, { user: 3, method: 'PATCH', data: { stage: 'claim', ipi: '00123456789', society: 'UBC' } });
+  await req(path, { user: 3, method: 'PATCH', data: { next_contact: '2026-02-30' }, status: 400 });
+  await req(path, { user: 3, method: 'PATCH', data: { stage: 'claim', ipi: '00123456789', society: 'UBC',
+    next_contact: '2026-03-01', contact_note: 'Confirmar os documentos' } });
   const updated = (await req(path)).lead;
   assert.equal(updated.stage, 'claim');
   assert.equal(updated.ipi, '00123456789');
   assert.equal(updated.society, 'UBC');
+  assert.equal(updated.next_contact, '2026-03-01');
+  assert.equal(updated.contact_note, 'Confirmar os documentos');
   assert.equal(db.prepare('SELECT stage FROM leads WHERE id = ?').get(id).stage, 'signed');
   const payout = { lead: id, amount: 1_000_000, status: 'pending', recovered: '2024-02-01', due: '2024-03-01' };
   await req('recoveries', { method: 'POST', user: 3, data: payout, status: 403 });

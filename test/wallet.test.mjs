@@ -22,11 +22,10 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     Map.groupBy = undefined;
     Object.defineProperties(globalThis, {
       document: { configurable: true, value: { getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener) } },
-      localStorage: { configurable: true, value: { getItem: () => null } },
     });
     globalThis.fetch = async path => ({
       ok: true,
-      json: async () => path.endsWith('/users') ? [user] : {
+      json: async () => path.endsWith('/session') ? { user } : {
         user, leads: [], reps: [], rate: 1000,
         recoveries: [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
           due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' }],
@@ -44,11 +43,12 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Artista exemplo/);
     assert.match(node('main').innerHTML, /<th scope="col">Status<\/th>/);
     assert.match(node('main').innerHTML, /REF-001/);
+    assert.match(node('main').innerHTML, /Pendente · a receber/);
+    assert.match(node('main').innerHTML, /Previsto · estimativa/);
   } finally {
     Map.groupBy = original;
     globalThis.fetch = originalFetch;
     delete globalThis.document;
-    delete globalThis.localStorage;
     await rm(dir, { recursive: true, force: true });
   }
 });

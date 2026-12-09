@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead } from './src/db.mjs';
 import { hasSignedContract, normalizeSearch, stages, statuses } from './src/domain.mjs';
 
@@ -16,14 +17,6 @@ const publicFiles = new Map(Object.entries({
   '/icon-512.png': ['icon-512.png', 'image/png'],
 }));
 
-class HttpError extends Error {
-  constructor(status, message, details = {}) {
-    super(message);
-    this.status = status;
-    this.details = details;
-  }
-}
-
 const bad = message => { throw new HttpError(400, message); };
 const forbid = () => { throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.'); };
 const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); };
@@ -33,9 +26,9 @@ const brazilDay = new Intl.DateTimeFormat('en-CA', {
 });
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
-  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society'];
+  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note'];
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage'];
-const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva' };
+const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 
 function str(value, label, max = 250) {
   if (typeof value !== 'string' || value.trim().length > max) bad(label + ' inválido.');
@@ -103,7 +96,7 @@ function api(db, user, method, path, input) {
   if (is('GET', 'bootstrap')) {
     return {
       user,
-      reps: db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all(),
+      reps: manager ? db.prepare("SELECT id, name FROM users WHERE role = 'rep' ORDER BY id").all() : [],
       leads: (manager ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
         : db.prepare('SELECT * FROM leads WHERE rep = ? ORDER BY updated DESC, id DESC').all(user.id)).map(viewLead),
       recoveries: getRecoveries(db, user),
@@ -151,7 +144,8 @@ function api(db, user, method, path, input) {
         return next[field] == null ? null : integer(next[field], field === 'tracks' ? 1000000 : 1000000000000, 'Valor');
       }
       if (field === 'rep') return next.rep;
-      return str(next[field] ?? '', labels[field] ?? 'Campo', field === 'notes' ? 5000 : field === 'links' ? 2000 : 250);
+      if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
+      return str(next[field] ?? '', labels[field] ?? 'Campo', ['notes', 'contact_note'].includes(field) ? 5000 : field === 'links' ? 2000 : 250);
     });
     if (!values[0]) bad('Informe o nome civil do artista.');
     const email = values[leadFields.indexOf('email')];
@@ -188,6 +182,10 @@ function api(db, user, method, path, input) {
       }
       const savedNotes = values[leadFields.indexOf('notes')];
       if (savedNotes && savedNotes !== old?.notes) log(id, savedNotes);
+      const nextContact = values[leadFields.indexOf('next_contact')];
+      if (nextContact !== (old?.next_contact ?? null)) {
+        log(id, nextContact ? 'Próximo contato agendado para ' + nextContact.split('-').reverse().join('/') + '.' : 'Próximo contato removido.');
+      }
       return { id };
     });
   }
@@ -237,24 +235,44 @@ function api(db, user, method, path, input) {
 }
 
 export function createApp(db) {
+  const login = createLogin(db);
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
   return createServer(async (req, res) => {
-    const send = (status, data) => {
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    const send = (status, data, cookie) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+        ...(cookie ? { 'Set-Cookie': cookie } : {}) });
       res.end(JSON.stringify(data));
     };
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
       const { method } = req;
-      if (path === '/api/users' && method === 'GET') {
-        return send(200, db.prepare('SELECT * FROM users ORDER BY id').all());
-      }
       if (path.startsWith('/api/')) {
-        const user = db.prepare('SELECT * FROM users WHERE id = ?').get(String(req.headers['x-demo-user'] ?? ''));
-        if (!user) throw new HttpError(403, 'Selecione um perfil de demonstração.');
-        const input = ['POST', 'PATCH'].includes(method) ? await body(req) : {};
+        const hasBody = ['POST', 'PATCH'].includes(method);
+        if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          throw new HttpError(415, 'Envie os dados em formato JSON.');
+        }
+        const input = hasBody ? await body(req) : {};
+        if (path === '/api/login' && method === 'POST') {
+          const result = await login(req, input);
+          return send(200, { user: result.user }, result.cookie);
+        }
+        const session = readSession(db, req);
+        if (path === '/api/logout' && method === 'POST') {
+          return send(200, {}, logout(db, req, session));
+        }
+        if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+        const { user } = session;
+        if (path === '/api/session' && method === 'GET') return send(200, { user });
+        if (path === '/api/change-password' && method === 'POST') {
+          const result = changeInitialPassword(db, req, user, input);
+          return send(200, { user: result.user }, result.cookie);
+        }
+        if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+        if (path === '/api/users' || path.startsWith('/api/users/')) {
+          return send(path === '/api/users' && method === 'POST' ? 201 : 200, manageUsers(db, user, method, path, input));
+        }
         return send(method === 'POST' ? 201 : 200, api(db, user, method, path, input));
       }
       const file = publicFiles.get(path);
@@ -272,5 +290,6 @@ export function createApp(db) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const port = Number(process.env.PORT ?? 3000);
   const db = openDb(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
+  bootstrapManager(db, process.env.HANDA_INITIAL_CREDENTIALS ?? resolve(homedir(), 'handa-private/initial-credentials.txt'), process.env.HANDA_MANAGER_EMAIL);
   createApp(db).listen(port, '0.0.0.0', () => console.log('Handa CRM em http://localhost:' + port));
 }

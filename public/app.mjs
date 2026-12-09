@@ -3,6 +3,7 @@ import { formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, 
 const q = id => document.getElementById(id);
 const main = q('main');
 const dialog = q('dialog');
+const auth = q('auth');
 const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD' });
 const number = new Intl.NumberFormat('pt-BR');
 const dateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' });
@@ -14,7 +15,7 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
-const state = { user: Number(localStorage.getItem('handa-demo-user')) || 1, page: '', search: '', stage: '', rep: '' };
+const state = { page: '', search: '', stage: '', rep: '' };
 
 const paths = {
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -22,6 +23,7 @@ const paths = {
   leads: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   wallet: '<path d="M20 8V6a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h14a1 1 0 0 1 1 1v6a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V7"/><path d="M21 13h-5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.7 2.5-2 .9-2.4-.7-2 3.5 1.9 1.7v2.2l-1.9 1.7 2 3.5 2.4-.7 2 .9L9 21h6l.7-2.5 2-.9 2.4.7 2-3.5-1.9-1.7v-2.2l1.9-1.7-2-3.5-2.4.7-2-.9L15 3z"/>',
+  users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -44,15 +46,17 @@ const stat = (label, value, caption, glyph) => `<article class="metric"><div cla
 const addLead = () => `<button class="primary" data-action="new">${icon('plus')} Cadastrar artista</button>`;
 const artistCount = count => number.format(count) + (count === 1 ? ' artista' : ' artistas');
 
-async function api(path, method = 'GET', body, user = state.user) {
+async function api(path, method = 'GET', body) {
   const response = await fetch('/api/' + path, {
-    method, headers: { 'X-Demo-User': user, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    method, headers: body ? { 'Content-Type': 'application/json' } : {},
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const data = await response.json();
   if (!response.ok) {
     const error = new Error(data.error || 'Não foi possível concluir a ação.');
+    error.status = response.status;
     if (response.status === 409 && data.existing) error.existing = data.existing;
+    if (response.status === 401 && state.data) showAuth(null, 'Sua sessão expirou. Entre novamente.');
     throw error;
   }
   return data;
@@ -60,7 +64,7 @@ async function api(path, method = 'GET', body, user = state.user) {
 
 function pages() {
   return isManager() ? [
-    ['dashboard', 'Visão geral'], ['funnel', 'Funil'], ['leads', 'Leads'], ['wallet', 'Recebimentos'], ['settings', 'Configurações'],
+    ['dashboard', 'Visão geral'], ['funnel', 'Funil'], ['leads', 'Leads'], ['wallet', 'Recebimentos'], ['settings', 'Configurações'], ['users', 'Usuários'],
   ] : [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['wallet', 'Meus ganhos']];
 }
 
@@ -70,8 +74,10 @@ function render() {
   q('nav').innerHTML = tabs.map(([id, label]) => `<button class="nav-button ${id === state.page ? 'active' : ''}" data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}>${icon(id)}<span>${label}</span></button>`).join('');
   q('breadcrumb').textContent = Object.fromEntries(tabs)[state.page];
   q('avatar').textContent = initials(state.data.user.name);
+  q('account-name').textContent = state.data.user.name;
+  q('account-role').textContent = state.data.user.role === 'manager' ? 'Gerente' : 'Representante';
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, settings })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, leads, wallet, settings, users })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = '<p class="form-error" role="alert">Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.</p>';
@@ -94,6 +100,7 @@ function dashboard() {
       ${stat('Contratos assinados', number.format(signed), 'Leads com contrato ou em etapa posterior', 'check')}
       ${stat('Taxa de conversão', conversion, 'Contratos assinados / total de leads', 'trend')}
     </div>
+    ${followUps()}
     <div class="grid overview">
       <section class="panel"><div class="panel-heading"><div><h2>Leads por etapa</h2><p>Distribuição em todo o funil comercial.</p></div><button class="secondary" data-page="funnel">Ver funil ${icon('arrow')}</button></div>
       <div class="bars">${stages.map(([stage, label]) => {
@@ -124,9 +131,21 @@ function matching(board = false) {
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep));
 }
 
+function followUps() {
+  const today = localCalendarDay();
+  const contacts = state.data.leads.filter(lead => lead.next_contact)
+    .sort((a, b) => a.next_contact.localeCompare(b.next_contact) || a.id - b.id);
+  return `<section class="panel follow-ups"><div class="panel-heading"><div><h2>Próximos contatos</h2><p>Lembretes dos artistas com data agendada, começando pelos atrasados.</p></div></div>
+    ${contacts.length ? `<ul class="due-list">${contacts.map(lead => `<li>${icon('calendar')} <span>
+      <button class="text-button" data-action="detail" data-id="${lead.id}">${e(lead.artist || lead.name)}</button>
+      ${lead.contact_note ? `<small>${e(lead.contact_note)}</small>` : ''}</span>
+      <b>${date(lead.next_contact)} ${lead.next_contact < today ? '<span class="pill stage-lost">Atrasado</span>' : ''}</b>
+    </li>`).join('')}</ul>` : empty('Nenhum próximo contato agendado. Abra um artista e edite a data para criar um lembrete.')}</section>`;
+}
+
 function leads() {
   return title('Relacionamento', isManager() ? 'Leads' : 'Meus leads', 'Organize os contatos e acompanhe o histórico de cada artista.', addLead()) +
-    filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
+    (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
 }
 
 function leadResults() {
@@ -139,7 +158,7 @@ function leadResults() {
 
 function funnel() {
   return title('Relacionamento', isManager() ? 'Funil comercial' : 'Meu funil', 'Acompanhe cada artista da prospecção ao pagamento da comissão.', addLead()) +
-    filters(true) + `<div class="board" id="results" tabindex="0" aria-label="Etapas do funil">${boardResults()}</div>`;
+    (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="Etapas do funil">${boardResults()}</div>`;
 }
 
 function boardResults() {
@@ -159,9 +178,10 @@ function wallet() {
   const { recoveries, leads, rate } = state.data;
   const sum = status => recoveries.filter(r => r.status === status).reduce((total, r) => total + r.commission, 0);
   const today = localCalendarDay();
-  const unpaid = recoveries.filter(r => r.status !== 'paid' && r.due);
-  const upcoming = unpaid.filter(r => r.due >= today);
-  const overdue = unpaid.filter(r => r.due < today);
+  const pending = recoveries.filter(r => r.status === 'pending' && r.due);
+  const upcoming = pending.filter(r => r.due >= today);
+  const overdue = pending.filter(r => r.due < today);
+  const expected = recoveries.filter(r => r.status === 'expected' && r.due);
   const groups = new Map();
   for (const row of recoveries) {
     if (!groups.has(row.lead)) groups.set(row.lead, []);
@@ -195,8 +215,11 @@ function wallet() {
       ${recoveries.length ? `<table class="earnings-table${manager ? ' earnings-manager' : ''}" role="table"><thead><tr>${columns.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>` :
         empty(manager ? 'Nenhum recebimento registrado.' : 'Você ainda não tem comissões registradas. ' + commissionNote)}
     </section><section class="panel"><div class="panel-heading"><div><h2>Próximos vencimentos</h2><p>Datas informadas no CRM, sem calendário fixo.</p></div></div>
-      ${dueList(upcoming, 'Nenhum vencimento próximo.')}
-      ${overdue.length ? `<h3 class="overdue-title">Vencidos</h3>${dueList(overdue, '')}` : ''}
+      <h3 class="due-heading">Pendente · a receber</h3>
+      ${dueList(upcoming, 'Nenhum pagamento pendente a vencer.')}
+      ${overdue.length ? `<h3 class="overdue-title">Pendentes vencidos</h3>${dueList(overdue, '')}` : ''}
+      <h3 class="due-heading">Previsto · estimativa</h3>
+      ${dueList(expected, 'Nenhuma estimativa com data prevista.')}
     </section></div>`;
 }
 
@@ -206,6 +229,58 @@ function settings() {
       <form data-form="settings" novalidate><label class="field">Percentual (%)<input name="rate" type="number" min="0" max="100" step="0.01" required value="${state.data.rate / 100}"></label>
       <button class="primary">Salvar configuração</button><p class="form-error" role="alert"></p></form>
     </section>`;
+}
+
+function showAuth(user = null, message = '') {
+  if (dialog.open) dialog.close();
+  Object.assign(state, { data: null, users: null, page: '', search: '', stage: '', rep: '' });
+  main.innerHTML = '';
+  q('workspace').hidden = true;
+  auth.hidden = false;
+  auth.innerHTML = `<section class="panel auth-card"><div class="brand"><img src="/icon-192.png" width="40" height="40" alt=""><span><b>Handa<span class="brand-dot">.</span></b><small>CRM · América Latina</small></span></div>
+    <h1>${user ? 'Defina sua senha' : 'Entre no Handa CRM'}</h1>
+    <p>${user ? 'Olá, ' + e(user.name) + '. Troque a senha temporária para continuar.' : 'Use o e-mail e a senha da sua conta.'}</p>
+    <form data-form="${user ? 'change-password' : 'login'}" novalidate>
+    ${user ? field('password', 'Nova senha (12 caracteres ou mais)', '', 'password', 'autocomplete="new-password"')
+      : field('email', 'E-mail', '', 'email', 'autocomplete="username"') + field('password', 'Senha', '', 'password', 'autocomplete="current-password"')}
+    <button class="primary">${user ? 'Salvar nova senha' : 'Entrar'}</button>
+    ${user ? '<button type="button" class="secondary" data-action="logout">Sair</button>' : ''}
+    <p class="form-error" role="alert">${e(message)}</p></form></section>`;
+}
+
+async function enter(user) {
+  if (user.must_change) return showAuth(user);
+  await refresh();
+  auth.hidden = true;
+  auth.innerHTML = '';
+  q('workspace').hidden = false;
+}
+
+async function loadUsers() {
+  state.users = await api('users');
+}
+
+function users() {
+  return title('Administração', 'Usuários', 'Crie contas, desative acessos e gere senhas temporárias.', '<button class="primary" data-action="new-user">Criar usuário</button>') +
+    `<section class="panel"><div class="table-wrap"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Acesso</th><th>Ações</th></tr></thead>
+    <tbody>${(state.users ?? []).map(user => `<tr><td>${e(user.name)}</td><td>${e(user.email || '—')}</td><td>${user.role === 'manager' ? 'Gerente' : 'Representante'}</td>
+    <td>${user.active ? (user.must_change ? 'Senha temporária' : 'Ativo') : 'Inativo'}</td><td>${user.id === state.data.user.id ? 'Sua conta' :
+      `<div class="user-actions"><button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? 'Redefinir senha' : 'Ativar acesso'}</button>
+        ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">Desativar</button>` : ''}</div>`}</td></tr>`).join('')}</tbody></table></div></section>`;
+}
+
+function userForm(user) {
+  showDialog(user ? 'Gerar senha temporária' : 'Criar usuário', `<form class="dialog-form" data-form="${user ? 'reset-user' : 'new-user'}" data-id="${user?.id ?? ''}" novalidate>
+    <div class="form-content"><div class="form-grid">
+    ${user ? '' : field('name', 'Nome completo *', '', 'text', 'maxlength="250"')}
+    ${field('email', 'E-mail da conta *', user?.email, 'email', 'maxlength="254"')}
+    ${user ? '' : select('role', 'Perfil', [['rep', 'Representante'], ['manager', 'Gerente']], 'rep')}
+    </div></div>${actions(user ? 'Gerar senha' : 'Criar usuário')}</form>`);
+}
+
+function temporaryPassword(result) {
+  showDialog('Senha temporária gerada', `<p>Compartilhe esta senha por um canal privado com <strong>${e(result.user.email)}</strong>. Ela não será exibida novamente e deve ser trocada no primeiro acesso.</p>
+    ${field('temporary', 'Senha temporária', result.temporaryPassword, 'text', 'readonly autocomplete="off"')}`);
 }
 
 function showDialog(label, content) {
@@ -243,6 +318,8 @@ function leadForm(lead = {}) {
     ${amountField('estimate', 'Estimativa da Handa (US$)', lead.estimate)}
     ${field('source', 'Origem do lead', lead.source, 'text', 'maxlength="250"')}
     ${select('stage', 'Etapa', stages, lead.stage || 'prospecting')}
+    ${dateField('next_contact', 'Próximo contato', lead.next_contact)}
+    ${textarea('contact_note', 'Nota do próximo contato', lead.contact_note, 5000)}
     ${textarea('links', 'Plataformas / links (Spotify, catálogo etc.)', lead.links, 2000)}
     ${textarea('notes', 'Notas', lead.notes, 5000)}
   </div></details></div>${actions('Salvar artista')}</form>`);
@@ -283,6 +360,7 @@ async function showDetail(id) {
     ['Estimativa da Handa', money(lead.estimate)], ['Origem', e(lead.source)], ['Cadastrado em', at(lead.created)],
     ['Atualizado em', at(lead.updated)], ['Plataformas / links', linkList(lead.links)], ['Notas', e(lead.notes)]];
   if (lead.legacyStage) pairs.push(['Etapa antes da migração', e(lead.legacyStage)]);
+  pairs.push(['Próximo contato', date(lead.next_contact)], ['Nota do próximo contato', e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${stageBadge(lead.stage)} <button class="secondary" data-action="edit" data-id="${id}">Editar lead</button>
     ${isManager() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} Registrar recebimento</button>` : ''}
@@ -325,25 +403,7 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', async event => {
   const target = event.target;
-  if (target.id === 'profile') {
-    const before = state.user;
-    state.user = Number(target.value);
-    target.disabled = true;
-    try {
-      const data = await api('bootstrap');
-      state.data = data;
-      localStorage.setItem('handa-demo-user', String(state.user));
-      Object.assign(state, { page: '', search: '', stage: '', rep: '' });
-      if (dialog.open) dialog.close();
-      render();
-    } catch (error) {
-      state.user = before;
-      target.value = before;
-      toast(error.message);
-    } finally {
-      target.disabled = false;
-    }
-  } else if (target.id === 'stage-filter' || target.id === 'rep-filter') {
+  if (target.id === 'stage-filter' || target.id === 'rep-filter') {
     state[target.id === 'stage-filter' ? 'stage' : 'rep'] = target.value;
     refreshResults();
   } else if (target.name === 'status' && target.form?.dataset.form === 'recovery') {
@@ -368,6 +428,14 @@ document.addEventListener('click', async event => {
   if (button.classList.contains('brand') || button.dataset.page) {
     event.preventDefault();
     if (!state.data) return;
+    if (button.dataset.page === 'users') {
+      try {
+        await loadUsers();
+      } catch (error) {
+        toast(error.message);
+        return;
+      }
+    }
     state.page = button.dataset.page || '';
     render();
     main.focus({ preventScroll: true });
@@ -375,6 +443,18 @@ document.addEventListener('click', async event => {
   }
   const { action, id, lead } = button.dataset;
   try {
+    if (action === 'logout') {
+      await api('logout', 'POST', {});
+      showAuth();
+    }
+    if (action === 'new-user') userForm();
+    if (action === 'reset-user') userForm(state.users.find(user => user.id === Number(id)));
+    if (action === 'disable-user' && confirm('Desativar o acesso deste usuário?')) {
+      await api('users/' + id, 'PATCH', { active: false });
+      await loadUsers();
+      render();
+      toast('Acesso desativado.');
+    }
     if (action === 'close') dialog.close();
     if (action === 'new') leadForm();
     if (action === 'detail') await showDetail(id);
@@ -402,10 +482,24 @@ document.addEventListener('submit', async event => {
   const data = Object.fromEntries(new FormData(form));
   const { form: key, id } = form.dataset;
   try {
+    if (key === 'login' || key === 'change-password') {
+      const { user } = await api(key, 'POST', data);
+      await enter(user);
+      return;
+    }
+    if (key === 'new-user' || key === 'reset-user') {
+      const path = key === 'new-user' ? 'users' : 'users/' + id + '/reset-password';
+      const result = await api(path, 'POST', data);
+      temporaryPassword(result);
+      await loadUsers();
+      render();
+      return;
+    }
     if (key === 'lead') {
       if (form.elements.tracks.validity.badInput) throw new Error('Informe um número inteiro de faixas.');
       data.tracks = data.tracks === '' ? null : Number(data.tracks);
       data.estimate = parseUSD(data.estimate);
+      data.next_contact = parseDateEntry(data.next_contact);
       if ('rep' in data) data.rep = Number(data.rep);
       const save = payload => api(id ? 'leads/' + id : 'leads', id ? 'PATCH' : 'POST', payload);
       try {
@@ -445,11 +539,8 @@ document.addEventListener('submit', async event => {
 });
 
 try {
-  const users = await api('users');
-  if (!users.some(user => user.id === state.user)) state.user = users[0].id;
-  q('profile').innerHTML = options(users.map(user => [user.id, user.name + ' · ' + (user.role === 'manager' ? 'Gerente' : 'Representante')]), state.user);
-  await refresh();
+  const { user } = await api('session');
+  await enter(user);
 } catch (error) {
-  main.removeAttribute('aria-busy');
-  main.innerHTML = `<p class="form-error">${e(error.message)}</p>`;
+  showAuth(null, error.status === 401 ? '' : error.message);
 }

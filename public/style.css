@@ -18,6 +18,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
+[hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; }
 button, select { cursor: pointer; }
 :disabled { cursor: not-allowed; opacity: .6; }
@@ -56,7 +57,15 @@ nav { display: grid; gap: 5px; }
 .profile { display: inline-flex; align-items: center; gap: 10px; padding: 4px 6px; }
 .profile-label { display: grid; gap: 3px; }
 .profile small { font-size: 10px; font-weight: 600; margin-left: 4px; }
-.profile select { background: transparent; border: none; padding: 0; color: var(--text); font-size: 12px; font-weight: 660; }
+.profile-label { margin-right: 5px; }
+.profile-label small { margin-left: 0; }
+.user-actions { display: flex; gap: 7px; }
+.auth-screen { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+.auth-card { width: min(100%, 440px); padding: 24px; }
+.auth-card .brand { margin: 0 0 24px; }
+.auth-card h1 { font-size: 32px; }
+.auth-card p { margin-top: 10px; color: var(--text-muted); }
+.auth-card form { display: grid; gap: 12px; margin-top: 16px; }
 .avatar { display: inline-grid; place-items: center; width: 35px; height: 35px; flex: none; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 750; }
 main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) clamp(16px, 3vw, 40px) 36px; }
 .page-heading { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 18px; margin-bottom: 29px; }
@@ -156,6 +165,11 @@ tbody tr:hover { background: #fafbf9; }
 .due-list small { display: block; margin-top: 3px; }
 .due-list b { margin-left: auto; text-align: right; }
 .overdue-title { color: #972d37; padding: 7px 16px; }
+.due-heading { padding: 7px 16px; }
+.follow-ups { margin-bottom: 16px; }
+.follow-ups .due-list { max-height: 325px; overflow-y: auto; }
+.follow-ups .due-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.follow-ups .due-list li > b { white-space: nowrap; }
 .settings { max-width: 620px; padding: 20px; }
 .settings form { display: grid; justify-items: start; gap: 12px; margin-top: 15px; }
 dialog { color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); width: min(700px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; }

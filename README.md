@@ -14,20 +14,22 @@ npm run start
 
 Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para alterar o arquivo SQLite (padrão: `~/handa-data/handa.db`). Os dados fictícios são inseridos automaticamente na primeira execução.
 
+No primeiro início, o servidor gera as credenciais para João Bertoni em `~/handa-private/initial-credentials.txt`, acessível somente ao dono do arquivo. Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Não envie o arquivo por um canal público.
+
 ## Como testar a demonstração
 
-- Use o seletor de perfil para alternar entre João Bertoni (gerente) e três representantes. O gerente enxerga toda a operação; cada perfil de representante enxerga seus próprios leads e comissões.
+- Entre como João Bertoni para ver toda a operação e abrir **Usuários**. As três contas de exemplo começam inativas. Ative ou crie uma conta de representante com um e-mail próprio; esse usuário deve trocar a senha temporária no primeiro acesso.
 - Cadastre um artista com nome completo e, se disponíveis, nome artístico, IPI, sociedade de gestão coletiva e estimativa da Handa. Filtre a lista, mude a etapa no funil e abra o histórico para registrar uma nota.
 - No perfil de gerente, registre um recebimento para um lead com contrato assinado. A comissão padrão é de 10% sobre o valor recuperado para o artista: US$ 10.000 geram US$ 1.000 para o representante. O percentual e o representante são registrados na criação de cada recebimento. Mudanças posteriores nas configurações ou no lead não alteram o repasse existente.
-- Troque para o perfil do representante e abra **Meus ganhos** para ver comissões previstas, a receber, pagas e seus vencimentos. As datas informadas no CRM não representam um calendário oficial da Handa.
+- Entre na conta de representante e abra **Meus ganhos** para ver somente suas comissões previstas, a receber, pagas e seus vencimentos. As datas informadas no CRM não representam um calendário oficial da Handa. Em **Meus leads** e **Meu funil**, confira os próximos contatos agendados.
 
 O funil segue as etapas da pesquisa, de **Prospecção** a **Comissão paga**. A opção **Perdido** continua disponível. Leads do funil antigo que ainda não tinham contrato aparecem em **Prospecção**, sem presumir que a verificação ou os splits foram confirmados. A etapa antiga fica visível no detalhe até a primeira mudança no novo funil, que a registra no histórico.
 
-O protótipo não possui autenticação: o seletor simula perfis e não protege informações confidenciais. Não inclua dados reais. A demonstração usa um banco compartilhado por instância. A interface pode ser instalada pelo navegador quando servida em HTTPS ou localhost; não funciona offline. Não há integração com a Handa ou com sistemas de pagamento.
+As permissões são verificadas no servidor. Use HTTPS fora do localhost para proteger as credenciais e a sessão. A interface pode ser instalada pelo navegador quando servida em HTTPS ou localhost; não funciona offline. Não há integração com a Handa ou com sistemas de pagamento.
 
 ## Importação privada de planilhas
 
-O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado que não esteja sendo servido pela demonstração:
+O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado autorizado:
 
 ```sh
 python3 src/import-prospeccao.py --database /caminho/privado/handa.db brasil.pdf emergentes.pdf

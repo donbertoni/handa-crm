@@ -1,0 +1,178 @@
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { promisify } from 'node:util';
+
+const derive = promisify(scrypt);
+const hour = 60 * 60 * 1000;
+const lifetime = 12 * hour;
+const cookieName = 'handa_session';
+const publicFields = 'id, name, email, role, active, must_change';
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const digest = value => createHash('sha256').update(value).digest('hex');
+const temporary = () => randomBytes(18).toString('base64url');
+
+export class HttpError extends Error {
+  constructor(status, message, details = {}) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export function normalizeEmail(value) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!emailPattern.test(email) || email.length > 254) throw new HttpError(400, 'Informe um endereço de e-mail válido.');
+  return email;
+}
+
+export function hashPassword(password) {
+  const salt = randomBytes(16).toString('hex');
+  return salt + ':' + scryptSync(password, salt, 64).toString('hex');
+}
+
+const fallbackSalt = randomBytes(16).toString('hex');
+async function verifyPassword(password, stored) {
+  const [salt, hash] = stored ? stored.split(':') : [fallbackSalt, '00'.repeat(64)];
+  const key = await derive(password, salt, 64);
+  return timingSafeEqual(key, Buffer.from(hash, 'hex')) && Boolean(stored);
+}
+
+function sessionCookie(req, value, age) {
+  const https = req.socket.encrypted || req.headers['x-forwarded-proto']?.split(',')[0].trim() === 'https';
+  return cookieName + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + age + (https ? '; Secure' : '');
+}
+
+function cookieToken(req) {
+  return req.headers.cookie?.split(';').map(item => item.trim()).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+}
+
+const readUser = (db, id) => db.prepare('SELECT ' + publicFields + ' FROM users WHERE id = ?').get(id);
+const revoke = (db, id) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+
+function issueSession(db, req, userId) {
+  const token = randomBytes(32).toString('base64url');
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(digest(token), userId, Date.now() + lifetime);
+  return sessionCookie(req, token, lifetime / 1000);
+}
+
+export function readSession(db, req) {
+  const token = cookieToken(req);
+  if (!token || !/^[a-zA-Z0-9_-]{43}$/.test(token)) return null;
+  const tokenHash = digest(token);
+  const user = db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change
+    FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`).get(tokenHash, Date.now());
+  return user ? { user, tokenHash } : null;
+}
+
+export function createLogin(db) {
+  const attempts = new Map();
+  const windowMs = 15 * 60 * 1000;
+  function count(key, limit, now) {
+    const current = attempts.get(key);
+    if (current?.count >= limit) throw new HttpError(429, 'Muitas tentativas. Aguarde 15 minutos e tente novamente.');
+    attempts.set(key, { count: (current?.count ?? 0) + 1, expires: current?.expires ?? now + windowMs });
+  }
+  return async (req, data) => {
+    const email = typeof data.email === 'string' ? data.email.trim().toLowerCase().slice(0, 254) : '';
+    const password = typeof data.password === 'string' && data.password.length <= 128 ? data.password : '';
+    const now = Date.now();
+    for (const [key, entry] of attempts) if (entry.expires <= now) attempts.delete(key);
+    const ip = req.socket.remoteAddress ?? '';
+    const accountKey = 'account:' + ip + ':' + email;
+    count('ip:' + ip, 50, now);
+    count(accountKey, 5, now);
+    const before = db.prepare('SELECT id, password_hash FROM users WHERE email = ? AND active = 1').get(email);
+    const ok = await verifyPassword(password, before?.password_hash);
+    const after = before && db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
+    if (!ok || !after) throw new HttpError(401, 'E-mail ou senha inválidos.');
+    attempts.delete(accountKey);
+    const source = attempts.get('ip:' + ip);
+    if (source) source.count--;
+    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
+    return { user: readUser(db, after.id), cookie: issueSession(db, req, after.id) };
+  };
+}
+
+export function logout(db, req, session) {
+  if (session) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.tokenHash);
+  return sessionCookie(req, '', 0);
+}
+
+export function changeInitialPassword(db, req, user, { password }) {
+  if (!user.must_change) throw new HttpError(409, 'A troca inicial de senha já foi concluída.');
+  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
+    throw new HttpError(400, 'Escolha uma senha com 12 a 128 caracteres.');
+  }
+  const old = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id).password_hash;
+  const [salt, hash] = old.split(':');
+  if (timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(hash, 'hex'))) {
+    throw new HttpError(400, 'A nova senha deve ser diferente da senha temporária.');
+  }
+  db.prepare('UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ?').run(hashPassword(password), user.id);
+  revoke(db, user.id);
+  return { user: readUser(db, user.id), cookie: issueSession(db, req, user.id) };
+}
+
+export function manageUsers(db, manager, method, path, input) {
+  if (manager.role !== 'manager') throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+  if (path === '/api/users' && method === 'GET') {
+    return db.prepare('SELECT ' + publicFields + ' FROM users ORDER BY name').all();
+  }
+  if (path === '/api/users' && method === 'POST') {
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
+    const email = normalizeEmail(input.email);
+    if (!['rep', 'manager'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
+    if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    const password = temporary();
+    const { lastInsertRowid } = db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)
+      VALUES (?, ?, ?, 1, ?, 1)`).run(name, email, input.role, hashPassword(password));
+    return { user: readUser(db, lastInsertRowid), temporaryPassword: password };
+  }
+  const match = path.match(/^\/api\/users\/([1-9]\d*)(?:\/(reset-password))?$/);
+  if (!match || !Number.isSafeInteger(Number(match[1]))) throw new HttpError(404, 'Usuário não encontrado.');
+  const target = readUser(db, Number(match[1]));
+  if (!target) throw new HttpError(404, 'Usuário não encontrado.');
+  if (target.id === manager.id) throw new HttpError(400, 'Não é possível alterar sua própria conta por aqui.');
+  if (!match[2] && method === 'PATCH' && input.active === false) {
+    db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(target.id);
+    revoke(db, target.id);
+    return { user: readUser(db, target.id) };
+  }
+  if (match[2] && method === 'POST') {
+    const email = normalizeEmail(input.email ?? target.email);
+    if (db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    const password = temporary();
+    db.prepare('UPDATE users SET email = ?, active = 1, password_hash = ?, must_change = 1 WHERE id = ?')
+      .run(email, hashPassword(password), target.id);
+    revoke(db, target.id);
+    return { user: readUser(db, target.id), temporaryPassword: password };
+  }
+  throw new HttpError(404, 'Ação de usuário não encontrada.');
+}
+
+export function bootstrapManager(db, path, requestedEmail = 'joao@handa.local') {
+  db.exec('BEGIN IMMEDIATE');
+  let written = false;
+  try {
+    const manager = db.prepare("SELECT id, password_hash FROM users WHERE role = 'manager' AND name = ?").get('João Bertoni');
+    if (!manager) throw new Error('Conta inicial do gerente não encontrada.');
+    if (!manager.password_hash) {
+      const email = normalizeEmail(requestedEmail);
+      const password = temporary();
+      db.prepare('UPDATE users SET email = ?, active = 1, password_hash = ?, must_change = 1 WHERE id = ?')
+        .run(email, hashPassword(password), manager.id);
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      writeFileSync(path, 'E-mail: ' + email + '\nSenha temporária: ' + password + '\n', { mode: 0o600, flag: 'wx' });
+      written = true;
+      chmodSync(path, 0o600);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    if (written) unlinkSync(path);
+    throw error;
+  }
+}

@@ -57,6 +57,7 @@ export function openDb(file) {
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
+    migrateUsers(db);
     migrateLeads(db);
     migrateRecoveries(db);
     if (!db.prepare('SELECT 1 FROM settings').get()) seed(db);
@@ -69,6 +70,23 @@ export function openDb(file) {
   return db;
 }
 
+function migrateUsers(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
+  const columns = { email: 'TEXT', password_hash: 'TEXT', active: 'INTEGER NOT NULL DEFAULT 0', must_change: 'INTEGER NOT NULL DEFAULT 1' };
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) db.exec('ALTER TABLE users ADD COLUMN ' + name + ' ' + definition);
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email);
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+  `);
+}
+
 function migrateRecoveries(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(recoveries)').all().map(column => column.name));
   if (!existing.has('paid_on')) db.exec('ALTER TABLE recoveries ADD COLUMN paid_on TEXT');
@@ -77,7 +95,8 @@ function migrateRecoveries(db) {
 
 function migrateLeads(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
-  const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT', is_demo: 'INTEGER NOT NULL DEFAULT 0' };
+  const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
+    is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''" };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }
@@ -97,7 +116,7 @@ function migrateLeads(db) {
 function seed(db) {
   db.exec(`
     INSERT INTO settings VALUES (1, 1000);
-    INSERT INTO users VALUES
+    INSERT INTO users (id, name, role) VALUES
       (1, 'João Bertoni', 'manager'), (2, 'Camila Torres', 'rep'),
       (3, 'Rafael Costa', 'rep'), (4, 'Valentina Rojas', 'rep');
   `);
