@@ -23,7 +23,10 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
       if (tier !== 'A' && tier !== 'B') throw new Error('Falta o mapeamento TIER A/B para ' + lead.source + (group ? ' / ' + group : '') + '.');
       return [tier, lead.id];
     });
-    const demo = db.prepare(`SELECT id FROM users WHERE role = 'rep' AND
+    const demo = db.prepare(`SELECT id, name,
+      email IS NULL AND active = 0 AND must_change = 1 AND password_hash IS NULL
+        AND NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = users.id) AS removable
+      FROM users WHERE role = 'rep' AND
       ((id = 2 AND name = 'Camila Torres') OR (id = 3 AND name = 'Rafael Costa') OR (id = 4 AND name = 'Valentina Rojas'))`).all();
     db.exec(`
       DELETE FROM recoveries WHERE lead IN (SELECT id FROM leads WHERE is_demo = 1);
@@ -31,14 +34,15 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
     `);
     const update = db.prepare("UPDATE leads SET tier = ?, stage = 'new', workflow_stage = 'prospecting', commission_rep = NULL WHERE id = ?");
     for (const args of tiers) update.run(...args);
-    for (const { id } of demo) {
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    for (const { id, removable } of demo) {
+      if (!removable) continue;
       db.prepare('DELETE FROM users WHERE id = ?').run(id);
     }
     const result = {
       leads: db.prepare('SELECT tier, workflow_stage AS stage, COUNT(*) AS total FROM leads GROUP BY tier, workflow_stage ORDER BY tier').all(),
       users: db.prepare('SELECT role, COUNT(*) AS total FROM users GROUP BY role ORDER BY role').all(),
       recoveries: db.prepare('SELECT COUNT(*) AS total FROM recoveries').get().total,
+      retainedDemoUsers: demo.filter(user => !user.removable).map(({ name }) => name),
     };
     db.exec('COMMIT');
     return result;

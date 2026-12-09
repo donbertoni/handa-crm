@@ -247,6 +247,7 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   importLeads(db, brasil, [{ name: 'Primeiro artista real', notes: 'Grupo / nicho: Tier 1 · Produtor' }]);
   importLeads(db, emerging, [{ name: 'Segundo artista real' }]);
   db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'signed' WHERE is_demo = 0");
+  db.exec("UPDATE users SET email = 'preservar@example.test', active = 1, must_change = 0, password_hash = 'teste' WHERE id = 2");
   db.exec("INSERT INTO sessions VALUES ('demo-session', 2, 99999)");
   assert.throws(() => resetProspection(db, { [brasil]: 'A' }, 1), /Falta o mapeamento/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leads WHERE is_demo = 1').get().n, 12);
@@ -254,8 +255,9 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   assert.deepEqual(result.leads.map(row => ({ ...row })), [
     { tier: 'A', stage: 'prospecting', total: 1 }, { tier: 'B', stage: 'prospecting', total: 1 },
   ]);
-  assert.deepEqual(result.users.map(row => ({ ...row })), [{ role: 'manager', total: 1 }]);
+  assert.deepEqual(result.users.map(row => ({ ...row })), [{ role: 'manager', total: 1 }, { role: 'rep', total: 1 }]);
+  assert.deepEqual(result.retainedDemoUsers, ['Camila Torres']);
   assert.equal(result.recoveries, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity').get().n, 2);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
 });
