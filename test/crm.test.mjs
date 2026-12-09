@@ -77,6 +77,9 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.ok(camila.leads.every(l => l.rep === 2));
   assert.ok(camila.recoveries.every(r => r.rep === 2));
   assert.ok(camila.recoveries.some(r => r.amount === 1_000_000 && r.commission === 100_000));
+  const legacyPaid = camila.recoveries.find(row => row.status === 'paid');
+  assert.equal(legacyPaid.paid_on, null);
+  await req('recoveries/' + legacyPaid.id, { method: 'PATCH', data: legacyPaid });
   const { id } = await req('leads', { user: 3, method: 'POST', data: { name: 'Artista fictício', estimate: 50000 }, status: 201 });
   const path = 'leads/' + id;
   await req(path, { user: 2, status: 404 });
@@ -196,7 +199,7 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
   assert.deepEqual(db.prepare('SELECT id, name, notes, estimate, rep, stage FROM leads ORDER BY id').all(), before);
   assert.deepEqual(db.prepare('SELECT * FROM activity ORDER BY id').all(), activity);
   assert.deepEqual(db.prepare('SELECT * FROM recoveries ORDER BY id').all().map(row => ({ ...row })),
-    recoveries.map(row => ({ ...row, paid_on: row.status === 'paid' ? row.due : null, payment_reference: null })));
+    recoveries.map(row => ({ ...row, paid_on: null, payment_reference: null })));
   assert.equal(db.prepare('SELECT rate FROM settings').get().rate, 1250);
   const lead = id => viewLead(db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
   assert.equal(lead(8).legacyStage, 'Proposta enviada');

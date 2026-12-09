@@ -203,7 +203,8 @@ function wallet() {
     `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [e(repName(row.rep))] : []), money(row.amount),
     `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`,
     date(row.recovered), date(row.due), statusBadge(row.status),
-    row.status === 'paid' ? date(row.paid_on) + (row.payment_reference ? `<small>Ref.: ${e(row.payment_reference)}</small>` : '') : '—',
+    row.status === 'paid' ? (row.paid_on ? date(row.paid_on) : 'Data não registrada') +
+      (row.payment_reference ? `<small>Ref.: ${e(row.payment_reference)}</small>` : '') : '—',
     ...(manager ? [`<button class="text-button" data-action="recovery" data-id="${row.id}">Editar</button>`] : []),
   ];
   const rows = [...groups.values()].map(group => group.map(row =>

@@ -28,7 +28,9 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
       json: async () => path.endsWith('/session') ? { user } : {
         user, leads: [], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
         recoveries: [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
-          due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' }],
+          due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' },
+        { id: 2, lead: 11, artist: 'Artista anterior', rep: 2, amount: 10000, recovered: '2024-02-01',
+          due: null, status: 'paid', rate: 1000, commission: 1000, paid_on: null }],
       },
     });
     await import(pathToFileURL(join(dir, 'app.mjs')));
@@ -43,6 +45,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Artista exemplo/);
     assert.match(node('main').innerHTML, /<th scope="col">Status<\/th>/);
     assert.match(node('main').innerHTML, /REF-001/);
+    assert.match(node('main').innerHTML, /Data não registrada/);
     assert.match(node('main').innerHTML, /Pendente · a receber/);
     assert.match(node('main').innerHTML, /Previsto · estimativa/);
   } finally {
