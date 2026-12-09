@@ -246,7 +246,8 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.equal(prompts.at(-1).classification, 'interested');
   assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
   const detail = await request(base, gestor, 200);
-  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'discarded');
+  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'superseded');
+  assert.ok(detail.events.some(row => row.draft === followUp.id && row.event === 'superseded'));
   assert.ok(detail.events.some(row => row.event === 'sent' && row.actor === 2));
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
 });
@@ -284,8 +285,12 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   assert.ok(logged.events.some(row => row.event === 'sent' && row.actor === 3));
   const followUp = await request(drafts, first, 201, { kind: 'follow_up', parent: key });
   await request(drafts + '/' + followUp.id, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
-  await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
-  assert.equal((await request(base, first, 200)).drafts.find(row => row.id === followUp.id).status, 'approved');
+  const reply = await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
+  const afterReply = await request(base, first, 200);
+  assert.equal(afterReply.drafts.find(row => row.id === followUp.id).status, 'superseded');
+  assert.ok(afterReply.events.some(row => row.draft === followUp.id && row.event === 'superseded' && row.actor === 3));
+  assert.deepEqual((await request('sdr/queue', gestor, 200)).map(row => row.id), [reply.id]);
+  await request(drafts + '/' + followUp.id, first, 409, { action: 'sent' }, 'PATCH');
   await request('leads/' + id, admin, 200, { rep: 4 }, 'PATCH');
   await request(base, first, 404);
   assert.equal((await request(base, second, 200)).drafts.length, 3);
@@ -300,7 +305,7 @@ test('SDR uses the official Handa offer and does not pass through invented model
       return { subject: 'Solução B2C', body: 'Oferecemos distribuição e otimização de catálogo.' };
     } },
   });
-  const { id } = await request('leads', admin, 201, { name: 'Fixture label', country: 'BR', segment: 'b2b', business_type: 'label' });
+  const { id } = await request('leads', admin, 201, { name: 'Fixture label', country: 'BR', segment: 'b2b', business_type: 'label', rep: 3 });
   await request(`sdr/leads/${id}/drafts`, admin, 201, { kind: 'first_contact' });
   const { drafts: [draft], events: [event] } = await request('sdr/leads/' + id, admin, 200);
   assert.doesNotMatch(draft.subject + draft.body, /b2b|b2c|distribuição|otimização/i);
@@ -320,8 +325,8 @@ test('SDR rejects overlapping generation and shares the Partner chat quota', asy
       return { body: 'Fixture' };
     } },
   });
-  const lead = async () => (await request('leads', first, 201, { name: 'Artist', country: 'BR' })).id;
-  const one = await lead(), two = await lead();
+  const lead = async name => (await request('leads', first, 201, { name, country: 'BR' })).id;
+  const one = await lead('Artist'), two = await lead('Other ensemble');
   const day = new Date().toISOString().slice(0, 10);
   db.prepare("INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (3, ?, ?, 299)").run('{"turns":["preserved"]}', day);
   const generate = (id, cookie, status) => request(`sdr/leads/${id}/drafts`, cookie, status, { kind: 'first_contact' });
@@ -336,7 +341,7 @@ test('SDR rejects overlapping generation and shares the Partner chat quota', asy
     await inFlight;
   }
   assert.equal(calls, 1);
-  assert.deepEqual(db.prepare('SELECT transcript, quota_used FROM bdr_chats WHERE owner = 3').get(),
+  assert.deepEqual({ ...db.prepare('SELECT transcript, quota_used FROM bdr_chats WHERE owner = 3').get() },
     { transcript: '{"turns":["preserved"]}', quota_used: 300 });
 });
 

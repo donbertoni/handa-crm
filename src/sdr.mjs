@@ -143,9 +143,10 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', {
         classification: data.classification, knowledgeVersion: handaKnowledgeVersion, instructionVersion: instruction.version,
       });
-      if (kind === 'reply' && partner == null) {
-        const canceled = await db.prepare("UPDATE sdr_drafts SET status = 'discarded' WHERE lead = ? AND kind = 'follow_up' AND status IN ('draft', 'approved') RETURNING id").all(id);
-        for (const row of canceled) await audit(db, row.id, actor, 'discard');
+      if (kind === 'reply') {
+        const superseded = await db.prepare(`UPDATE sdr_drafts SET status = 'superseded' WHERE lead = ?
+          AND kind IN ('first_contact', 'follow_up') AND status IN ('draft', 'approved') RETURNING id`).all(id);
+        for (const row of superseded) await audit(db, row.id, actor, 'superseded', { reply: key });
       }
       return { id: key };
     });

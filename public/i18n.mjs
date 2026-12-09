@@ -32,6 +32,7 @@ const messages = {
   "Aguardando aprovação": ["Pendiente de aprobación", "Awaiting approval"],
   "Rascunho aprovado": ["Borrador aprobado", "Draft approved"],
   "Rascunho descartado": ["Borrador descartado", "Draft discarded"],
+  "Rascunho substituído pela resposta": ["Borrador reemplazado por la respuesta", "Draft superseded by reply"],
   "Envio registrado": ["Envío registrado", "Send logged"],
   "Interessado": ["Interesado", "Interested"],
   "Agora não": ["Ahora no", "Not now"],

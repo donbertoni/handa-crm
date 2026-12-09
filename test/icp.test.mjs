@@ -9,7 +9,7 @@ import { assessment, createGemini, createLlm, icpFormulaVersion, initialWeights,
 
 test('Gemini SDR always receives the localized Handa knowledge before market guidance', async () => {
   const seen = [];
-  const gemini = createGemini({ key: 'test', request: async (_url, options) => {
+  const gemini = createGemini({ key: 'test', wait: async () => {}, request: async (_url, options) => {
     const { systemInstruction, contents } = JSON.parse(options.body);
     const payload = JSON.parse(contents[0].parts[0].text);
     seen.push([payload.language, systemInstruction.parts[0].text]);

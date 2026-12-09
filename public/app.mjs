@@ -372,7 +372,8 @@ function approvals() {
 }
 
 const draftKinds = { first_contact: 'Primeiro contato SDR', follow_up: 'Acompanhamento SDR', reply: 'Resposta SDR' };
-const draftStates = { draft: 'Aguardando aprovação', approved: 'Rascunho aprovado', discarded: 'Rascunho descartado', sent: 'Envio registrado' };
+const draftStates = { draft: 'Aguardando aprovação', approved: 'Rascunho aprovado', discarded: 'Rascunho descartado',
+  superseded: 'Rascunho substituído pela resposta', sent: 'Envio registrado' };
 const replyClasses = { interested: 'Interessado', not_now: 'Agora não', no: 'Não interessado' };
 const sdrBase = id => 'sdr/leads/' + id;
 const sdrError = '<p class="form-error" role="alert"></p>';
@@ -437,7 +438,7 @@ async function showSdr(id) {
       ${controls(row)}
       <details><summary>${t("Histórico SDR")}</summary><ul>${events.filter(event => event.draft === row.id).map(event =>
         `<li>${t(({ generated: 'Rascunho gerado', edit: 'Rascunho editado', approve: 'Rascunho aprovado', discard: 'Rascunho descartado',
-          sent: 'Envio registrado', reply_logged: 'Resposta registrada' })[event.event])} · ${e(at(event.at))}${event.actor ? ' · ' + e(event.actor_name ?? event.actor) : ''}</li>`).join('')}</ul></details></section>`).join('')}
+          superseded: 'Rascunho substituído pela resposta', sent: 'Envio registrado', reply_logged: 'Resposta registrada' })[event.event])} · ${e(at(event.at))}${event.actor ? ' · ' + e(event.actor_name ?? event.actor) : ''}</li>`).join('')}</ul></details></section>`).join('')}
     ${isManager() ? `<section class="document-item"><h3>${t("Contatos profissionais públicos")}</h3>
       <form data-form="sdr-public" data-id="${id}"><button class="secondary">${t("Consultar fontes oficiais")}</button>${sdrError}</form>
       ${contacts.map(row => `<div><p>${e(row.value)} · ${t("Publicado publicamente")} · ${e(date(row.listed_at.slice(0, 10)))}
