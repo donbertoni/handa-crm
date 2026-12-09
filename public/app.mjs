@@ -1,4 +1,4 @@
-import { canReview, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, commission, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, socialFields, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -45,6 +45,7 @@ const paths = {
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
+  icp: '<path d="m3 17 6-6 4 4 7-8m-5 0h5v5"/>',
   import: '<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
@@ -103,8 +104,8 @@ function pages() {
   return isManager() ? [
     ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
     ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
-    ['settings', t("Configurações")],
-    ...(isAdmin() ? [['import', t("Importar leads")], ['users', t("Usuários")]] : []),
+    ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")],
+    ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
   ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
 }
 
@@ -123,7 +124,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, users, import: importPage })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, icp: icpPage, users, import: importPage })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -169,15 +170,24 @@ function filters(board = false) {
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
     <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
+    ${board ? '' : `<select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
+      ['80', '80–100'], ['50', '50–100'], ['unscored', t("Sem pontuação")]], state.icpFilter ?? '')}</select>`}
     <span id="result-count" class="muted">${artistCount(matching(board).length)}</span>
   </div>`;
 }
 
+const currentIcpScore = lead => lead.icp_pending_revision ? null : lead.icp_score;
+
 function matching(board = false) {
   const query = normalizeSearch(state.search);
-  return state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
+  const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
-    (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank));
+    (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
+    (board || !state.icpFilter || (state.icpFilter === 'unscored' ? currentIcpScore(l) == null :
+      currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpFilter))));
+  if (!board && state.icpSort) rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
+    state.icpSort * (currentIcpScore(a) - currentIcpScore(b)));
+  return rows;
 }
 
 function followUps() {
@@ -200,8 +210,10 @@ function leads() {
 function leadResults() {
   const rows = matching();
   if (!rows.length) return empty(t("Nenhum lead encontrado."));
-  return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th><th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}<th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th><th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
+  <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
+  <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${icpBadge(l)}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -237,7 +249,7 @@ function boardResults() {
 function wallet() {
   const manager = isManager();
   const admin = isAdmin();
-  const { recoveries, leads, rate, commissionTotals } = state.data;
+  const { recoveries, leads, commissionTotals, handa_fee_pct: fee = 2000, partner_sourced_pct: sourced = 1000, handa_supplied_pct: supplied = 800 } = state.data;
   const recoveryHint = admin && !leads.some(lead => hasSignedContract(lead.stage))
     ? t("Disponível quando um lead chegar a Contrato assinado.") : '';
   const sum = status => commissionTotals[status];
@@ -252,11 +264,19 @@ function wallet() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const commissionNote = t("A comissão para novos recebimentos é de {rate}% do valor que a Handa recupera para o artista. O valor aparece quando um recebimento é registrado.", { rate: number.format(rate / 100) });
+  const commissionNote = t("A Handa cobra {fee}% do valor total recuperado. Desse valor total, você recebe {sourced}% se trouxe o lead ou {supplied}% se a Handa indicou o lead. A Handa fica com o restante da própria taxa.", {
+    fee: number.format(fee / 100), sourced: number.format(sourced / 100), supplied: number.format(supplied / 100),
+  });
+  const example = 1000000;
+  const feeAmount = commission(example, fee);
+  const splitExample = rate => ({
+    partner: 'US$ ' + amountFormat.format(commission(example, rate) / 100),
+    handa: 'US$ ' + amountFormat.format((feeAmount - commission(example, rate)) / 100),
+  });
   const columns = [t("Artista"), ...(manager ? [t("Comissão de")] : []), t("Valor recuperado / previsto"), t("Comissão"),
     t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(admin ? [t("Ações")] : [])];
   const rowCells = row => row.limited ? [
-    `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b>`, '—', '—', '—', '—',
+    `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`, '—', '—', '—', '—',
   ] : [
     `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [e(repName(row.rep))] : []), money(row.amount),
     `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`,
@@ -273,7 +293,10 @@ function wallet() {
     admin ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : manager ? t("Acompanhe os recebimentos e repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
     admin ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
       ${recoveryHint ? `<p id="recovery-entry-hint">${e(recoveryHint)}</p>` : ''}</div>` : '') +
-    (manager ? '' : `<aside class="commission-note">${icon('wallet')} <p><strong>${t("Como sua comissão funciona")}</strong>${commissionNote}</p></aside>`) +
+    (manager ? '' : `<aside class="commission-note">${icon('wallet')} <div><p><strong>${t("Como sua comissão funciona")}</strong>${e(commissionNote)}</p>
+      <p>${e(t("Exemplo: de {total} recuperados, a taxa da Handa é {fee}.", { total: 'US$ ' + amountFormat.format(example / 100), fee: 'US$ ' + amountFormat.format(feeAmount / 100) }))}</p>
+      <ul><li>${e(t("Lead trazido pelo Partner: {partner} para você, {handa} para a Handa.", splitExample(sourced)))}</li>
+      <li>${e(t("Lead indicado pela Handa: {partner} para você, {handa} para a Handa.", splitExample(supplied)))}</li></ul></div></aside>`) +
     (state.data.signedContracts?.length ? `<section class="panel signed-contracts"><div class="panel-heading"><h2>${t("Contratos assinados")}</h2></div>
       <ul class="due-list">${state.data.signedContracts.map(contract => `<li><span><strong>${e(contract.artist)}</strong><small>${signedLabel(state.data.user.name)}</small></span>
       ${contract.signed_at ? `<time>${date(contract.signed_at.slice(0, 10))}</time>` : ''}</li>`).join('')}</ul></section>` : '') +
@@ -420,10 +443,52 @@ function importPage() {
       ${summary(result)}${table(result)}</section>` : '');
 }
 
+const rateFields = [['handa_fee_pct', 'Taxa da Handa (%)'], ['partner_sourced_pct', 'Lead trazido pelo Partner (%)'], ['handa_supplied_pct', 'Lead indicado pela Handa (%)']];
+const originOptions = () => [['handa', t("Indicado pela Handa")], ['partner', t("Trazido pelo Partner")]];
+const usPotentialOptions = () => [['', t("Não definido")], ['low', t("Baixo")], ['medium', t("Médio")], ['high', t("Alto")]];
+const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos do artista")],
+  ['independent', t("Editora independente")], ['major', t("Grande editora")]];
+const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda")], ['stable', t("Estável")], ['growing', t("Em crescimento")]];
+const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
+  ownership: 'Titularidade editorial', growth: 'Crescimento recente', insufficient: 'Dados insuficientes' };
+const icpReasonText = lead => JSON.parse(lead.icp_reasons ?? '[]').map(reason => t(icpLabels[reason])).join(' · ');
+
+function icpBadge(lead) {
+  if (lead.icp_score == null) return '—';
+  const reasons = icpReasonText(lead);
+  const label = `${t("Pontuação ICP")}: ${lead.icp_score}/100${reasons ? ' · ' + reasons : ''}`;
+  return `<span class="pill" role="group" tabindex="0"${reasons ? ` title="${e(reasons)}"` : ''} aria-label="${e(label)}">${lead.icp_score}</span>` +
+    (lead.icp_pending_revision ? `<small>${t("Pontuação desatualizada")}</small>` : '');
+}
+
+async function loadIcp() { state.icp = await api('icp'); }
+
+function icpPage() {
+  const { available, queued, failed, version, weights, proposals } = state.icp;
+  const table = values => `<dl class="details">${Object.entries(icpLabels).filter(([key]) => key in values)
+    .map(([key, label]) => `<div><dt>${t(label)}</dt><dd>${e(values[key])}%</dd></div>`).join('')}</dl>`;
+  return title(t("Administração"), t("Aprendizado ICP"), t("Avalie o potencial para recuperação de royalties e revise sugestões de pesos.")) +
+    `<section class="panel settings"><h2>${t("Pesos ativos")} · v${version}</h2>${table(weights)}
+    ${!available ? `<p>${t("A pontuação ICP não está disponível.")}</p>` : ''}
+    <p>${e(t("Na fila: {queued}. Falhas na fila atual: {failed}.", { queued, failed }))}</p>
+    <div class="lead-actions">
+      <button class="secondary" data-action="icp-refresh">${t("Atualizar")}</button>
+      <button class="secondary" data-action="icp-score"${!available || queued ? ' disabled' : ''}>${t("Pontuar leads")}</button>
+      <button class="primary" data-action="icp-suggest"${!available || proposals.some(row => row.status === 'pending') ? ' disabled' : ''}>${t("Sugerir novos pesos")}</button>
+    </div></section>
+    <section class="panel settings"><h2>${t("Histórico de propostas")}</h2>
+    ${proposals.map(row => `<article><h3>#${row.id} · ${t(({ pending: 'Pendente', approved: 'Aprovada', rejected: 'Rejeitada' })[row.status])}</h3>
+      <small>${at(row.requested_at)} · ${e(row.model)}${row.decided_at ? ' · ' + at(row.decided_at) : ''}</small>${table(row.weights)}
+      <p>${e(row.rationale).replaceAll('\n', '<br>')}</p>${row.status === 'pending' ?
+      `<div class="lead-actions"><button class="primary" data-action="icp-approve" data-id="${row.id}">${t("Aprovar pesos")}</button>
+      <button class="secondary" data-action="icp-reject" data-id="${row.id}">${t("Rejeitar")}</button></div>` : ''}</article>`).join('') ||
+      empty(t("Nenhuma proposta de pesos."))}</section>`;
+}
+
 function settings() {
   return title(t("Administração"), t("Configurações"), t("Gerencie o percentual aplicado às novas comissões.")) +
     `<section class="panel settings"><h2>${t("Comissão dos representantes")}</h2><p>${t("O percentual incide sobre o valor recuperado para o artista, não sobre a taxa da Handa. Alterações não afetam os recebimentos já registrados.")}</p>
-      <form data-form="settings" novalidate><label class="field">${t("Percentual (%)")}<input name="rate" type="number" min="0" max="100" step="0.01" required value="${state.data.rate / 100}"></label>
+      <form data-form="settings" novalidate>${rateFields.map(([key, label]) => field(key, t(label), state.data[key] / 100, 'number', 'min="0" max="100" step="0.01" required')).join('')}
       <button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form>
     </section>`;
 }
@@ -432,7 +497,7 @@ function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
-    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null });
+    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, icpFilter: '', icpSort: 0 });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -463,12 +528,26 @@ async function loadUsers() {
 }
 
 function users() {
-  return title(t("Administração"), t("Usuários"), t("Crie contas, desative acessos e gere senhas temporárias."), `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>`) +
+  return title(t("Administração"), t("Usuários"), isAdmin() ? t("Crie contas, desative acessos e gere senhas temporárias.") : t("Edite os dados dos perfis."),
+    isAdmin() ? `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>` : '') +
     `<section class="panel"><div class="table-wrap"><table class="users-table" role="table"><thead><tr><th>${t("Nome")}</th><th>${t("E-mail")}</th><th>${t("Perfil")}</th><th>${t("Acesso")}</th><th>${t("Ações")}</th></tr></thead>
     <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}</td>
-    <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>${user.id === state.data.user.id ? t("Sua conta") :
-      `<div class="user-actions"><button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
-        ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">${t("Desativar")}</button>` : ''}</div>`}</td></tr>`).join('')}</tbody></table></div></section>`;
+    <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>
+      <div class="user-actions"><button class="secondary" data-action="edit-user" data-id="${user.id}">${user.id === state.data.user.id ? t("Editar minha conta") : t("Editar perfil")}</button>
+        ${isAdmin() && user.id !== state.data.user.id ? `<button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
+        ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">${t("Desativar")}</button>` : ''}` : ''}</div></td></tr>`).join('')}</tbody></table></div></section>`;
+}
+
+function editUserForm(user) {
+  if (!user) return;
+  const roles = isAdmin() ? ['partner', 'gestor', 'admin'] :
+    user.role === 'admin' || user.id === state.data.user.id ? [user.role] : ['partner', 'gestor'];
+  showDialog(t("Editar perfil"), `<form class="dialog-form" data-form="edit-user" data-id="${user.id}" novalidate>
+    <div class="form-content"><div class="form-grid">
+    ${field('name', t("Nome completo *"), user.name, 'text', 'maxlength="250"')}
+    ${field('email', t("E-mail da conta *"), user.email, 'email', 'maxlength="254"' + (!isAdmin() && user.role === 'admin' ? ' readonly' : ''))}
+    ${select('role', t("Perfil"), roles.map(role => [role, roleLabel(role)]), user.role)}
+    </div><p>${t("Alterar o e-mail ou o perfil encerra as sessões dessa conta.")}</p></div>${actions(t("Salvar perfil"))}</form>`);
 }
 
 function userForm(user) {
@@ -520,12 +599,24 @@ function leadForm(lead = {}) {
     ${field('tracks', t("Número de faixas no catálogo"), lead.tracks, 'number', 'min="0" max="1000000" step="1"')}
     ${amountField('estimate', t("Estimativa da Handa (US$)"), lead.estimate)}
     ${field('source', t("Origem do lead"), lead.source, 'text', 'maxlength="250"')}
+    ${isAdmin() ? select('origin', t("Origem para comissão"), originOptions(), lead.origin ?? 'handa') : ''}
     ${canMove(lead) ? select('stage', t("Etapa"), stageOptions(lead), lead.stage || 'prospecting') : ''}
     ${select('tier', t("Tier"), [['', t("Não classificado")], ...tiers], lead.tier ?? '')}
     ${dateField('next_contact', t("Próximo contato"), lead.next_contact)}
     ${textarea('contact_note', t("Nota do próximo contato"), lead.contact_note, 5000)}
     ${textarea('links', t("Plataformas / links (Spotify, catálogo etc.)"), lead.links, 2000)}
     ${textarea('notes', t("Notas"), lead.notes, 5000)}
+  </div></details>
+  <details class="optional-fields"><summary>${t("Público e perfis públicos")}</summary><div class="form-grid">
+    ${socialFields.map(([key, label]) => field(key, t(label), lead[key], 'url', 'maxlength="2000"')).join('')}
+    ${audienceFields.map(([key, label]) => field(key, t(label), key === 'us_share_bps' && lead[key] != null ? lead[key] / 100 : lead[key], 'number',
+      key === 'us_share_bps' ? 'min="0" max="100" step="0.01"' : 'min="0" step="1"')).join('')}
+    ${select('us_potential', t("Potencial nos EUA"), usPotentialOptions(), lead.us_potential ?? '')}
+    ${textarea('us_audience', t("Sinais de público nos EUA"), lead.us_audience, 2000)}
+    ${textarea('enrichment_sources', t("Links das fontes"), lead.enrichment_sources, 10000)}
+    ${field('catalog_start_year', t("Ano do primeiro lançamento"), lead.catalog_start_year, 'number', 'min="1900" step="1"')}
+    ${select('publishing_ownership', t("Titularidade editorial"), publishingOptions(), lead.publishing_ownership ?? '')}
+    ${select('audience_growth', t("Crescimento recente"), growthOptions(), lead.audience_growth ?? '')}
   </div></details></div>${actions(t("Salvar artista"))}</form>`);
 }
 
@@ -565,15 +656,30 @@ async function showDetail(id) {
     [t("Atualizado em"), at(lead.updated)], [t("Plataformas / links"), linkList(lead.links)], [t("Notas"), e(lead.notes)]];
   if (lead.legacyStage) pairs.push([t("Etapa antes da migração"), e(lead.legacyStage)]);
   if (lead.tier) pairs.push([t("Tier"), tierBadge(lead.tier)]);
+  if (lead.origin) pairs.push([t("Origem para comissão"), e(Object.fromEntries(originOptions())[lead.origin])]);
+  for (const [key, label] of socialFields) if (lead[key]) pairs.push([t(label), linkList(lead[key])]);
+  for (const [key, label] of audienceFields) if (lead[key] != null) {
+    pairs.push([t(label), number.format(key === 'us_share_bps' ? lead[key] / 100 : lead[key]) + (key === 'us_share_bps' ? '%' : '')]);
+  }
+  if (lead.us_potential) pairs.push([t("Potencial nos EUA"), e(Object.fromEntries(usPotentialOptions())[lead.us_potential])]);
+  if (lead.us_audience) pairs.push([t("Sinais de público nos EUA"), e(lead.us_audience)]);
+  if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
+  if (lead.icp_score != null) {
+    const labels = icpReasonText(lead);
+    pairs.push([t("Pontuação ICP"), `${lead.icp_score}/100 · ${e(labels)}<br><small>${e(lead.icp_model)} · v${lead.icp_version}${lead.icp_pending_revision ? ' · ' + t("Pontuação desatualizada") : ''}</small>`]);
+  }
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${signingButton(lead)}
+    ${isManager() ? `<button class="secondary" data-action="icp-score" data-id="${id}">${t("Pontuar lead")}</button>` : ''}
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
   </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: lead.signing_reason }))}</p>` : ''}
+  ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
+    <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
@@ -649,6 +755,10 @@ document.addEventListener('change', async event => {
       target.disabled = false;
     }
   }
+  if (target.id === 'icp-filter') {
+    state.icpFilter = target.value;
+    refreshResults();
+  }
 });
 
 document.addEventListener('click', async event => {
@@ -660,15 +770,17 @@ document.addEventListener('click', async event => {
     const page = button.dataset.page || pages()[0][0];
     const request = ++navigation;
     try {
-      const [data, users, report] = await Promise.all([
+      const [data, users, report, icp] = await Promise.all([
         api('bootstrap'),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
+        page === 'icp' ? api('icp') : null,
       ]);
       if (request !== navigation) return;
       state.data = data;
       if (users) state.users = users;
       if (report) state.report = report;
+      if (icp) state.icp = icp;
       state.page = page;
       render();
       main.focus({ preventScroll: true });
@@ -684,6 +796,25 @@ document.addEventListener('click', async event => {
       showAuth();
     }
     if (action === 'new-user') userForm();
+    if (action === 'icp-sort') {
+      state.icpSort = state.icpSort === -1 ? 1 : -1;
+      refreshResults();
+    }
+    if (['icp-refresh', 'icp-score', 'icp-suggest', 'icp-approve', 'icp-reject'].includes(action)) {
+      button.disabled = true;
+      try {
+        if (action === 'icp-score') {
+          await api('icp/score', 'POST', id ? { id: Number(id) } : {});
+          toast(t("Pontuação solicitada. Atualize para ver o resultado."));
+        }
+        if (action === 'icp-suggest') await api('icp/proposals', 'POST', {});
+        if (action === 'icp-approve' || action === 'icp-reject') {
+          await api('icp/proposals/' + id, 'PATCH', { decision: action.slice(4) });
+        }
+        if (state.page === 'icp') { await loadIcp(); render(); }
+      } finally { button.disabled = false; }
+    }
+    if (action === 'edit-user') editUserForm(state.users?.find(user => user.id === Number(id)));
     if (action === 'reset-user') userForm(state.users.find(user => user.id === Number(id)));
     if (action === 'disable-user' && confirm(t("Desativar o acesso deste usuário?"))) {
       await api('users/' + id, 'PATCH', { active: false });
@@ -773,11 +904,29 @@ document.addEventListener('submit', async event => {
       await refresh();
       return;
     }
+    if (key === 'edit-user') {
+      const { sessionRevoked } = await api('users/' + id, 'PATCH', data);
+      if (sessionRevoked && Number(id) === state.data.user.id) {
+        showAuth(null, t("Perfil salvo. Entre novamente."));
+        return;
+      }
+      dialog.close();
+      await loadUsers();
+      await refresh();
+      return;
+    }
     if (key === 'lead') {
       if (form.elements.tracks.validity.badInput) throw new Error(t("Informe um número inteiro de faixas."));
       data.tracks = data.tracks === '' ? null : Number(data.tracks);
       data.estimate = parseUSD(data.estimate, locale);
       data.next_contact = parseDate(data.next_contact);
+      for (const [field] of audienceFields) {
+        if (form.elements[field]?.validity.badInput) throw new Error(t("Informe um valor de público válido."));
+        if (field in data) data[field] = data[field] === '' ? null :
+          field === 'us_share_bps' ? Math.round(Number(data[field]) * 100) : Number(data[field]);
+      }
+      if (form.elements.catalog_start_year?.validity.badInput) throw new Error(t("Informe um valor de público válido."));
+      if ('catalog_start_year' in data) data.catalog_start_year = data.catalog_start_year === '' ? null : Number(data.catalog_start_year);
       if ('rep' in data) data.rep = Number(data.rep);
       const save = payload => api(id ? 'leads/' + id : 'leads', id ? 'PATCH' : 'POST', payload);
       try {
@@ -846,8 +995,14 @@ document.addEventListener('submit', async event => {
       dialog.close();
     }
     if (key === 'settings') {
-      if (!data.rate) throw new Error(t("Informe um percentual de 0 a 100."));
-      await api('settings', 'PATCH', { rate: Math.round(Number(data.rate) * 100) });
+      if (rateFields.some(([key]) => data[key] === '' || !Number.isFinite(Number(data[key])))) throw new Error(t("Informe um percentual de 0 a 100."));
+      await api('settings', 'PATCH', Object.fromEntries(rateFields.map(([key]) => [key, Math.round(Number(data[key]) * 100)])));
+    }
+    if (key === 'origin') {
+      await api('leads/' + id + '/origin', 'PATCH', data);
+      await refresh();
+      await showDetail(id);
+      return;
     }
     await refresh();
     toast(({ lead: t("Lead salvo."), note: t("Nota adicionada."), recovery: t("Recebimento salvo."), settings: t("Configuração salva."),

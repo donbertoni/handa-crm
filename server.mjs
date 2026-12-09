@@ -1,14 +1,16 @@
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { canReview, hasSignedContract, normalizeSearch, parseUSD, saoPauloDay, stages, statuses, tiers } from './src/domain.mjs';
+import { audienceFields, canReview, enrichmentFields, hasSignedContract, normalizeSearch, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
+import { createGemini, initialWeights, learningSummary, scoringSignal } from './src/icp.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -35,7 +37,8 @@ const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); }
 const stageName = id => stages.find(([value]) => value === id)?.[1];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
-  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier'];
+  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier', 'origin'];
+leadFields.push(...enrichmentFields, 'catalog_start_year', 'publishing_ownership', 'audience_growth');
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -90,7 +93,7 @@ async function transaction(db, fn) {
   }
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false } = {}) {
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -99,7 +102,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const reviewer = canReview(user.role);
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite) {
+  const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -117,7 +121,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     db.prepare('INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, user.id, body, event, from, to, partner, requested);
   const touch = id => db.prepare('UPDATE leads SET updated = ? WHERE id = ?').run(timestamp(), id);
-  const rate = async () => (await db.prepare('SELECT rate FROM settings WHERE id = 1').get()).rate;
+  const invalidateScore = async id => {
+    await db.prepare('UPDATE leads SET icp_pending_revision = ? WHERE id = ?').run(randomUUID(), id);
+    scoreIds.add(id);
+  };
+  const rates = () => db.prepare('SELECT rate, rate AS partner_sourced_pct, handa_fee_pct, handa_supplied_pct FROM settings WHERE id = 1').get();
+  const validateOrigin = value => ['handa', 'partner'].includes(value) ? value : bad('Origem do lead inválida.');
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
   if (is('GET', 'bootstrap')) {
@@ -136,7 +145,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
       recoveries: recoveries.map(row => viewRecovery(row, user)),
       commissionTotals,
-      rate: await rate(),
+      ...await rates(),
     };
   }
   if (is('GET', 'reports')) {
@@ -188,7 +197,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             const match = existing.find(lead => lead.id === target);
             const payload = target < 0 ? { ...match, ...fields } : fields;
             ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
-              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit }));
+              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit, scoreIds }));
             status = target ? 'updated' : 'imported';
             if (match) Object.assign(match, fields);
             else existing.push({ ...fields, id: id ?? -row.line });
@@ -201,6 +210,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         totals[status]++;
         if (commit || results.length < 10) {
           results.push({ line: row.line, artist: candidate.artist || candidate.name || '', status, error,
+            ...(commit && id != null && { id }),
             ...(!commit && { values: row.values.map(value => String(value ?? '').slice(0, 250)) }) });
         }
       }
@@ -230,6 +240,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, updated = ? WHERE id = ?`)
             .run(timestamp(), user.id, lead.rep, timestamp(), lead.id);
           await log(lead.id, 'Assinatura aprovada.', 'signing_approved', lead.stage, 'signed', lead.rep, lead.signing_requested_at);
+          await invalidateScore(lead.id);
         } else {
           const reason = str(input.reason ?? '', 'Motivo da rejeição', 500);
           if (!reason) bad('Informe o motivo da rejeição.');
@@ -243,10 +254,20 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   }
   if (is('GET', 'settings') || settingsWrite) {
     if (!reviewer) forbid();
-    if (!settingsWrite) return { rate: await rate() };
-    const value = integer(input.rate, 10000, 'Percentual');
-    await db.prepare('UPDATE settings SET rate = ? WHERE id = 1').run(value);
-    return { rate: value };
+    const previous = await rates();
+    if (!settingsWrite) return previous;
+    const fee = integer(input.handa_fee_pct ?? previous.handa_fee_pct, 10000, 'Percentual');
+    const sourced = integer(input.partner_sourced_pct ?? input.rate ?? previous.partner_sourced_pct, 10000, 'Percentual');
+    const supplied = integer(input.handa_supplied_pct ?? previous.handa_supplied_pct, 10000, 'Percentual');
+    if (sourced > fee || supplied > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
+    await db.prepare('UPDATE settings SET rate = ?, handa_fee_pct = ?, handa_supplied_pct = ? WHERE id = 1').run(sourced, fee, supplied);
+    return rates();
+  }
+  if (originWrite) {
+    if (!reviewer) forbid();
+    const lead = await getLead(Number(path.split('/')[3]));
+    await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(validateOrigin(input.origin), timestamp(), lead.id);
+    return { id: lead.id };
   }
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
@@ -280,6 +301,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (field in input) next[field] = input[field];
     }
     if (!manager && 'rep' in input && input.rep !== user.id) forbid();
+    if (!reviewer && 'origin' in input) forbid();
+    next.origin = old ? next.origin : manager ? (input.origin ?? 'handa') : 'partner';
     next.rep = manager ? await getRep(next.rep) : user.id;
     if (old?.signing_status === 'pending' && next.rep !== old.rep) {
       throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
@@ -296,6 +319,27 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         return value == null ? null : integer(value, field === 'tracks' ? 1000000 : 1000000000000, 'Valor');
       }
       if (field === 'rep') return next.rep;
+      if (field === 'origin') return validateOrigin(next.origin);
+      if (audienceFields.some(([key]) => key === field)) return next[field] == null || next[field] === ''
+        ? null : integer(next[field], field === 'us_share_bps' ? 10000 : Number.MAX_SAFE_INTEGER, 'Valor');
+      if (socialFields.some(([key]) => key === field)) {
+        if (!next[field]) return null;
+        return publicUrl(next[field]) ?? bad('Informe um link público válido.');
+      }
+      if (field === 'enrichment_sources') {
+        const sources = str(next[field] ?? '', 'Campo', 10000).split(/\s+/).filter(Boolean);
+        if (sources.some(url => !publicUrl(url))) bad('Informe um link público válido.');
+        return sources.map(publicUrl).join('\n') || null;
+      }
+      if (field === 'us_potential') return !next[field] ? null :
+        ['low', 'medium', 'high'].includes(next[field]) ? next[field] : bad('Sinal de público nos EUA inválido.');
+      if (field === 'us_audience') return str(next[field] ?? '', 'Campo', 2000) || null;
+      if (field === 'catalog_start_year') return next[field] == null || next[field] === '' ? null :
+        integer(next[field], new Date().getUTCFullYear(), 'Valor', 1900);
+      if (field === 'publishing_ownership' || field === 'audience_growth') {
+        const choices = field === 'publishing_ownership' ? ['self', 'independent', 'major'] : ['declining', 'stable', 'growing'];
+        return !next[field] ? null : choices.includes(next[field]) ? next[field] : bad('Sinal de ICP inválido.');
+      }
       if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
       if (field === 'tier') {
         if (next.tier == null || next.tier === '') return null;
@@ -320,14 +364,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const matchFields = ['name', 'artist', 'email'];
       const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
       const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
-      if (input.force !== true && changedIdentity) {
-        const possible = manager ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
+      if ((!old && !manager) || (input.force !== true && changedIdentity)) {
+        const possible = manager || !old ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
           : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
         const duplicate = possible.find(other =>
           (incoming.email && incoming.email === normalizeSearch(other.email)) ||
           [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
         if (duplicate) {
-          throw new HttpError(409, 'Já existe um artista parecido.', { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
+          throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager ? {} :
+            { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
         }
       }
       const id = old ? old.id : (await db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
@@ -337,8 +382,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
+        const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
+        if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
       } else {
         await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
+        scoreIds.add(id);
       }
       if (hasSignedContract(next.stage) && !hasSignedContract(old?.stage)) {
         await db.prepare("UPDATE leads SET signing_status = 'approved', signed_at = ?, approved_by = ?, signing_reason = NULL WHERE id = ?")
@@ -399,8 +447,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         await db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS NOT DISTINCT FROM ? AND id != ?').get(lead.id, amount, recovered, other)) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
-      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
-        .get(lead.id, commission_rep, amount, recovered, due, input.status, await rate(), ...payment, timestamp())).id;
+      const currentRates = existing ? null : await rates();
+      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+        .get(lead.id, commission_rep, amount, recovered, due, input.status,
+          Math.min(currentRates.handa_fee_pct, lead.origin === 'partner' ? currentRates.partner_sourced_pct : currentRates.handa_supplied_pct),
+          currentRates.handa_fee_pct, ...payment, timestamp())).id;
       if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
@@ -421,6 +472,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           .run(legacyStageFor(next), next, timestamp(), lead.id);
         await log(lead.id, 'Etapa atualizada automaticamente: ' + stageName(stage) + ' → ' + stageName(next),
           'stage', stage, next, lead.rep);
+        await invalidateScore(lead.id);
       } else {
         await touch(lead.id);
       }
@@ -433,6 +485,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
 export function createApp(store, {
   trustProxy = process.env.TRUST_PROXY === '1',
   maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
+  gemini = createGemini({ key: process.env.GEMINI_API_KEY }),
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(trustProxy);
@@ -443,6 +496,105 @@ export function createApp(store, {
     const result = sqliteQueue.then(() => work(store));
     sqliteQueue = result.catch(() => {});
     return result;
+  }
+  const currentWeights = async db => {
+    const row = await db.prepare("SELECT id, weights FROM icp_proposals WHERE status = 'approved' ORDER BY id DESC LIMIT 1").get();
+    return row ? { version: row.id, weights: JSON.parse(row.weights) } : { version: 0, weights: initialWeights };
+  };
+  const pendingScores = new Set();
+  let scoring = false, activeScore = null, failedScores = 0, proposing = false;
+  const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
+  function queueScores(ids) {
+    if (!gemini || !ids.size) return;
+    for (const id of ids) pendingScores.add(id);
+    if (scoring) return;
+    scoring = true;
+    failedScores = 0;
+    void (async () => {
+      while (pendingScores.size) {
+        const id = pendingScores.values().next().value;
+        pendingScores.delete(id);
+        activeScore = id;
+        try {
+          const data = await withDatabase(async db => {
+            const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision, ...await currentWeights(db) } : null;
+          });
+          if (!data) continue;
+          const result = await gemini.score(data.signals, data.weights);
+          await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
+            icp_scored_at = ?, icp_pending_revision = NULL WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
+            .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), id, data.revision), true);
+        } catch {
+          failedScores++;
+        } finally { activeScore = null; }
+      }
+    })().finally(() => { scoring = false; });
+  }
+  async function icpRoute(user, method, path, input) {
+    if (!canReview(user.role)) forbid();
+    if (method === 'GET' && path === '/api/icp') {
+      return [200, await withDatabase(async db => ({
+        ...await currentWeights(db), available: Boolean(gemini), queued: queuedScores(), failed: failedScores,
+        proposals: (await db.prepare('SELECT * FROM icp_proposals ORDER BY id DESC').all()).map(row => ({ ...row, weights: JSON.parse(row.weights) })),
+      }))];
+    }
+    if (method === 'POST' && path === '/api/icp/score') {
+      if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
+      const selected = input.id == null ? null : integer(input.id, Number.MAX_SAFE_INTEGER, 'Lead', 1);
+      const rows = await withDatabase(db => selected == null
+        ? db.prepare('SELECT id FROM leads WHERE is_demo = 0 ORDER BY id').all()
+        : db.prepare('SELECT id FROM leads WHERE id = ?').all(selected));
+      if (selected != null && !rows.length) missing();
+      queueScores(new Set(rows.map(row => row.id)));
+      return [202, { queued: queuedScores() }];
+    }
+    if (method === 'POST' && path === '/api/icp/proposals') {
+      if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
+      if (proposing) throw new HttpError(409, 'Já existe uma proposta de ICP pendente.');
+      proposing = true;
+      try {
+        const data = await withDatabase(async db => {
+          if (await db.prepare("SELECT 1 FROM icp_proposals WHERE status = 'pending'").get()) {
+            throw new HttpError(409, 'Já existe uma proposta de ICP pendente.');
+          }
+          const outcomes = learningSummary(await db.prepare(`SELECT l.*, COALESCE(r.recovered, 0) AS recovered
+            FROM leads l LEFT JOIN (SELECT lead, CAST(SUM(amount) AS BIGINT) AS recovered FROM recoveries
+              WHERE recovered IS NOT NULL AND status != 'expected' GROUP BY lead) r ON r.lead = l.id WHERE l.is_demo = 0`).all());
+          if (!outcomes || !Object.keys(outcomes).length) bad('Ainda não há resultados suficientes para sugerir novos pesos.');
+          return { outcomes, ...await currentWeights(db) };
+        });
+        let proposal;
+        try { proposal = await gemini.suggest(data.outcomes, data.weights); }
+        catch { throw new HttpError(503, 'A pontuação ICP não está disponível.'); }
+        const { id } = await withDatabase(async db => {
+          if (data.version !== (await currentWeights(db)).version ||
+              await db.prepare("SELECT 1 FROM icp_proposals WHERE status = 'pending'").get()) {
+            throw new HttpError(409, 'Já existe uma proposta de ICP pendente.');
+          }
+          return db.prepare(`INSERT INTO icp_proposals
+            (base_version, weights, rationale, model, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
+            .get(data.version, JSON.stringify(proposal.weights), proposal.rationale, gemini.model, user.id, timestamp());
+        }, true);
+        return [201, { id }];
+      } finally { proposing = false; }
+    }
+    const match = path.match(/^\/api\/icp\/proposals\/([1-9]\d*)$/);
+    if (method === 'PATCH' && match) {
+      const status = { approve: 'approved', reject: 'rejected' }[input.decision];
+      if (!['approved', 'rejected'].includes(status)) bad('Decisão de ICP inválida.');
+      return [200, await withDatabase(db => transaction(db, async () => {
+        const id = integer(Number(match[1]), Number.MAX_SAFE_INTEGER, 'Valor', 1);
+        const row = await db.prepare('SELECT * FROM icp_proposals WHERE id = ?').get(id);
+        if (!row) missing();
+        if (row.status !== 'pending' || (status === 'approved' && row.base_version !== (await currentWeights(db)).version)) {
+          throw new HttpError(409, 'Esta proposta de ICP não está mais pendente.');
+        }
+        await db.prepare('UPDATE icp_proposals SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?').run(status, user.id, timestamp(), id);
+        return { id, status };
+      }), true)];
+    }
+    missing();
   }
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
@@ -495,6 +647,14 @@ export function createApp(store, {
           locale = result.user.locale ?? locale;
           return send(200, { user: result.user }, result.cookie);
         }
+        if (path === '/api/icp' || path.startsWith('/api/icp/')) {
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          return send(...await icpRoute(session.user, method, path, input));
+        }
+        const scoreIds = new Set();
         const result = await withDatabase(async db => {
           const session = await readSession(db, req);
           if (path === '/api/logout' && method === 'POST') {
@@ -516,10 +676,12 @@ export function createApp(store, {
           }
           if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
           if (path === '/api/users' || path.startsWith('/api/users/')) {
-            return [path === '/api/users' && method === 'POST' ? 201 : 200, await manageUsers(db, user, method, path, input)];
+            const manage = () => manageUsers(db, user, method, path, input);
+            return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale)];
+          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale, { scoreIds })];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
+        queueScores(scoreIds);
         return send(...result);
       }
       const file = publicFiles.get(path);

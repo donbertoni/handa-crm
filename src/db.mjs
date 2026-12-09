@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { canReview, commission, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
+import { audienceFields, canReview, commission, enrichmentFields, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
+import { icpLeadTypes } from './icp.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -56,17 +57,25 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
       rep INTEGER NOT NULL REFERENCES users(id), amount INTEGER NOT NULL,
       recovered TEXT, due TEXT, status TEXT NOT NULL, rate INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS icp_proposals (
+      id INTEGER PRIMARY KEY, base_version INTEGER NOT NULL, weights TEXT NOT NULL, rationale TEXT NOT NULL,
+      model TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', requested_by INTEGER NOT NULL REFERENCES users(id),
+      requested_at TEXT NOT NULL, decided_by INTEGER REFERENCES users(id), decided_at TEXT
+    );
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
     migrateUsers(db);
     migrateLeads(db);
+    const settingsColumns = new Set(db.prepare('PRAGMA table_info(settings)').all().map(column => column.name));
+    if (!settingsColumns.has('handa_fee_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_fee_pct INTEGER NOT NULL DEFAULT 2000');
+    if (!settingsColumns.has('handa_supplied_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_supplied_pct INTEGER NOT NULL DEFAULT 800');
     const activityColumns = new Set(db.prepare('PRAGMA table_info(activity)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
       if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);
     }
     if (!db.prepare('SELECT 1 FROM settings').get()) {
-      db.exec("INSERT INTO settings VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'admin');");
+      db.exec("INSERT INTO settings (id, rate) VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'admin');");
       if (demo) seed(db);
     }
     migrateRecoveries(db);
@@ -103,6 +112,7 @@ function migrateRecoveries(db) {
   if (!existing.has('paid_on')) db.exec('ALTER TABLE recoveries ADD COLUMN paid_on TEXT');
   if (!existing.has('payment_reference')) db.exec('ALTER TABLE recoveries ADD COLUMN payment_reference TEXT');
   if (!existing.has('created')) db.exec('ALTER TABLE recoveries ADD COLUMN created TEXT');
+  if (!existing.has('fee_pct')) db.exec('ALTER TABLE recoveries ADD COLUMN fee_pct INTEGER');
 }
 
 function migrateLeads(db) {
@@ -111,9 +121,15 @@ function migrateLeads(db) {
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
     commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT',
     signing_status: 'TEXT', signing_requested_at: 'TEXT', signed_at: 'TEXT', approved_by: 'INTEGER REFERENCES users(id)',
-    signing_reason: 'TEXT' };
+    signing_reason: 'TEXT', origin: "TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'))" };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
+  }
+  for (const name of enrichmentFields) if (!existing.has(name)) {
+    db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${audienceFields.some(([key]) => key === name) ? 'INTEGER' : 'TEXT'}`);
+  }
+  for (const [name, type] of Object.entries(icpLeadTypes)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${type}`);
   }
   const setRank = db.prepare('UPDATE leads SET spreadsheet_rank = ? WHERE id = ?');
   for (const row of db.prepare("SELECT id, notes FROM leads WHERE COALESCE(TRIM(spreadsheet_rank), '') = '' AND notes LIKE '%Grupo / nicho:%'").all()) {
@@ -173,7 +189,7 @@ function seed(db) {
 }
 
 export async function getRecoveries(db, user) {
-  const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.paid_on, r.payment_reference, r.created,
+  const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.fee_pct, r.paid_on, r.payment_reference, r.created,
     COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist
     FROM recoveries r JOIN leads l ON l.id = r.lead
     ${canReview(user.role) ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
@@ -183,5 +199,5 @@ export async function getRecoveries(db, user) {
 
 export function viewRecovery({ follow_up_rep, ...row }, user) {
   if (canReview(user.role) || follow_up_rep === user.id) return row;
-  return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission };
+  return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission, rate: row.rate };
 }

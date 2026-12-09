@@ -117,7 +117,11 @@ export async function changeInitialPassword(db, req, user, { password }, trustPr
 }
 
 export async function manageUsers(db, manager, method, path, input) {
-  if (manager.role !== 'admin') throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+  const admin = manager.role === 'admin';
+  const profileEdit = method === 'PATCH' && input.active !== false;
+  if (!admin && !(manager.role === 'gestor' && (method === 'GET' || profileEdit))) {
+    throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+  }
   if (path === '/api/users' && method === 'GET') {
     return db.prepare('SELECT ' + publicFields + ' FROM users ORDER BY name').all();
   }
@@ -136,8 +140,35 @@ export async function manageUsers(db, manager, method, path, input) {
   if (!match || !Number.isSafeInteger(Number(match[1]))) throw new HttpError(404, 'Usuário não encontrado.');
   const target = await readUser(db, Number(match[1]));
   if (!target) throw new HttpError(404, 'Usuário não encontrado.');
+  const keepAdmin = async () => {
+    if (target.role === 'admin' && target.active && !await db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND active = 1 AND id != ?").get(target.id)) {
+      throw new HttpError(409, 'Mantenha pelo menos um administrador ativo.');
+    }
+  };
+  if (!match[2] && profileEdit) {
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
+    const email = normalizeEmail(input.email);
+    const { role } = input;
+    if (!['partner', 'gestor', 'admin'].includes(role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!admin && ((role !== target.role && (role === 'admin' || target.role === 'admin' || target.id === manager.id)) ||
+        (target.role === 'admin' && email !== target.email))) {
+      throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+    }
+    if (await db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    if (role !== 'admin') await keepAdmin();
+    if (target.role === 'partner' && role === 'gestor' &&
+        await db.prepare('SELECT 1 FROM leads WHERE rep = ? LIMIT 1').get(target.id)) {
+      throw new HttpError(409, 'Reatribua os leads deste Partner antes de alterar o perfil.');
+    }
+    const sessionRevoked = email !== target.email || role !== target.role;
+    await db.prepare('UPDATE users SET name = ?, email = ?, role = ? WHERE id = ?').run(name, email, role, target.id);
+    if (sessionRevoked) await revoke(db, target.id);
+    return { user: await readUser(db, target.id), sessionRevoked };
+  }
   if (target.id === manager.id) throw new HttpError(400, 'Não é possível alterar sua própria conta por aqui.');
   if (!match[2] && method === 'PATCH' && input.active === false) {
+    await keepAdmin();
     await db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(target.id);
     await revoke(db, target.id);
     return { user: await readUser(db, target.id) };
@@ -158,7 +189,7 @@ export function bootstrapManager(db, path, requestedEmail = 'joao@handa.local') 
   db.exec('BEGIN IMMEDIATE');
   let written;
   try {
-    const manager = db.prepare("SELECT id, password_hash FROM users WHERE role = 'admin' AND name = ?").get('João Bertoni');
+    const manager = db.prepare("SELECT id, password_hash FROM users WHERE role = 'admin' ORDER BY active DESC, id LIMIT 1").get();
     if (!manager) throw new Error('Conta inicial do gerente não encontrada.');
     if (!manager.password_hash) {
       const email = normalizeEmail(requestedEmail);

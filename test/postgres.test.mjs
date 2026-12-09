@@ -59,9 +59,20 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   const { result: overview } = await call('bootstrap', { cookie });
   assert.equal(overview.leads[0].commission_rep, user.user.id);
   assert.equal(overview.recoveries[0].amount, body.amount);
-  assert.equal(overview.commissionTotals.pending, 100000000000);
+  assert.equal(overview.commissionTotals.pending, 80000000000);
   const { result: detail } = await call('leads/' + lead.id, { cookie });
   assert.equal(detail.activity[0].authorName, 'João Bertoni');
+  for (const field of ['partner_sourced_pct', 'handa_supplied_pct']) {
+    const { result } = await call('settings', { cookie, method: 'PATCH', body: { [field]: 2100 }, status: 400 });
+    assert.equal(result.code, 'commission_above_fee');
+  }
+  await store.withConnection(db => db.prepare('UPDATE settings SET rate = 2500, handa_supplied_pct = 2400 WHERE id = 1').run(), true);
+  for (const origin of ['partner', 'handa']) {
+    const { result: signed } = await call('leads', { cookie, body: { name: 'Legacy rate ' + origin, rep: user.user.id, stage: 'signed', tier: 'A', origin }, status: 201 });
+    const { result: receipt } = await call('recoveries', { cookie, body: { ...body, lead: signed.id }, status: 201 });
+    assert.deepEqual(await store.withConnection(db => db.prepare('SELECT rate, fee_pct FROM recoveries WHERE id = ?').get(receipt.id)),
+      { rate: 2000, fee_pct: 2000 });
+  }
 });
 
 test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequências', { skip: !migrationUrl }, async t => {
@@ -70,10 +81,14 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   t.after(async () => { db.close(); await store.close(); });
   db.prepare('UPDATE users SET email = ?, password_hash = ?, active = 1 WHERE id = 1').run('move@example.test', hashPassword('senha da migração'));
   db.exec("INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, tier) VALUES (109, 'Artista migrado', '', '', '', '', '', '', '', '', '', 1, '', 'new', 'B')");
+  db.exec(`INSERT INTO icp_proposals (id, base_version, weights, rationale, model, status, requested_by, requested_at, decided_by, decided_at)
+    VALUES (8, 0, '{}', 'Rationale', 'flash', 'approved', 1, '2026-01-01 00:00:00', 1, '2026-01-02 00:00:00'),
+           (9, 8, '{}', 'Next proposal', 'flash', 'pending', 1, '2026-01-03 00:00:00', NULL, NULL);
+    UPDATE leads SET icp_version = 8 WHERE id = 109`);
   const data = await snapshot(db);
   data.leads[0].notes = 'Grupo / nicho: G3';
   const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
-  assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0 });
+  assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(derived));

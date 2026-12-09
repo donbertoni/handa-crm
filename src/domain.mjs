@@ -10,6 +10,27 @@ export const stages = [
   ['lost', 'Perdido'],
 ];
 
+export const socialFields = [
+  ['instagram_url', 'Instagram'], ['tiktok_url', 'TikTok'], ['youtube_url', 'YouTube'],
+  ['spotify_url', 'Spotify'], ['x_url', 'X'], ['facebook_url', 'Facebook'],
+  ['linkedin_url', 'LinkedIn'], ['website_url', 'Site oficial'],
+];
+export const audienceFields = [
+  ['youtube_views', 'Visualizações no YouTube'], ['spotify_monthly_listeners', 'Ouvintes mensais no Spotify'],
+  ['us_listeners', 'Ouvintes nos EUA'], ['us_share_bps', 'Parcela do público nos EUA (%)'],
+];
+export const enrichmentFields = [...socialFields.map(([key]) => key), ...audienceFields.map(([key]) => key),
+  'us_audience', 'us_potential', 'enrichment_sources'];
+
+export function publicUrl(value) {
+  if (typeof value !== 'string' || value.trim().length > 2000) return null;
+  try {
+    const url = new URL(value.trim());
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.href;
+  } catch {}
+  return null;
+}
+
 export const hasSignedContract = stage =>
   ['signed', 'claim', 'recovered', 'artist_paid', 'commission_paid'].includes(stage);
 export const canReview = role => role === 'admin' || role === 'gestor';

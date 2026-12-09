@@ -77,7 +77,8 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const gestor = await change(gestorInitial.cookie, 'senha pessoal do gestor');
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.leads.length, 12);
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.recoveries.length, 4);
-  await req('users', { cookie: gestor.cookie, status: 403 });
+  await req('users', { cookie: gestor.cookie });
+  await req('users', { cookie: gestor.cookie, method: 'POST', data: {}, status: 403 });
   assert.equal((await req('settings', { cookie: gestor.cookie })).data.rate, 1000);
   await req('settings', { cookie: gestor.cookie, method: 'PUT', data: { rate: 1200 } });
   assert.equal((await req('settings', { cookie: manager.cookie })).data.rate, 1200);
@@ -115,6 +116,9 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const decide = (cookie, decision, status, reason) => req(signing, { cookie, method: 'POST', status, data: { decision, reason } });
   await decide(rep.cookie, 'approve', 403);
   await decide(rep.cookie, 'request', 201);
+  const changeAssignedRole = () => req('users/' + repId, { cookie: manager.cookie, method: 'PATCH', status: 409,
+    data: { name: created.data.user.name, email: repEmail, role: 'gestor' } });
+  assert.equal((await changeAssignedRole()).data.code, 'partner_has_assigned_leads');
   await req('leads/' + newLead.data.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 }, status: 409 });
   await decide(gestor.cookie, 'reject', 400);
   await decide(gestor.cookie, 'reject', 201, 'Rever divisão');
@@ -133,14 +137,43 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('leads/' + signed.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 } });
   assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.signedContracts[0].artist, 'Novo contrato');
   await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });
+  assert.equal((await changeAssignedRole()).data.code, 'partner_has_assigned_leads');
 
   const userPath = 'users/' + repId;
+  const profile = { name: 'Partner renomeado', email: repEmail, role: 'partner' };
+  await req(userPath, { cookie: rep.cookie, method: 'PATCH', data: profile, status: 403 });
+  await req(userPath, { cookie: gestor.cookie, method: 'PATCH', data: profile });
+  assert.equal((await req('session', { cookie: rep.cookie })).data.user.name, profile.name);
+  const adminPath = 'users/' + manager.data.user.id;
+  const ownProfile = { name: 'Bertoni', email, role: 'admin' };
+  const reviewerEdit = (path, data, status = 403) => req(path, { cookie: gestor.cookie, method: 'PATCH', data, status });
+  await reviewerEdit(userPath, { ...profile, role: 'admin' });
+  await reviewerEdit('users/' + gestorAccount.data.user.id, { name: 'Gestor externo', email: gestorAccount.data.user.email, role: 'partner' });
+  await reviewerEdit(adminPath, { ...ownProfile, role: 'partner' });
+  await reviewerEdit(adminPath, { ...ownProfile, email: 'different-admin@example.test' });
+  await reviewerEdit(adminPath, ownProfile, 200);
+  await req(adminPath, { cookie: manager.cookie, method: 'PATCH', data: { ...ownProfile, role: 'partner' }, status: 409 });
+  await req(adminPath, { cookie: manager.cookie, method: 'PATCH', data: ownProfile });
+  assert.equal((await req('session', { cookie: manager.cookie })).data.user.name, 'Bertoni');
+  const changedEmail = 'partner-updated@example.test';
+  await req(userPath, { cookie: gestor.cookie, method: 'PATCH', data: { ...profile, email: changedEmail } });
+  await req('session', { cookie: rep.cookie, status: 401 });
   const reset = await req(userPath + '/reset-password', { cookie: manager.cookie, method: 'POST', data: {} });
   await req('session', { cookie: rep.cookie, status: 401 });
-  const resetInitial = await login(repEmail, reset.data.temporaryPassword);
+  const resetInitial = await login(changedEmail, reset.data.temporaryPassword);
   await req(userPath, { cookie: manager.cookie, method: 'PATCH', data: { active: false } });
   await req('session', { cookie: resetInitial.cookie, status: 401 });
-  await login(repEmail, reset.data.temporaryPassword, 401);
+  await login(changedEmail, reset.data.temporaryPassword, 401);
+
+  const promotionProfile = { name: 'Partner promovido', email: 'promotion@example.test', role: 'partner' };
+  const promotionAccount = await req('users', { cookie: manager.cookie, method: 'POST', status: 201, data: promotionProfile });
+  const promotionId = promotionAccount.data.user.id;
+  const promotionLead = await req('leads', { cookie: manager.cookie, method: 'POST', status: 201,
+    data: { name: 'Lead do Partner promovido', rep: promotionId } });
+  const promoted = await req('users/' + promotionId, { cookie: manager.cookie, method: 'PATCH',
+    data: { ...promotionProfile, role: 'admin' } });
+  assert.equal(promoted.data.user.role, 'admin');
+  assert.equal((await req('leads/' + promotionLead.data.id, { cookie: manager.cookie })).data.lead.rep, promotionId);
 
   for (let i = 0; i < 5; i++) await login('ninguém@example.com', 'incorreta', 401);
   await login('ninguém@example.com', 'incorreta', 429);
