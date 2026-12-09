@@ -146,12 +146,12 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     return { counts, profiles, attempted, status: searched ? 'completed' : 'error' };
   }
 
-  async function studyMarket(run, sources, { counts, profiles }) {
+  async function studyMarket(run, sources, { counts, profiles }, retryPending) {
     const identities = await read(bdrIdentities);
     const weights = await read(currentWeights);
     const pending = await read(db => db.prepare('SELECT identity, payload, evidence FROM bdr_discovery_pending WHERE country = ? ORDER BY created, identity')
       .all(run.country));
-    for (const row of pending) {
+    for (const row of retryPending ? pending : []) {
       const candidate = JSON.parse(row.payload);
       if (leadDuplicate(identities, candidate)) {
         counts.duplicate++;
@@ -207,48 +207,59 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
   }
 
   async function tick() {
-    if (running || !Object.values(adapters).some(adapter => adapter.available && adapter.discover)) return false;
+    if (running) return false;
     running = true;
     try {
       const start = now();
       const day = iso(start).slice(0, 10);
       const expiry = iso(start - 7200000);
-      const { enabled, sources, existing, cap, stale } = await read(async db => ({
+      const { enabled, sources, existing, pending, cap, stale } = await read(async db => ({
         enabled: await enabledMarkets(db), sources: await verification.activeSources(db), cap: await dailyCap(db),
-        existing: await db.prepare('SELECT country FROM bdr_discovery_runs WHERE day = ?').all(day),
+        existing: await db.prepare('SELECT country, status FROM bdr_discovery_runs WHERE day = ?').all(day),
+        pending: await db.prepare('SELECT DISTINCT country FROM bdr_discovery_pending').all(),
         stale: await db.prepare("SELECT 1 FROM bdr_discovery_runs WHERE status = 'running' AND started <= ? LIMIT 1").get(expiry),
       }));
       if (stale) {
         await write(db => db.prepare("UPDATE bdr_discovery_runs SET status = 'error', finished = ?, issues = issues + 1 WHERE status = 'running' AND started <= ?")
           .run(iso(start), expiry));
       }
-      if (!cap || !sources.some(source => adapters[source].discover)) return false;
+      if (!cap) return false;
+      const canSearch = sources.some(source => adapters[source].discover);
       const offset = enabled.length ? Math.floor(start / dayMs) % enabled.length : 0;
-      const ordered = [...enabled.slice(offset), ...enabled.slice(0, offset)].filter(country => !existing.some(row => row.country === country));
+      const ordered = [...enabled.slice(offset), ...enabled.slice(0, offset)].filter(country =>
+        !existing.some(row => row.country === country && (row.status !== 'deferred' || !canSearch)) &&
+        (canSearch || pending.some(row => row.country === country)));
       if (!ordered.length) return false;
       const leads = await read(db => db.prepare(`SELECT country, genre FROM leads WHERE is_demo = 0 AND icp_score IS NOT NULL
         AND genre <> '' ORDER BY icp_score DESC, id`).all());
       const batch = await write(async db => {
         const runs = [];
         for (const country of ordered) {
-          const run = { id: randomUUID(), day, country };
+          const id = randomUUID();
           const claimed = await db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
-            VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO NOTHING RETURNING id`)
-            .get(run.id, day, country, iso(now()));
-          if (claimed) runs.push(run);
+            VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO UPDATE SET status = 'running', started = excluded.started
+            WHERE bdr_discovery_runs.status = 'deferred' RETURNING *`).get(id, day, country, iso(now()));
+          if (claimed) runs.push({ ...claimed, resumed: claimed.id !== id });
         }
         return runs;
       });
       const searches = [];
       for (const run of batch) {
         const result = iso(now()).slice(0, 10) === day ? await searchMarket(run, sources, leads) : null;
-        if (result?.attempted) searches.push({ run, result });
-        else await write(db => db.prepare("DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").run(run.id));
+        if (result?.attempted || (result && !run.resumed && pending.some(row => row.country === run.country))) {
+          if (!result.attempted) result.status = 'deferred';
+          searches.push({ run, result });
+        } else await write(db => db.prepare(run.resumed
+          ? "UPDATE bdr_discovery_runs SET status = 'deferred' WHERE id = ? AND status = 'running'"
+          : "DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").run(run.id));
       }
       for (const { run, result } of searches) {
         const { counts } = result;
         let { status } = result;
-        try { await studyMarket(run, sources, result); }
+        if (run.resumed) {
+          for (const key of ['duplicate', 'below_threshold', 'explanation_pending', 'issues']) counts[key] += run[key];
+        }
+        try { await studyMarket(run, sources, result, !run.resumed); }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
           counts.issues++;

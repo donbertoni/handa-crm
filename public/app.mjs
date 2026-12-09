@@ -740,7 +740,7 @@ function verificationSettings() {
 }
 
 function discoverySettings({ dailyCap, maxCap, runs }) {
-  const statuses = { running: 'Em andamento', completed: 'Concluída', error: 'Interrompida' };
+  const statuses = { running: 'Em andamento', completed: 'Concluída', error: 'Interrompida', deferred: 'Limite diário atingido' };
   return `<article><h3>${t("Descoberta diária BDR")}</h3><form data-form="discovery-settings">
     ${field('dailyCap', t("Limite diário de sugestões"), dailyCap, 'number', `min="0" max="${e(maxCap)}" step="1" required`)}
     <p>${t("Defina 0 para pausar a descoberta.")}</p>
