@@ -24,7 +24,7 @@ export function legacyStageFor(stage) {
   return { verified: 'diagnosis', splits_confirmed: 'proposal' }[stage] ?? 'new';
 }
 
-export function openDb(file) {
+export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
@@ -61,7 +61,10 @@ export function openDb(file) {
   try {
     migrateUsers(db);
     migrateLeads(db);
-    if (!db.prepare('SELECT 1 FROM settings').get()) seed(db);
+    if (!db.prepare('SELECT 1 FROM settings').get()) {
+      db.exec("INSERT INTO settings VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'manager');");
+      if (demo) seed(db);
+    }
     migrateRecoveries(db);
     db.exec('COMMIT');
   } catch (error) {
@@ -106,7 +109,7 @@ function migrateLeads(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
   const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
-    commission_rep: 'INTEGER REFERENCES users(id)' };
+    commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))" };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }
@@ -126,9 +129,8 @@ function migrateLeads(db) {
 
 function seed(db) {
   db.exec(`
-    INSERT INTO settings VALUES (1, 1000);
     INSERT INTO users (id, name, role) VALUES
-      (1, 'João Bertoni', 'manager'), (2, 'Camila Torres', 'rep'),
+      (2, 'Camila Torres', 'rep'),
       (3, 'Rafael Costa', 'rep'), (4, 'Valentina Rojas', 'rep');
   `);
   const leads = [

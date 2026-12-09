@@ -1,4 +1,4 @@
-import { formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, stages, statuses } from './domain.mjs';
+import { formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, stages, statuses, tiers } from './domain.mjs';
 
 const q = id => document.getElementById(id);
 const main = q('main');
@@ -15,7 +15,7 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
-const state = { page: '', search: '', stage: '', rep: '' };
+const state = { page: '', search: '', stage: '', rep: '', tier: '' };
 
 const paths = {
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -36,6 +36,8 @@ const icon = key => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"
 const options = (choices, current) => choices.map(([id, label]) =>
   `<option value="${e(id)}"${String(id) === String(current) ? ' selected' : ''}>${e(label)}</option>`).join('');
 const stageBadge = stage => `<span class="pill stage-${e(stage)}">${e(names[stage])}</span>`;
+const tierName = tier => Object.fromEntries(tiers)[tier];
+const tierBadge = tier => tierName(tier) ? ` <span class="pill stage-verified">${tierName(tier)}</span>` : '';
 const statusBadge = status => `<span class="pill status-${e(status)}">${e(Object.fromEntries(statuses)[status])}</span>`;
 const empty = label => `<div class="empty">${e(label)}</div>`;
 const owners = () => [...state.data.managers, ...state.data.reps];
@@ -122,6 +124,7 @@ function filters(board = false) {
   return `<div class="filters">
     <label class="search">${icon('search')}<input id="search" type="search" value="${e(state.search)}" placeholder="Buscar por artista, IPI, sociedade ou contato" aria-label="Buscar leads"></label>
     ${board ? '' : `<select id="stage-filter" aria-label="Filtrar por etapa">${options([['', 'Todas as etapas'], ...stages], state.stage)}</select>`}
+    <select id="tier-filter" aria-label="Filtrar por tier">${options([['', 'Todos os tiers'], ...tiers], state.tier)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="Filtrar por representante">${options([['', 'Todos os representantes'], ...repOptions()], state.rep)}</select>` : ''}
     <span id="result-count" class="muted">${artistCount(matching(board).length)}</span>
   </div>`;
@@ -130,7 +133,8 @@ function filters(board = false) {
 function matching(board = false) {
   const query = normalizeSearch(state.search);
   return state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
-    (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep));
+    (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
+    (!state.tier || l.tier === state.tier));
 }
 
 function followUps() {
@@ -153,7 +157,7 @@ function leadResults() {
   const rows = matching();
   if (!rows.length) return empty('Nenhum lead encontrado.');
   return `<div class="table-wrap"><table><thead><tr><th>Artista</th><th>País</th><th>Etapa</th>${isManager() ? '<th>Representante</th>' : ''}<th>Estimativa</th><th>Atualizado em</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${l.is_demo ? ' <span class="pill stage-prospecting">Demo</span>' : ''}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small></td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small></td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -167,7 +171,7 @@ function boardResults() {
   return stages.map(([stage, label]) => {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${label}<span>${items.length}</span></h2>
-      ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>
+      ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}
         <small>${e([l.country, l.genre].filter(Boolean).join(' · ') || 'Sem detalhes')}</small><strong>${money(l.estimate)}</strong>
         <select aria-label="Mover ${e(l.artist || l.name)} para outra etapa" data-move="${l.id}">${options([['', 'Mover para…'], ...stages.filter(([id]) => id !== stage)], '')}</select></article>`).join('') || empty('Sem leads')}
     </section>`;
@@ -237,7 +241,7 @@ function settings() {
 
 function showAuth(user = null, message = '') {
   if (dialog.open) dialog.close();
-  Object.assign(state, { data: null, users: null, page: '', search: '', stage: '', rep: '' });
+  Object.assign(state, { data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '' });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -323,6 +327,7 @@ function leadForm(lead = {}) {
     ${amountField('estimate', 'Estimativa da Handa (US$)', lead.estimate)}
     ${field('source', 'Origem do lead', lead.source, 'text', 'maxlength="250"')}
     ${select('stage', 'Etapa', stages, lead.stage || 'prospecting')}
+    ${select('tier', 'Tier', [['', 'Não classificado'], ...tiers], lead.tier ?? '')}
     ${dateField('next_contact', 'Próximo contato', lead.next_contact)}
     ${textarea('contact_note', 'Nota do próximo contato', lead.contact_note, 5000)}
     ${textarea('links', 'Plataformas / links (Spotify, catálogo etc.)', lead.links, 2000)}
@@ -365,6 +370,7 @@ async function showDetail(id) {
     ['Estimativa da Handa', money(lead.estimate)], ['Origem', e(lead.source)], ['Cadastrado em', at(lead.created)],
     ['Atualizado em', at(lead.updated)], ['Plataformas / links', linkList(lead.links)], ['Notas', e(lead.notes)]];
   if (lead.legacyStage) pairs.push(['Etapa antes da migração', e(lead.legacyStage)]);
+  if (lead.tier) pairs.push(['Tier', tierBadge(lead.tier)]);
   if (isManager() && lead.commission_rep) pairs.push(['Comissão de', e(repName(lead.commission_rep))]);
   pairs.push(['Próximo contato', date(lead.next_contact)], ['Nota do próximo contato', e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
@@ -414,8 +420,8 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', async event => {
   const target = event.target;
-  if (target.id === 'stage-filter' || target.id === 'rep-filter') {
-    state[target.id === 'stage-filter' ? 'stage' : 'rep'] = target.value;
+  if (['stage-filter', 'rep-filter', 'tier-filter'].includes(target.id)) {
+    state[target.id.split('-')[0]] = target.value;
     refreshResults();
   } else if (target.name === 'status' && target.form?.dataset.form === 'recovery') {
     target.form.querySelector('.payment-fields').hidden = target.value !== 'paid';

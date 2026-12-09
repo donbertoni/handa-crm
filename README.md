@@ -12,13 +12,13 @@ npm test
 npm run start
 ```
 
-Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para alterar o arquivo SQLite (padrão: `~/handa-data/handa.db`). Os dados fictícios são inseridos automaticamente na primeira execução.
+Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para alterar o arquivo SQLite (padrão: `~/handa-data/handa.db`). Um banco novo começa apenas com a conta inicial do gerente. Use `HANDA_SEED_DEMO=1` somente em um banco novo e separado para testes com dados fictícios.
 
 No primeiro início, o servidor gera as credenciais para João Bertoni em um arquivo privado ao lado do banco (por padrão, `~/handa-data/handa.db.initial-credentials.txt`). Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Se o arquivo já existir, as credenciais do novo banco vão para um arquivo com sufixo aleatório, sem sobrescrever o anterior. O servidor informa apenas o caminho. Não envie o arquivo por um canal público.
 
-## Como testar a demonstração
+## Como usar
 
-- Entre como João Bertoni para ver toda a operação e abrir **Usuários**. As três contas de exemplo começam inativas. Ative ou crie uma conta de representante com um e-mail próprio; esse usuário deve trocar a senha temporária no primeiro acesso.
+- Entre como João Bertoni para ver toda a operação e abrir **Usuários**. Crie uma conta de representante com um e-mail próprio; o representante deve trocar a senha temporária no primeiro acesso.
 - Cadastre um artista com nome completo e, se disponíveis, nome artístico, IPI, sociedade de gestão coletiva e estimativa da Handa. Filtre a lista, mude a etapa no funil e abra o histórico para registrar uma nota.
 - No perfil de gerente, registre um recebimento para um lead com contrato assinado. A comissão padrão é de 10% sobre o valor recuperado para o artista: US$ 10.000 geram US$ 1.000 para o representante. A comissão permanece com quem era responsável na assinatura, mesmo que o acompanhamento passe para outra conta. O percentual é registrado ao criar o recebimento; alterar a configuração não muda repasses existentes.
 - Entre na conta de representante e abra **Meus ganhos** para ver somente suas comissões previstas, a receber, pagas e seus vencimentos. As datas informadas no CRM não representam um calendário oficial da Handa. Em **Meus leads** e **Meu funil**, confira os próximos contatos agendados.
@@ -52,3 +52,5 @@ python3 src/import-prospeccao.py --database /caminho/privado/handa.db brasil.pdf
 ```
 
 As duas planilhas não fazem parte deste repositório. A importação é idempotente por nome; os artistas entram em **Prospecção**, com João como responsável. Estimativas de audiência e outros dados sem campo equivalente são guardados nas notas — não são estimativas financeiras da Handa.
+
+Após um backup, para retirar a demonstração de um banco já importado e reclassificar os 100 leads iniciais, execute `node scripts/reset-prospection.mjs /caminho/privado/handa.db /caminho/privado/mapa-de-tiers.json`. O mapa precisa definir um TIER A/B confirmado para cada planilha ou grupo de origem. As chaves de origem são `50 Targets Brasil` (grupos `Tier 1` a `Tier 4`) e `50 Targets Emergentes Brasil` (grupos `G1` a `G4`); use os valores `A` ou `B`.

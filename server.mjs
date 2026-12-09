@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { hasSignedContract, normalizeSearch, stages, statuses } from './src/domain.mjs';
+import { hasSignedContract, normalizeSearch, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 
 const securityHeaders = {
@@ -34,7 +34,7 @@ const brazilDay = new Intl.DateTimeFormat('en-CA', {
 });
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
-  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note'];
+  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier'];
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 
@@ -163,6 +163,11 @@ function api(db, user, method, path, input) {
       }
       if (field === 'rep') return next.rep;
       if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
+      if (field === 'tier') {
+        if (next.tier == null || next.tier === '') return null;
+        if (!tiers.some(([tier]) => tier === next.tier)) bad('Selecione TIER A ou TIER B.');
+        return next.tier;
+      }
       return str(next[field] ?? '', labels[field] ?? 'Campo', ['notes', 'contact_note'].includes(field) ? 5000 : field === 'links' ? 2000 : 250);
     });
     if (!values[0]) bad('Informe o nome civil do artista.');

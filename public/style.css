@@ -43,11 +43,7 @@ nav { display: grid; gap: 5px; }
 .nav-button { display: flex; align-items: center; gap: 11px; text-align: left; padding: 11px 12px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-muted); font-weight: 630; white-space: nowrap; }
 .nav-button:hover { background: var(--bg); }
 .nav-button.active { background: var(--accent); color: var(--accent-fg); border-color: #dcece2; }
-.sidebar-bottom { margin-top: auto; display: grid; gap: 15px; padding-top: 28px; }
-.demo { display: flex; gap: 9px; align-items: flex-start; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); padding: 12px 10px; font-size: 11px; }
-.demo strong, .demo small { display: block; }
-.demo small { margin-top: 4px; font-size: 11px; }
-.demo i, .eyebrow i { display: inline-block; flex: none; width: 7px; height: 7px; margin-top: 4px; border-radius: 50%; background: #32885f; }
+.eyebrow i { display: inline-block; flex: none; width: 7px; height: 7px; margin-top: 4px; border-radius: 50%; background: #32885f; }
 .topbar { background: var(--surface); border-bottom: 1px solid var(--border); min-height: 72px; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 11px clamp(16px, 3vw, 40px); }
 .breadcrumb { color: var(--text-muted); font-size: 13px; }
 .breadcrumb span { margin-inline: 7px; color: #839187; }
@@ -239,9 +235,6 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
   nav { display: flex; overflow: auto; padding: 3px; margin: -3px; }
   .nav-button { padding: 7px 8px; font-size: 12px; min-height: 44px; }
   .nav-button svg { width: 15px; height: 15px; }
-  .sidebar-bottom { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 0; gap: 4px; }
-  .demo { padding: 4px; border: none; background: none; gap: 5px; }
-  .demo small { display: none; }
   .topbar { min-height: 55px; justify-content: flex-end; }
   .breadcrumb { display: none; }
   .page-heading { margin-bottom: 18px; }

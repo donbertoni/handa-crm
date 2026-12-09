@@ -11,7 +11,7 @@ import { openDb } from '../src/db.mjs';
 test('credenciais iniciais privadas, sessões reais e administração somente pelo gerente', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'handa-auth-'));
   const file = join(dir, 'initial-credentials.txt');
-  const db = openDb(':memory:');
+  const db = openDb(':memory:', { demo: true });
   bootstrapManager(db, file);
   bootstrapManager(db, file);
   assert.equal(statSync(file).mode & 0o777, 0o600);

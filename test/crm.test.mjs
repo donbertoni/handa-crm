@@ -10,6 +10,7 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb, viewLead } from '../src/db.mjs';
 import { commission, formatDateEntry, parseDateEntry, parseUSD, stages } from '../src/domain.mjs';
 import { importLeads } from '../src/import-leads.mjs';
+import { resetProspection } from '../scripts/reset-prospection.mjs';
 
 test('calcula 10% sobre royalties recuperados e arredonda centavos', () => {
   assert.equal(commission(1_000_000), 100_000);
@@ -36,7 +37,7 @@ test('mostra datas com dia primeiro e converte para o formato da API', () => {
 });
 
 test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t => {
-  const db = openDb(':memory:');
+  const db = openDb(':memory:', { demo: true });
   const password = 'credencial de teste';
   const accounts = [1, 2, 3].map(id => [id, 'perfil' + id + '@example.com']);
   const configure = db.prepare('UPDATE users SET email = ?, active = 1, must_change = 0, password_hash = ? WHERE id = ?');
@@ -173,7 +174,7 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
   const dir = mkdtempSync(join(tmpdir(), 'handa-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'handoff.db');
-  const previous = openDb(path);
+  const previous = openDb(path, { demo: true });
   t.after(() => previous.close());
   previous.exec(`
     DROP TRIGGER leads_legacy_stage_changed;
@@ -218,8 +219,11 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
 test('importa sem duplicar e atribui artistas ao gerente, sem marcar como demo', t => {
   const db = openDb(':memory:');
   t.after(() => db.close());
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM users').get().total, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM leads').get().total, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM recoveries').get().total, 0);
   const source = '50 Targets Brasil';
-  const row = { name: 'Artista de Exemplo', email: 'booking@example.com', notes: 'Dados da planilha.' };
+  const row = { name: 'Artista de Exemplo', email: 'booking@example.com', notes: 'Dados da planilha.', tier: 'A' };
   assert.deepEqual(importLeads(db, source, [row]), { source, imported: 1, duplicates: 0 });
   assert.deepEqual(importLeads(db, source, [{ name: ' ARTÍSTA DE EXEMPLO ' }]), { source, imported: 0, duplicates: 1 });
   const result = viewLead(db.prepare('SELECT * FROM leads WHERE source = ?').get(source));
@@ -228,5 +232,27 @@ test('importa sem duplicar e atribui artistas ao gerente, sem marcar como demo',
   assert.equal(result.notes, row.notes);
   assert.equal(result.rep, 1);
   assert.equal(result.stage, 'prospecting');
+  assert.equal(result.tier, 'A');
   assert.equal(result.is_demo, 0);
+});
+
+test('limpa somente a demonstração após confirmar os tiers de todas as origens', t => {
+  const db = openDb(':memory:', { demo: true });
+  t.after(() => db.close());
+  const brasil = '50 Targets Brasil';
+  const emerging = '50 Targets Emergentes Brasil';
+  importLeads(db, brasil, [{ name: 'Primeiro artista real', notes: 'Grupo / nicho: Tier 1 · Produtor' }]);
+  importLeads(db, emerging, [{ name: 'Segundo artista real' }]);
+  db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'signed' WHERE is_demo = 0");
+  db.exec("INSERT INTO sessions VALUES ('demo-session', 2, 99999)");
+  assert.throws(() => resetProspection(db, { [brasil]: 'A' }, 1), /Falta o mapeamento/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leads WHERE is_demo = 1').get().n, 12);
+  const result = resetProspection(db, { [brasil]: { 'Tier 1': 'A' }, [emerging]: 'B' }, 1);
+  assert.deepEqual(result.leads.map(row => ({ ...row })), [
+    { tier: 'A', stage: 'prospecting', total: 1 }, { tier: 'B', stage: 'prospecting', total: 1 },
+  ]);
+  assert.deepEqual(result.users.map(row => ({ ...row })), [{ role: 'manager', total: 1 }]);
+  assert.equal(result.recoveries, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity').get().n, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
 });

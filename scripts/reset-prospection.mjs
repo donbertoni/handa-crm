@@ -1,0 +1,61 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { openDb } from '../src/db.mjs';
+
+const sources = ['50 Targets Brasil', '50 Targets Emergentes Brasil'];
+
+export function resetProspection(db, mapping, expectedPerSource = 50) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const leads = db.prepare('SELECT id, source, notes FROM leads WHERE is_demo = 0').all();
+    if (leads.length !== sources.length * expectedPerSource ||
+      sources.some(source => leads.filter(lead => lead.source === source).length !== expectedPerSource)) {
+      throw new Error('Os leads reais não correspondem aos totais esperados das duas planilhas.');
+    }
+    if (db.prepare('SELECT 1 FROM recoveries JOIN leads ON leads.id = recoveries.lead WHERE leads.is_demo = 0 LIMIT 1').get()) {
+      throw new Error('Há recebimentos reais; a reinicialização não foi aplicada.');
+    }
+    const tiers = leads.map(lead => {
+      const group = /^Grupo \/ nicho:\s*(Tier [1-4]|G[1-4])\b/im.exec(lead.notes)?.[1];
+      const source = mapping[lead.source];
+      const tier = typeof source === 'string' ? source : source?.[group];
+      if (tier !== 'A' && tier !== 'B') throw new Error('Falta o mapeamento TIER A/B para ' + lead.source + (group ? ' / ' + group : '') + '.');
+      return [tier, lead.id];
+    });
+    const demo = db.prepare(`SELECT id FROM users WHERE role = 'rep' AND
+      ((id = 2 AND name = 'Camila Torres') OR (id = 3 AND name = 'Rafael Costa') OR (id = 4 AND name = 'Valentina Rojas'))`).all();
+    db.exec(`
+      DELETE FROM recoveries WHERE lead IN (SELECT id FROM leads WHERE is_demo = 1);
+      DELETE FROM leads WHERE is_demo = 1;
+    `);
+    const update = db.prepare("UPDATE leads SET tier = ?, stage = 'new', workflow_stage = 'prospecting', commission_rep = NULL WHERE id = ?");
+    for (const args of tiers) update.run(...args);
+    for (const { id } of demo) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    }
+    const result = {
+      leads: db.prepare('SELECT tier, workflow_stage AS stage, COUNT(*) AS total FROM leads GROUP BY tier, workflow_stage ORDER BY tier').all(),
+      users: db.prepare('SELECT role, COUNT(*) AS total FROM users GROUP BY role ORDER BY role').all(),
+      recoveries: db.prepare('SELECT COUNT(*) AS total FROM recoveries').get().total,
+    };
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [path, mappingPath] = process.argv.slice(2);
+  if (!path || !mappingPath) throw new Error('Uso: node scripts/reset-prospection.mjs BANCO MAPA_DE_TIERS.json (faça um backup antes).');
+  const mapping = JSON.parse(readFileSync(mappingPath, 'utf8'));
+  const db = openDb(resolve(path));
+  try {
+    console.log(JSON.stringify(resetProspection(db, mapping)));
+  } finally {
+    db.close();
+  }
+}

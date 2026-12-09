@@ -14,6 +14,7 @@ export const hasSignedContract = stage =>
   ['signed', 'claim', 'recovered', 'artist_paid', 'commission_paid'].includes(stage);
 
 export const statuses = [['expected', 'Previsto'], ['pending', 'Pendente'], ['paid', 'Pago']];
+export const tiers = [['A', 'TIER A'], ['B', 'TIER B']];
 export const commission = (cents, basisPoints = 1000) =>
   Number((BigInt(cents) * BigInt(basisPoints) + 5000n) / 10000n);
 
