@@ -44,6 +44,7 @@ const paths = {
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
+  import: '<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -101,7 +102,7 @@ function pages() {
   return isManager() ? [
     ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
     ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
-    ...(isAdmin() ? [['settings', t("Configurações")], ['users', t("Usuários")]] : []),
+    ...(isAdmin() ? [['import', t("Importar leads")], ['settings', t("Configurações")], ['users', t("Usuários")]] : []),
   ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
 }
 
@@ -120,7 +121,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, users })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, users, import: importPage })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -189,7 +190,8 @@ function followUps() {
 }
 
 function leads() {
-  return title(t("Relacionamento"), isManager() ? t("Leads") : t("Meus leads"), t("Organize os contatos e acompanhe o histórico de cada artista."), addLead()) +
+  const actions = isAdmin() ? `<div class="lead-actions">${addLead()}<button class="secondary" data-page="import">${t("Importar leads")}</button></div>` : addLead();
+  return title(t("Relacionamento"), isManager() ? t("Leads") : t("Meus leads"), t("Organize os contatos e acompanhe o histórico de cada artista."), actions) +
     (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
 }
 
@@ -379,6 +381,44 @@ function downloadCsv(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function importPage() {
+  const draft = state.importDraft;
+  const preview = draft?.preview;
+  const result = state.importResult;
+  const columns = [['line', 'Linha'], ['artist', 'Artista'], ['status', 'Resultado'], ['error', 'Validação']];
+  const statusLabels = { imported: 'Importado', updated: 'Atualizado', skipped: 'Ignorado', failed: 'Falhou' };
+  const summary = sheet => `<div class="import-totals">${Object.entries(sheet.totals).map(([key, count]) => `<span>${t(statusLabels[key])}: <b>${count}</b></span>`).join('')}</div>`;
+  const table = (sheet, raw = false) => `<div class="table-wrap" tabindex="0" aria-label="${t("Resultado")}"><table>
+    <thead><tr>${columns.map(([, label]) => `<th scope="col">${t(label)}</th>`).join('')}
+      ${raw ? sheet.headers.map(label => `<th scope="col">${e(label || '—')}</th>`).join('') : ''}</tr></thead>
+    <tbody>${sheet.results.map(row => `<tr>${columns.map(([key]) => `<td>${key === 'status' ? t(statusLabels[row.status]) : e(row[key] || '—')}</td>`).join('')}
+      ${raw ? sheet.headers.map((_, i) => `<td>${e(row.values?.[i] || '—')}</td>`).join('') : ''}</tr>`).join('')}</tbody></table></div>`;
+  return title(t("Relacionamento"), t("Importar leads"), t("Importe uma planilha CSV ou Excel sem substituir o cadastro manual."),
+    `<button class="secondary" data-action="import-template">${t("Baixar modelo CSV")}</button>`) +
+    `<form class="panel import-form" data-form="import-file">
+      ${field('file', t("Arquivo CSV ou XLSX"), '', 'file', 'accept=".csv,.xlsx" required')}
+      <button class="primary">${t("Carregar arquivo")}</button><p class="form-error" role="alert"></p></form>` +
+    (preview ? `<section class="panel import-panel"><div class="panel-heading"><div><h2>${t("Mapeamento de colunas")}</h2><p>${e(preview.name)}</p></div></div>
+      <form data-form="import-preview" class="import-form">
+        <div class="form-grid">
+          ${select('rep', t("Partner padrão"), repOptions(), draft.rep)}
+          ${select('tier', t("Tier padrão"), [['', '—'], ...tiers], draft.tier)}
+          ${select('policy', t("Duplicatas"), [['skip', t("Ignorar duplicatas")], ['update', t("Atualizar duplicatas")]], draft.policy)}
+        </div><details open><summary>${t("Colunas do arquivo")}</summary><div class="form-grid import-mapping">
+        ${preview.fields.map(([key, label]) => select('map_' + key, t(label),
+          [['', t("Não importar")], ...preview.headers.map((name, i) => [i, name || String(i + 1)])], preview.mapping[key] ?? '')).join('')}
+        </div></details>
+        <div class="lead-actions"><button class="secondary">${t("Atualizar prévia")}</button>
+          <button class="primary" type="button" data-action="import-commit"${preview.totals.imported + preview.totals.updated ? '' : ' disabled'}>${t("Importar linhas válidas")}</button></div>
+        <p class="form-error" role="alert"></p>
+      </form></section>
+      <section class="panel import-panel"><div class="panel-heading"><div><h2>${t("Prévia: primeiras 10 linhas")}</h2>
+        <p>${t("A validação é feita em todo o arquivo. As alterações só são salvas após a confirmação.")}</p></div></div>
+        ${summary(preview)}${table(preview, true)}</section>` : '') +
+    (result ? `<section class="panel import-panel"><div class="panel-heading"><h2>${t("Resultado da importação")}</h2></div>
+      ${summary(result)}${table(result)}</section>` : '');
+}
+
 function settings() {
   return title(t("Administração"), t("Configurações"), t("Gerencie o percentual aplicado às novas comissões.")) +
     `<section class="panel settings"><h2>${t("Comissão dos representantes")}</h2><p>${t("O percentual incide sobre o valor recuperado para o artista, não sobre a taxa da Handa. Alterações não afetam os recebimentos já registrados.")}</p>
@@ -390,7 +430,7 @@ function settings() {
 function showAuth(user = null, message = '') {
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
-    report: null, reportFilters: null, reportSort: null });
+    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -647,6 +687,21 @@ document.addEventListener('click', async event => {
     if (action === 'new') leadForm();
     if (action === 'detail') await showDetail(id);
     if (action === 'report-print') window.print();
+    if (action === 'import-template') {
+      const headers = ['Nome completo', 'Nome artístico', 'E-mail', 'Telefone', 'País', 'Gênero', 'Distribuidora', 'Editora', 'Links', 'Faixas',
+        'Estimativa', 'Tier', 'Partner', 'IPI', 'Sociedade de gestão coletiva', 'Próximo contato', 'Nota do próximo contato', 'Notas'];
+      downloadCsv('handa-leads-template.csv', [headers.map(label => t(label))]);
+    }
+    if (action === 'import-commit') {
+      if (!confirm(t("Importar as linhas válidas com o mapeamento da prévia?"))) return;
+      button.disabled = true;
+      try {
+        const { preview, ...draft } = state.importDraft;
+        state.importResult = await api('leads/import', 'POST', { ...draft, mapping: preview.mapping, commit: true });
+        state.importDraft = null;
+        await refresh();
+      } finally { button.disabled = false; }
+    }
     if (action === 'report-sort') {
       const sort = state.reportSort ?? { key: 'contracts', direction: -1 };
       state.reportSort = { key: id, direction: sort.key === id ? -sort.direction : id === 'name' ? 1 : -1 };
@@ -729,6 +784,31 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'report-filters') {
       await loadReport(Object.fromEntries(Object.entries(data).filter(([, value]) => value)));
+      render();
+      return;
+    }
+    if (key === 'import-file') {
+      const file = data.file;
+      if (!file?.size) throw new Error(t("Selecione um arquivo CSV ou XLSX."));
+      if (file.size > 5 * 1024 * 1024) throw new Error(t("O tamanho da solicitação excede o limite permitido."));
+      const fileData = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = () => reject(new Error(t("O arquivo não pôde ser lido.")));
+        reader.readAsDataURL(file);
+      });
+      const draft = { filename: file.name, file: fileData, rep: state.data.user.id, tier: '', policy: 'skip' };
+      state.importDraft = { ...draft, preview: await api('leads/import', 'POST', draft) };
+      state.importResult = null;
+      render();
+      return;
+    }
+    if (key === 'import-preview') {
+      const { filename, file } = state.importDraft;
+      const draft = { filename, file, rep: data.rep, tier: data.tier, policy: data.policy };
+      const mapping = Object.fromEntries(Object.entries(data).filter(([key, value]) => key.startsWith('map_') && value !== '')
+        .map(([key, value]) => [key.slice(4), Number(value)]));
+      state.importDraft = { ...draft, preview: await api('leads/import', 'POST', { ...draft, mapping }) };
       render();
       return;
     }

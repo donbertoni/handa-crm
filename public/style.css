@@ -75,6 +75,15 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .report-section { min-width: 0; margin-bottom: 18px; }
 .report-table th button { text-align: left; }
 .contact-check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.lead-actions, .import-totals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.import-form { display: grid; gap: 14px; padding: 16px; margin-bottom: 16px; }
+.import-form > button { justify-self: start; }
+.import-form :is(button, select, input) { min-height: 44px; }
+.import-form .form-error:empty { display: none; }
+.import-panel { min-width: 0; margin-bottom: 18px; }
+.import-mapping { margin-top: 12px; }
+.import-totals { padding: 0 16px 16px; }
+.import-totals span { background: var(--accent); color: var(--accent-fg); border-radius: 20px; padding: 5px 10px; }
 @media print {
   body { background: white; }
   body:has(.report-section) :is(button:not(th button), nav, .report-filters, .report-exports, #toast, #account-role, #language) { display: none !important; }

@@ -8,6 +8,7 @@ import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from '.
 import { canReview, hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
+import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -80,7 +81,7 @@ async function body(req, maxBytes) {
 }
 
 async function transaction(db, fn) {
-  if (db.inTransaction) return fn();
+  if (db.inTransaction || db.isTransaction) return fn();
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = await fn();
@@ -92,7 +93,7 @@ async function transaction(db, fn) {
   }
 }
 
-async function api(db, user, method, path, input, locale) {
+async function api(db, user, method, path, input, locale, { validateOnly = false } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -154,6 +155,59 @@ async function api(db, user, method, path, input, locale) {
       recoveries: (await getRecoveries(db, user)).map(row => viewRecovery(row, user)),
       partners,
     }, { from, to, tier: input.tier, partner, today: brazilDay.format(new Date()) });
+  }
+  if (is('POST', 'leads/import')) {
+    if (!manager) forbid();
+    const { name, headers, rows, mapping: auto } = input.sheet;
+    const mapping = input.mapping ?? auto;
+    if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping) ||
+        Object.entries(mapping).some(([field, column]) => !Object.hasOwn(importFields, field) ||
+          !Number.isInteger(column) || column < 0 || column >= headers.length)) {
+      bad('Mapeamento de colunas inválido.');
+    }
+    const commit = input.commit === true;
+    const policy = input.policy ?? 'skip';
+    if (!['skip', 'update'].includes(policy)) bad('Escolha como tratar duplicatas.');
+    const defaults = { rep: input.rep ?? user.id, tier: input.tier };
+    const owners = await db.prepare("SELECT id, name, email FROM users WHERE active = 1 AND role IN ('admin', 'partner')").all();
+    return transaction(db, async () => {
+      const existing = await db.prepare('SELECT id, artist, name, email FROM leads ORDER BY id').all();
+      const results = [];
+      const totals = { imported: 0, updated: 0, skipped: 0, failed: 0 };
+      for (const row of rows) {
+        const fields = importPayload(row.values, mapping, defaults, owners, locale);
+        const candidate = { ...fields, name: fields.name ?? fields.artist };
+        let status, error, id;
+        try {
+          const matches = duplicateIds(existing, candidate);
+          if (matches.length && policy === 'skip') {
+            status = 'skipped';
+          } else {
+            if (matches.length > 1) bad('Os dados correspondem a mais de um lead.');
+            if (!matches.length) fields.name = candidate.name;
+            const target = matches[0];
+            const match = existing.find(lead => lead.id === target);
+            if (match && target < 0) fields.name ??= match.name;
+            ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
+              { ...fields, source: name, force: true }, locale, { validateOnly: !commit }));
+            status = target ? 'updated' : 'imported';
+            if (match) Object.assign(match, fields);
+            else existing.push({ ...candidate, id: id ?? -row.line });
+          }
+        } catch (failure) {
+          if (!(failure instanceof HttpError)) throw failure;
+          status = 'failed';
+          error = translate(locale, failure.messageKey, failure.field ? { field: translate(locale, failure.field) } : {});
+        }
+        totals[status]++;
+        if (commit || results.length < 10) {
+          results.push({ line: row.line, artist: candidate.artist || candidate.name || '', status, error,
+            ...(!commit && { values: row.values.map(value => String(value ?? '').slice(0, 250)) }) });
+        }
+      }
+      return { name, headers, mapping, fields: Object.entries(importFields).map(([key, [label]]) => [key, label]),
+        totals, results };
+    });
   }
   if (signingAction && method === 'POST' && Number.isSafeInteger(Number(signingAction[1]))) {
     return transaction(db, async () => {
@@ -249,6 +303,7 @@ async function api(db, user, method, path, input, locale) {
     const email = values[leadFields.indexOf('email')];
     if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
     const stageChanged = next.stage !== old?.stage;
+    if (validateOnly) return { id: old?.id };
     values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
       stageChanged ? next.stage : stored.workflow_stage,
       hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null);
@@ -418,7 +473,19 @@ export function createApp(store, {
         if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
-        const input = hasBody ? await body(req, maxBodyBytes) : path === '/api/reports' ? Object.fromEntries(searchParams) : {};
+        const importing = path === '/api/leads/import' && method === 'POST';
+        if (importing) {
+          await withDatabase(async db => {
+            const session = await readSession(db, req);
+            if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+            locale = session.user.locale ?? locale;
+            if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+            if (session.user.role !== 'admin') forbid();
+          });
+        }
+        const input = hasBody ? await body(req, importing ? Math.ceil(5 * 1024 * 1024 / 3) * 4 + 4096 : maxBodyBytes)
+          : path === '/api/reports' ? Object.fromEntries(searchParams) : {};
+        if (importing) input.sheet = await readImport(input);
         if (path === '/api/login' && method === 'POST') {
           const result = await login(withDatabase, req, input, ip);
           locale = result.user.locale ?? locale;

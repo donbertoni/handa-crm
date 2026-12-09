@@ -78,6 +78,19 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   await req('users', { cookie: gestor.cookie, status: 403 });
   await req('reports', { cookie: rep.cookie, status: 403 });
   assert.equal((await req('reports', { cookie: gestor.cookie })).data.conversion.length, 9);
+  const csvFile = Buffer.from('\uFEFFNome artístico;E-mail;Tier\nÁgua Viva;water@example.test;B\nAgua Viva;water@example.test;A\nInválido;invalid;A').toString('base64');
+  const upload = (cookie, data, status = 201) => req('leads/import', { cookie, method: 'POST', status,
+    data: { filename: 'leads.csv', file: csvFile, ...data } });
+  await upload(rep.cookie, {}, 403);
+  await upload(gestor.cookie, {}, 403);
+  await upload(undefined, {}, 401);
+  const preview = await upload(manager.cookie, {});
+  assert.deepEqual(preview.data.totals, { imported: 1, updated: 0, skipped: 1, failed: 1 });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM leads WHERE email = 'water@example.test'").get().n, 0);
+  const imported = await upload(manager.cookie, { commit: true, policy: 'update' });
+  assert.deepEqual(imported.data.totals, { imported: 1, updated: 1, skipped: 0, failed: 1 });
+  const saved = db.prepare("SELECT tier, workflow_stage, rep, source FROM leads WHERE email = 'water@example.test'").get();
+  assert.deepEqual({ ...saved }, { tier: 'A', workflow_stage: 'prospecting', rep: manager.data.user.id, source: 'leads.csv' });
   for (const [path, method] of [['leads', 'POST'], ['leads/10', 'PATCH'], ['leads/10', 'DELETE'],
     ['leads/10/activity', 'POST'], ['settings', 'PATCH'], ['recoveries', 'POST']]) {
     await req(path, { cookie: gestor.cookie, method, data: {}, status: 403 });

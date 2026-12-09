@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { strToU8, zipSync } from 'fflate';
+import { autoMap, duplicateIds, importPayload, parseCsv, readImport } from '../src/import.mjs';
+
+test('import parses BOM, both CSV delimiters, multiline cells and trilingual headers', () => {
+  assert.deepEqual(parseCsv(Buffer.from('\uFEFFArtista;Correo electrónico;Notes\r\nBanda;a@example.test;"linha\n""duas"""')),
+    [['Artista', 'Correo electrónico', 'Notes'], ['Banda', 'a@example.test', 'linha\n"duas"']]);
+  assert.deepEqual(parseCsv(Buffer.from('Artist,Phone\n"Banda, duo",123')), [['Artist', 'Phone'], ['Banda, duo', '123']]);
+  assert.deepEqual(autoMap(['Artista', 'Correo electrónico', 'Nome completo', 'Notes']), { artist: 0, email: 1, name: 2, notes: 3 });
+  assert.deepEqual(duplicateIds([{ id: 1, artist: 'Água Viva' }, { id: 2, email: 'A@example.test' }],
+    { artist: 'agua-viva', email: 'a@example.test' }), [1, 2]);
+  assert.deepEqual(importPayload(['TIER B', 'JOSE', 12.5], { tier: 0, rep: 1, estimate: 2 }, {},
+    [{ id: 1, name: 'José' }], 'pt-BR'), { tier: 'B', rep: 1, estimate: 1250 });
+});
+
+test('import reads values from the first worksheet of an XLSX file', async () => {
+  const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const archive = zipSync(Object.fromEntries(Object.entries({
+    '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+    'xl/workbook.xml': `<workbook xmlns="${main}" xmlns:r="${office}"><sheets><sheet name="Leads" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    'xl/worksheets/sheet1.xml': `<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Artist</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Água Viva</t></is></c></row></sheetData></worksheet>`,
+  }).map(([key, value]) => [key, strToU8(value)])));
+  const sheet = await readImport({ filename: 'leads.xlsx', file: Buffer.from(archive).toString('base64') });
+  assert.deepEqual(sheet.mapping, { artist: 0 });
+  assert.deepEqual(sheet.rows, [{ line: 2, values: ['Água Viva'] }]);
+});
