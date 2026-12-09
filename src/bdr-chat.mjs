@@ -5,6 +5,7 @@ import { marketCode } from './domain.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { latestInstruction } from './meetings.mjs';
 import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
+import { youtubeDetailUnits } from './verification-sources.mjs';
 
 const bad = key => { throw new HttpError(400, key); };
 const readChat = async (db, owner) => {
@@ -60,10 +61,13 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         const country = marketCode(input.country);
         if (name.length > 100 || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'’&!+\-–()]*$/u.test(name) || /\d{7,}/u.test(name)) bad('Informe apenas o nome artístico público.');
         if (!country || !markets.includes(country)) bad('Mercado inválido ou desativado.');
-        const results = await Promise.allSettled(sources.map(source => adapters[source].search(name, spend)));
+        const spendSearch = (source, units) => verification.spend(source, units, user, source === 'youtube' ? youtubeDetailUnits : 0);
+        const results = await Promise.allSettled(sources.map(source => adapters[source].search(name, spendSearch)));
         const candidates = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
-        const failedSources = sources.filter((_, i) => results[i].status === 'rejected');
-        const next = { turns: [...state.turns.slice(-11), { name, country, count: candidates.length }], candidates, failedSources, result: null };
+        const quotaSources = sources.filter((_, i) => results[i].status === 'rejected' && results[i].reason?.message === 'budget');
+        if (!candidates.length && quotaSources.length) throw new HttpError(429, 'Cota diária esgotada.');
+        const failedSources = sources.filter((source, i) => results[i].status === 'rejected' && !quotaSources.includes(source));
+        const next = { turns: [...state.turns.slice(-11), { name, country, count: candidates.length }], candidates, failedSources, quotaSources, result: null };
         await write(async db => {
           if (state.result) await db.prepare('DELETE FROM prospect_evaluations WHERE id = ? AND owner = ?').run(state.result.evaluationId, owner);
           await saveChat(db, owner, next);

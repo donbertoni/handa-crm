@@ -32,6 +32,7 @@ const messages = {
   'Sem dados públicos': ['Sin datos públicos', 'No public data'],
   'Erro na fonte': ['Error en la fuente', 'Source error'],
   'Limite diário atingido': ['Límite diario alcanzado', 'Daily limit reached'],
+  'Cota diária esgotada.': ['Cuota diaria agotada.', 'Daily quota exhausted.'],
   'Status da verificação': ['Estado de verificación', 'Verification status'],
   'Sem evidências verificadas': ['Sin evidencias verificadas', 'No verified evidence'],
   'Histórico de verificações': ['Historial de verificaciones', 'Verification history'],

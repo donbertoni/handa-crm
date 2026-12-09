@@ -69,6 +69,12 @@ test('chat usage is per account and cannot spend the worker half of a provider b
   assert.equal(await agent.spend('youtube', 1), false);
   now += 86400000;
   assert.equal(await agent.spend('youtube', 500, staff), true);
+  assert.equal(await agent.spend('youtube', 200, partner, 1), false);
+  assert.equal(await agent.spend('spotify', 200, partner), true);
+  await agent.configure('youtube', true, 1500);
+  assert.equal(await agent.spend('youtube', 100, partner, 1), false);
+  assert.equal(await agent.spend('youtube', 99, partner, 1), true);
+  assert.equal(await agent.spend('youtube', 1, partner), true);
 });
 
 test('no upcoming US shows clears an agent estimate and removes it from ICP without clearing manual values', async t => {
@@ -241,4 +247,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   await call('leads/' + lead.id, { cookie: a, method: 'DELETE' });
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM verification_evidence WHERE kind = 'lead' AND target = ?").get(String(lead.id)).n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM verification_jobs WHERE kind = 'lead' AND target = ?").get(String(lead.id)).n, 0);
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: true, budget: 200 } });
+  db.prepare("UPDATE agent_sources SET used = 0, chat_used = 0 WHERE source = 'youtube'").run();
+  const { result: quotaError } = await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Quota Artist', country: 'BR' }, status: 429 });
+  assert.equal(quotaError.error, 'Cota diária esgotada.');
+  assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'youtube'").get().used, 0);
 });

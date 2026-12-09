@@ -4,6 +4,7 @@ import { normalizeSearch } from './domain.mjs';
 export const verificationSources = {
   youtube: 9500, spotify: 1000, musicbrainz: 1500, lastfm: 500, bandsintown: 500,
 };
+export const youtubeDetailUnits = 1;
 const normalized = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
 const metric = (field, value, url, method = 'measured') => {
   if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
@@ -83,7 +84,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return item && candidate('youtube', item.id, item.snippet?.title, ytLink(item.id))[0];
       },
       async fetch(identity, spend) {
-        const result = await youtube('channels', { part: 'statistics', id: identity.id }, spend);
+        const result = await youtube('channels', { part: 'statistics', id: identity.id }, spend, youtubeDetailUnits);
         const stats = result.items?.[0]?.statistics;
         if (!stats) return [];
         return [...numberMetric('youtube_views', stats.viewCount, identity.url),

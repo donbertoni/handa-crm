@@ -590,6 +590,7 @@ function bdrChat() {
       <ul>${chat.candidates.map((row, i) => `<li><a href="${e(publicUrl(row.url))}" target="_blank" rel="noopener noreferrer">
         ${i + 1}. ${e(row.name)} · ${e(verificationSources[row.source])}</a></li>`).join('')}</ul>` : ''}
     ${chat.failedSources?.length ? `<p>${t("Fonte de verificação indisponível.")} ${e(chat.failedSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
+    ${chat.quotaSources?.length ? `<p>${t("Cota diária esgotada.")} ${e(chat.quotaSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
     ${result ? `<div role="status"><h3>${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
       ${verificationView({ evidence: result.evidence })}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
