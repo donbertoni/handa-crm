@@ -1,0 +1,160 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { commission, hasSignedContract } from './domain.mjs';
+
+const legacyLabels = {
+  contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
+  proposal: 'Proposta enviada', negotiation: 'Negociação',
+};
+
+export function viewLead({ stage, workflow_stage, ...lead }) {
+  return {
+    ...lead,
+    stage: workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting'),
+    legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,
+  };
+}
+
+export function legacyStageFor(stage) {
+  if (hasSignedContract(stage)) return 'signed';
+  if (stage === 'lost') return 'lost';
+  return { verified: 'diagnosis', splits_confirmed: 'proposal' }[stage] ?? 'new';
+}
+
+export function openDb(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      id INTEGER PRIMARY KEY CHECK(id = 1), rate INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS leads (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, artist TEXT NOT NULL,
+      email TEXT NOT NULL, phone TEXT NOT NULL, country TEXT NOT NULL, genre TEXT NOT NULL,
+      distributor TEXT NOT NULL, publisher TEXT NOT NULL, links TEXT NOT NULL,
+      tracks INTEGER, estimate INTEGER, source TEXT NOT NULL, rep INTEGER NOT NULL REFERENCES users(id),
+      notes TEXT NOT NULL, stage TEXT NOT NULL,
+      created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS activity (
+      id INTEGER PRIMARY KEY, lead INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+      author INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL,
+      at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS recoveries (
+      id INTEGER PRIMARY KEY, lead INTEGER NOT NULL REFERENCES leads(id) ON DELETE RESTRICT,
+      rep INTEGER NOT NULL REFERENCES users(id), amount INTEGER NOT NULL,
+      recovered TEXT, due TEXT, status TEXT NOT NULL, rate INTEGER NOT NULL
+    );
+  `);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    migrateUsers(db);
+    migrateLeads(db);
+    migrateRecoveries(db);
+    if (!db.prepare('SELECT 1 FROM settings').get()) seed(db);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
+function migrateUsers(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
+  const columns = { email: 'TEXT', password_hash: 'TEXT', active: 'INTEGER NOT NULL DEFAULT 0', must_change: 'INTEGER NOT NULL DEFAULT 1' };
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) db.exec('ALTER TABLE users ADD COLUMN ' + name + ' ' + definition);
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email);
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+  `);
+}
+
+function migrateRecoveries(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(recoveries)').all().map(column => column.name));
+  if (!existing.has('paid_on')) db.exec('ALTER TABLE recoveries ADD COLUMN paid_on TEXT');
+  if (!existing.has('payment_reference')) db.exec('ALTER TABLE recoveries ADD COLUMN payment_reference TEXT');
+}
+
+function migrateLeads(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
+  const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
+    is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''" };
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
+  }
+  if (!existing.has('is_demo')) {
+    db.exec("UPDATE leads SET is_demo = 1 WHERE id IN (SELECT lead FROM activity WHERE body = 'Lead cadastrado na demonstração.')");
+  }
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS leads_legacy_stage_changed
+    AFTER UPDATE OF stage ON leads
+    WHEN NEW.stage IS NOT OLD.stage AND NEW.workflow_stage IS OLD.workflow_stage
+    BEGIN
+      UPDATE leads SET workflow_stage = NULL WHERE id = NEW.id;
+    END;
+  `);
+}
+
+function seed(db) {
+  db.exec(`
+    INSERT INTO settings VALUES (1, 1000);
+    INSERT INTO users (id, name, role) VALUES
+      (1, 'João Bertoni', 'manager'), (2, 'Camila Torres', 'rep'),
+      (3, 'Rafael Costa', 'rep'), (4, 'Valentina Rojas', 'rep');
+  `);
+  const leads = [
+    ['Mariana Alves', 'Maré Alta', 'Brasil', 'MPB / Indie', 'Tratore', 42, 14800, 2, 'new'],
+    ['Diego Moreno', 'Diego Moreno', 'México', 'Pop latino', 'ONErpm', 24, 8200, 3, 'new'],
+    ['Laura Gómez', 'Luna de Sal', 'Colômbia', 'Folk latino', 'CD Baby', 36, 12350, 4, 'contacted'],
+    ['Gabriel Nascimento', 'Gabriel Nascimento', 'Brasil', 'Samba', 'Believe', 29, 9400, 2, 'contacted'],
+    ['Júlia Martins', 'Júlia M.', 'Brasil', 'Pop', 'Symphonic', 52, 18000, 2, 'qualified'],
+    ['Camilo Ortiz', 'Cami Ortiz', 'Colômbia', 'Urbano', 'DistroKid', 31, 7200, 4, 'qualified'],
+    ['Tomás Herrera', 'Tomás & Los Días', 'Argentina', 'Rock alternativo', 'CD Baby', 64, 23500, 3, 'diagnosis'],
+    ['Isabel Ramírez', 'Isa Ramírez', 'México', 'Cantautora', 'ONErpm', 38, 15600, 4, 'proposal'],
+    ['Pedro Oliveira', 'Pedro O.', 'Brasil', 'Hip-hop', 'Tratore', 47, 19600, 3, 'negotiation'],
+    ['Bruna Campos', 'Bruna Campos', 'Brasil', 'MPB', 'Believe', 51, 22000, 2, 'signed'],
+    ['Matías Silva', 'Matías Silva', 'Chile', 'Indie pop', 'DistroKid', 33, 14700, 4, 'signed'],
+    ['Andrés Vega', 'Andrés Vega', 'Peru', 'Eletrônica', 'TuneCore', 18, 5800, 3, 'lost'],
+  ];
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, tracks, estimate, source, rep, notes, stage,
+    created, updated, is_demo) VALUES (?, ?, ?, '', ?, ?, ?, '', '', ?, ?, ?, ?, '', ?, datetime('now', ?), datetime('now', ?), 1)`);
+  const log = db.prepare('INSERT INTO activity (lead, author, body, at) VALUES (?, ?, ?, datetime(\'now\', ?))');
+  leads.forEach(([name, artist, country, genre, distributor, tracks, estimate, rep, stage], i) => {
+    const days = `-${i + 2} days`;
+    const { lastInsertRowid } = insert.run(name, artist, `artista${i + 1}@example.com`, country, genre,
+      distributor, tracks, estimate * 100, ['Indicação', 'Pesquisa própria', 'Evento'][i % 3], rep, stage, days, days);
+    log.run(lastInsertRowid, rep, 'Lead cadastrado na demonstração.', days);
+  });
+  const recover = db.prepare(`INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate)
+    VALUES (?, ?, ?, date('now', ?), date('now', ?), ?, 1000)`);
+  recover.run(10, 2, 1000000, '-8 days', '+12 days', 'pending');
+  recover.run(10, 2, 650000, '-40 days', '-15 days', 'paid');
+  recover.run(10, 2, 500000, null, '+35 days', 'expected');
+  recover.run(11, 4, 420000, '-3 days', '+18 days', 'pending');
+}
+
+export function getRecoveries(db, user) {
+  return db.prepare(`SELECT r.*, l.name, l.artist FROM recoveries r JOIN leads l ON l.id = r.lead
+    ${user.role === 'manager' ? '' : 'WHERE r.rep = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
+    .all(...(user.role === 'manager' ? [] : [user.id]))
+    .map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
+}

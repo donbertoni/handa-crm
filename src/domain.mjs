@@ -1,0 +1,56 @@
+export const stages = [
+  ['prospecting', 'Prospecção'],
+  ['verified', 'Verificação feita'],
+  ['splits_confirmed', 'Splits confirmados'],
+  ['signed', 'Contrato assinado'],
+  ['claim', 'Registro/claim'],
+  ['recovered', 'Valor recuperado'],
+  ['artist_paid', 'Pago ao artista'],
+  ['commission_paid', 'Comissão paga'],
+  ['lost', 'Perdido'],
+];
+
+export const hasSignedContract = stage =>
+  ['signed', 'claim', 'recovered', 'artist_paid', 'commission_paid'].includes(stage);
+
+export const statuses = [['expected', 'Previsto'], ['pending', 'Pendente'], ['paid', 'Pago']];
+export const commission = (cents, basisPoints = 1000) =>
+  Number((BigInt(cents) * BigInt(basisPoints) + 5000n) / 10000n);
+
+export const normalizeSearch = value => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
+export function parseUSD(input) {
+  const value = input.trim();
+  if (!value) return null;
+  if (/R\$|\bBRL\b|\breais\b/i.test(value)) throw new Error('Informe valores em dólares (US$).');
+  const raw = value.replace(/^(?:US)?\$\s*/i, '');
+  let parts;
+  if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw) || /^\d+,\d{1,2}$/.test(raw)) {
+    parts = raw.replace(/\./g, '').split(',');
+  } else if (/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+    parts = raw.split('.');
+  } else {
+    throw new Error('Informe um valor em dólares com até duas casas decimais (ex.: 1.234,56).');
+  }
+  const cents = Number(parts[0]) * 100 + Number((parts[1] ?? '').padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents) || cents > 1_000_000_000_000) {
+    throw new Error('Informe um valor de até US$ 10.000.000.000,00.');
+  }
+  return cents;
+}
+
+export function formatDateEntry(input) {
+  const digits = input.replace(/\D/g, '').slice(0, 8);
+  return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
+}
+
+export function parseDateEntry(input) {
+  if (!input.trim()) return null;
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(input.trim());
+  if (!match) throw new Error('Informe as datas no formato dd/mm/aaaa.');
+  const [, day, month, year] = match;
+  return [year, month, day].join('-');
+}
+
+export const localCalendarDay = (date = new Date()) =>
+  [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
