@@ -11,6 +11,7 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
 import { createPublicContactCollector } from '../src/public-contacts.mjs';
+import { addVerificationEvidence } from '../src/verification.mjs';
 
 async function setup(t, options = {}) {
   const db = openDb(':memory:');
@@ -37,6 +38,45 @@ async function setup(t, options = {}) {
   const [admin, gestor, first, second] = await Promise.all(['admin', 'gestor', 'first', 'second'].map(login));
   return { db, request, admin, gestor, first, second, base: 'http://127.0.0.1:' + server.address().port };
 }
+
+test('changing the public lead identity clears rights evidence and supersedes in-flight lookup claims', async t => {
+  const { db, request, admin } = await setup(t, { verificationAdapters: {} });
+  const link = 'https://musicbrainz.org/artist/5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const nextLink = 'https://musicbrainz.org/artist/46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const { id } = await request('leads', admin, 201, { name: 'Legal Name Fixture', artist: 'Stage One', country: 'BR', links: link, ipi: '00000000234', rep: 3 });
+  const at = '2026-01-01T00:00:00.000Z';
+  const rights = { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'] }, url: link, method: 'listed', verified_at: at };
+  await addVerificationEvidence(db, 'lead', id, [rights, { ...rights, field: 'musicbrainz_releases', value: 5 }]);
+  db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status, claim)
+    VALUES ('lead', ?, 'musicbrainz', ?, 'running', 'old-claim')`).run(String(id), at);
+  await request('leads/' + id, admin, 200, { links: link + ' https://example.test/' }, 'PATCH');
+  assert.equal((await request('leads/' + id, admin, 200)).verification.evidence.length, 2);
+  for (const update of [{ artist: 'Stage Two' }, { links: nextLink }]) {
+    await request('leads/' + id, admin, 200, update, 'PATCH');
+    const detail = await request('leads/' + id, admin, 200);
+    assert.equal(detail.lead.ipi, '00000000234');
+    assert.deepEqual(detail.verification.evidence.map(row => row.field), ['musicbrainz_releases']);
+    assert.deepEqual(detail.verification.jobs, [{ source: 'musicbrainz', status: 'queued', error: null, last_run: null }]);
+    assert.equal(db.prepare('SELECT claim FROM verification_jobs WHERE target = ?').get(String(id)).claim, null);
+    await addVerificationEvidence(db, 'lead', id, [rights]);
+  }
+});
+
+test('correcting a B2B label name clears MusicBrainz rights evidence', async t => {
+  const { db, request, admin } = await setup(t, { verificationAdapters: {} });
+  const { id } = await request('leads', admin, 201, {
+    name: 'Old Label Name', segment: 'b2b', business_type: 'label', country: 'BR', rep: 3,
+  });
+  await addVerificationEvidence(db, 'lead', id, [{
+    source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'] },
+    url: 'https://musicbrainz.org/label/46f0f4cd-8aab-4b33-b698-f459faf64190',
+    method: 'listed', verified_at: '2026-01-01T00:00:00.000Z',
+  }]);
+  await request('leads/' + id, admin, 200, { name: 'Correct Label Name' }, 'PATCH');
+  const detail = await request('leads/' + id, admin, 200);
+  assert.equal(detail.lead.name, 'Correct Label Name');
+  assert.deepEqual(detail.verification.evidence, []);
+});
 
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
   const { db, request, admin, gestor, first } = await setup(t);
@@ -129,6 +169,9 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.equal(pending.run_id, imported.runId);
   assert.equal(pending.evaluation.formulaVersion, 2);
   assert.notEqual(pending.evaluation.score, 100);
+  const rights = { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'], isnis: [], worksWithoutIswc: 1 },
+    url: 'https://musicbrainz.org/artist/fixture', method: 'listed', verified_at: '2026-01-01T00:00:00.000Z' };
+  await addVerificationEvidence(db, 'bdr', pending.id, [rights]);
   for (let i = 0; i < 25 && !requests.some(row => row.signal.country === 'BR'); i++) await setTimeout(10);
   assert.ok(requests.some(row => row.signal.country === 'BR' && row.signal.spotifyMonthlyListeners === 360000));
   await request('bdr/' + pending.id + '/approve', first, 403, {});
@@ -139,6 +182,7 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.equal(saved.origin, 'handa');
   assert.equal(saved.country, 'BR');
   assert.ok(saved.enrichment_sources.includes(item.name_source_url));
+  assert.deepEqual((await request('leads/' + approved.id, admin, 200)).verification.evidence, [rights]);
   assert.equal((await request('bootstrap', admin, 200)).handa_supplied_pct, 800);
   const csv = await request('bdr/ingest', admin, 201, 'name,country,tracks\nDeclined,MX,40', 'POST', 'text/csv');
   await request('bdr/' + csv.items[0].id + '/dismiss', gestor, 201, { reason: 'Fixture reason' });

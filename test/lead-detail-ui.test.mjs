@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { translate } from '../public/i18n.mjs';
 
 test('lead detail opens with spreadsheet genre evidence and unrecognized verification fields', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -13,15 +14,24 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
     });
     return nodes.get(id);
   };
-  const user = { role: 'partner', name: 'Partner Fixture', locale: 'pt-BR' };
-  const lead = { id: 1, name: 'Artist Fixture', genre: 'Rock', segment: 'b2c', stage: 'prospecting', created: '2026-01-01', updated: '2026-01-01' };
+  const user = { role: 'admin', name: 'Admin Fixture', locale: 'pt-BR' };
+  const lead = { id: 1, name: 'Artist Fixture', genre: 'Rock', segment: 'b2c', stage: 'prospecting', created: '2026-01-01', updated: '2026-01-01',
+    ipi: '00000000023' };
   const evidence = [
     { field: 'genre', source: 'spreadsheet', method: 'imported', value: 'Rock', url: 'spreadsheet:fixture' },
     { field: '<next-field>', source: 'musicbrainz', method: 'listed', value: 'a value' },
+    { field: 'musicbrainz_rights', source: 'musicbrainz', method: 'listed',
+      value: { ipis: ['00000000012'], isnis: ['0000000123486830'], worksWithoutIswc: 2 }, url: 'https://musicbrainz.org/artist/fixture' },
   ].map(row => ({ ...row, verified_at: '2026-01-01T00:00:00Z' }));
+  const bootstrap = { user, leads: [lead], reps: [], managers: [], recoveries: [], markets: ['BR'] };
+  const row = { id: 'fixture', country: 'BR', payload: { name: 'New Artist', segment: 'b2c' },
+    evaluation: { unscored: true }, verification: { evidence: [{ ...evidence[2], value: { ipis: [], isnis: [], worksWithoutIswc: 0 } }] } };
+  const chat = { turns: [], candidates: [], result: { draft: { artist: 'Chat Artist' }, evaluation: { unscored: true },
+    evidence: [{ ...evidence[2], value: { ipis: ['00000000077'], isnis: ['0000000123486830'], worksWithoutIswc: 2 } }] } };
   const globals = {
     document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; } },
-    fetch: async path => Response.json(path === '/api/leads/1' ? { lead, activity: [], verification: { evidence } } : { user, leads: [lead] }),
+    fetch: async path => Response.json(path === '/api/leads/1' ? { lead, activity: [], verification: { evidence } } :
+      path.startsWith('/api/bdr?') ? [row] : path === '/api/bdr/chat' ? chat : bootstrap),
   };
   for (const [key, value] of Object.entries(globals)) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -43,4 +53,36 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   assert.equal(element('dialog').open, true, element('toast').textContent);
   assert.match(element('dialog').innerHTML, /Gênero musical:<\/strong> Rock · Importado da planilha/);
   assert.match(element('dialog').innerHTML, /&lt;next-field&gt;:<\/strong> a value/);
+  const expectLinks = html => {
+    for (const url of ['https://ecadnet.ecad.org.br/', 'https://iswcnet.cisac.org/', 'https://portal.themlc.com/search']) {
+      assert.ok(html.includes(`href="${url}" target="_blank" rel="noopener noreferrer"`), url);
+    }
+  };
+  const detail = element('dialog').innerHTML;
+  for (const text of ['00000000023', '00000000012', '0000000123486830', 'IPI não vinculado no MusicBrainz',
+    'Obras sem ISWC no MusicBrainz: 2']) assert.ok(detail.includes(text), text);
+  expectLinks(detail);
+  const nav = { dataset: { page: 'prospecting' }, classList: { contains: () => false } };
+  await handlers.click({ target: { closest: () => nav }, preventDefault() {} });
+  const queue = element('main').innerHTML;
+  assert.match(queue, /IPI não encontrado/);
+  assert.doesNotMatch(queue, /IPI não vinculado no MusicBrainz/);
+  expectLinks(queue);
+  for (const [value, signal] of [['pt-BR', 'Obras sem ISWC no MusicBrainz: 2'],
+    ['en', 'Works without ISWC in MusicBrainz: 2'], ['es', 'Obras sin ISWC en MusicBrainz: 2']]) {
+    await handlers.change({ target: { dataset: { locale: '' }, value } });
+    const chatHtml = element('main').innerHTML.split('class="bdr-item"')[0];
+    for (const label of ['00000000077', '0000000123486830', signal]) assert.ok(chatHtml.includes(label), label);
+  }
+});
+
+test('royalty recovery signals are translated in all three locales', () => {
+  for (const [locale, expected] of [
+    ['pt-BR', ['Sinais de recuperação de royalties', 'IPI não encontrado', 'IPI não vinculado no MusicBrainz', 'Obras sem ISWC no MusicBrainz: 2']],
+    ['en', ['Royalty recovery signals', 'IPI not found', 'IPI not linked in MusicBrainz', 'Works without ISWC in MusicBrainz: 2']],
+    ['es', ['Señales de recuperación de regalías', 'IPI no encontrado', 'IPI no vinculado en MusicBrainz', 'Obras sin ISWC en MusicBrainz: 2']],
+  ]) {
+    const keys = ['Sinais de recuperação de royalties', 'IPI não encontrado', 'IPI não vinculado no MusicBrainz', 'Obras sem ISWC no MusicBrainz: {count}'];
+    assert.deepEqual(keys.map(key => translate(locale, key, { count: 2 })), expected);
+  }
 });

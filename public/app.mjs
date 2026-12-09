@@ -693,7 +693,7 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
   ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
 function verificationView(data, history = false) {
-  const rows = data?.evidence ?? [];
+  const rows = (data?.evidence ?? []).filter(row => row.field !== 'musicbrainz_rights');
   const latest = new Map();
   for (const row of rows) {
     const key = row.source + ':' + row.field;
@@ -718,6 +718,31 @@ function verificationView(data, history = false) {
     </section>`;
 }
 
+function royaltySignals(subject, verification) {
+  const record = verification?.evidence?.find(row => row.source === 'musicbrainz' && row.field === 'musicbrainz_rights');
+  const { ipis, isnis, worksWithoutIswc } = record?.value ?? {};
+  const manualIpis = new Set(String(subject.ipi ?? '').match(/\d{11}/g) ?? []);
+  const flags = [];
+  if (Array.isArray(ipis)) {
+    if (!manualIpis.size && !subject.ipi && !ipis.length) flags.push(t("IPI não encontrado"));
+    if (manualIpis.size && !ipis.some(value => manualIpis.has(value))) flags.push(t("IPI não vinculado no MusicBrainz"));
+  }
+  if (worksWithoutIswc > 0) flags.push(t("Obras sem ISWC no MusicBrainz: {count}", { count: number.format(worksWithoutIswc) }));
+  const links = [
+    ['ECADnet', 'https://ecadnet.ecad.org.br/'],
+    ['ISWC-Net', 'https://iswcnet.cisac.org/'],
+    ['The MLC Public Search', 'https://portal.themlc.com/search'],
+  ];
+  const source = publicUrl(record?.url);
+  return `<section class="verification-signals"><h3>${t("Sinais de recuperação de royalties")}</h3>
+    ${ipis?.length ? `<p><strong>IPI/CAE (MusicBrainz):</strong> ${e(ipis.join(', '))}</p>` : ''}
+    ${isnis?.length ? `<p><strong>ISNI (MusicBrainz):</strong> ${e(isnis.join(', '))}</p>` : ''}
+    ${flags.length ? `<ul>${flags.map(flag => `<li>${e(flag)}</li>`).join('')}</ul>` : ''}
+    ${source ? `<p><a href="${e(source)}" target="_blank" rel="noopener noreferrer">MusicBrainz</a> · ${e(at(record.verified_at))}</p>` : ''}
+    <p>${t("Lacunas no MusicBrainz não comprovam ausência de registro e não alteram a nota ICP.")}</p>
+    <div class="lead-actions">${links.map(([label, href]) => `<a class="secondary" href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`).join('')}</div></section>`;
+}
+
 function bdrChat() {
   const chat = state.bdrChat ?? { turns: [], candidates: [] };
   const result = chat.result;
@@ -737,6 +762,8 @@ function bdrChat() {
     ${chat.quotaSources?.length ? `<p>${t("Cota diária esgotada.")} ${e(chat.quotaSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
     ${result ? `<div role="status"><h3>${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
       ${verificationView({ evidence: result.evidence })}
+      ${result.evidence?.some(row => row.source === 'musicbrainz' && row.field === 'musicbrainz_rights')
+        ? royaltySignals(result.draft, { evidence: result.evidence }) : ''}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
         `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
       ${result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
@@ -781,6 +808,7 @@ function bdrQueue() {
     ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>${segmentBadge(row.payload)}
       <p>${e([countryName(row.country), row.payload.city, row.payload.genre].filter(Boolean).join(' · '))}</p>
       ${assessmentResult(row.evaluation, true)}${verificationView(row.verification)}
+      ${royaltySignals(row.payload, row.verification)}
       ${bdrSources(row.payload)}
       <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
         ${select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
@@ -1221,6 +1249,7 @@ async function showDetail(id) {
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   ${prospectAssessment(lead)}
   ${verificationView(verification, true)}
+  ${royaltySignals(lead, verification)}
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
     <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>

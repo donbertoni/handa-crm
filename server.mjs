@@ -20,7 +20,7 @@ import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
   leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
-import { createVerificationSources, verificationSources } from './src/verification-sources.mjs';
+import { createVerificationSources, linkedMusicBrainz, verificationSources } from './src/verification-sources.mjs';
 import { chatProfileMatches, createBdrChat, markChatLeadCreated } from './src/bdr-chat.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -593,6 +593,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
         const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
+        if (old.artist !== savedSignals.artist || old.segment !== savedSignals.segment ||
+            (old.segment === 'b2b' && old.name !== savedSignals.name) ||
+            old.business_type !== savedSignals.business_type || ['artist', 'label'].some(kind =>
+              linkedMusicBrainz(old, kind) !== linkedMusicBrainz(savedSignals, kind))) {
+          await db.prepare(`DELETE FROM verification_evidence
+            WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz' AND field = 'musicbrainz_rights'`).run(String(id));
+          await db.prepare(`UPDATE verification_jobs SET status = 'queued', next_at = ?, claim = NULL, error = NULL, last_run = NULL
+            WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz'`).run(new Date().toISOString(), String(id));
+        }
         if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
       } else {
         let seeded = false;

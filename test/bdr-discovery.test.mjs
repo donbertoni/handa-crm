@@ -34,7 +34,8 @@ test('daily discovery promotes only a company corroborated by a linked label cat
       if (url.pathname.endsWith('/artist')) return Response.json({ artists: [] });
       if (url.pathname.endsWith('/label')) return Response.json({ labels: [{ name: url.searchParams.get('query').includes('Unlinked') ?
         'Unlinked Records' : 'Fixture Records', country: 'BR', id: label }] });
-      if (url.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
+      if (url.pathname.endsWith(label)) return Response.json({ ipis: ['00000000123'], isnis: ['0000000107280584'],
+        relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
       assert.match(url.pathname, /\/release$/);
       return Response.json({ 'release-count': releaseCount });
     } });
@@ -55,6 +56,10 @@ test('daily discovery promotes only a company corroborated by a linked label cat
   assert.equal(JSON.parse(row.evaluation).score, 95);
   assert.ok((await getVerification(db, 'bdr', row.id)).evidence.some(item =>
     item.field === 'catalog_release_count' && item.url === 'https://musicbrainz.org/label/' + label));
+  assert.deepEqual((await getVerification(db, 'bdr', row.id)).evidence.find(item => item.field === 'musicbrainz_rights'), {
+    source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'], isnis: ['0000000107280584'], worksWithoutIswc: 0 },
+    url: 'https://musicbrainz.org/label/' + label, verified_at: new Date(now()).toISOString(), method: 'listed',
+  });
   releaseCount = 2;
   db.prepare("INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('bdr', ?, 'musicbrainz', ?, 'queued')")
     .run(row.id, new Date(now()).toISOString());

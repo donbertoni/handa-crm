@@ -178,6 +178,12 @@ Use `TRUST_PROXY=1` somente quando o acesso ao Node passar exclusivamente por um
 
 A API limita cada IP a 300 solicitações por janela de 5 minutos. Corpos JSON acima de 100 KiB são rejeitados; use `MAX_BODY_BYTES` para mudar esse limite em bytes. Os limites são locais ao processo. Em produção, use um volume persistente e privado para o SQLite e aplique limites adicionais no proxy conforme necessário.
 
+## Consulta de IPI/CAE e ISNI
+
+O agente BDR consulta IPI/CAE, ISNI e lacunas de ISWC pelo MusicBrainz quando `MUSICBRAINZ_USER_AGENT` está configurado. As evidências são separadas do IPI manual e não alteram a nota ICP. As consultas ao ECADnet, ISWC-Net e The MLC são links para uso manual.
+
+Após um backup privado com modo `600`, execute `node scripts/backfill-musicbrainz-rights.mjs --apply` para consultar os leads reais existentes que ainda não têm essa evidência. Defina `MUSICBRAINZ_USER_AGENT` e `DATABASE_URL` ou `HANDA_DB` (apenas um). O script não é executado no deploy, usa a cota do agente e não edita os campos dos leads.
+
 ## Backup do banco
 
 `node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.
