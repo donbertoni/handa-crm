@@ -64,7 +64,7 @@ export function handaOpenings(language, kind, classification) {
   return openings.slice(0, 2);
 }
 
-export function handaDraft({ body, kind, classification, language, segment, businessType, sender, country }) {
+export function handaSignature(language, sender, country) {
   const copy = locales[language];
   const marketCode = sender?.role === 'gestor' ? sender.market : country;
   const market = marketCode && (language === 'en' ? englishAdjectives[marketCode] :
@@ -72,10 +72,15 @@ export function handaDraft({ body, kind, classification, language, segment, busi
   const title = sender?.role === 'admin' ? 'LATAM Manager of Handa' :
     sender?.role === 'gestor' ? copy.manager(market) : copy.partner(market);
   const signature = sender?.name ? `${sender.name} - ${title}` : copy.team;
+  return `${copy.close}\n${signature}`;
+}
+
+export function handaDraft({ body, kind, classification, language, segment, businessType }) {
+  const copy = locales[language];
   const openings = handaOpenings(language, kind, classification);
   const introduction = openings.includes(body) ? body : openings[0];
   if (kind === 'reply' && classification !== 'interested') {
-    return { subject: copy.subject, body: `${introduction}\n\n${copy.close}\n${signature}` };
+    return { subject: copy.subject, body: introduction };
   }
   const offer = segment === 'b2b' ? copy.catalog : copy.writer;
   const rights = segment === 'b2b' && businessType !== 'label' ? {
@@ -86,6 +91,6 @@ export function handaDraft({ body, kind, classification, language, segment, busi
   return {
     subject: copy.subject,
     body: [introduction, [offer, rights, copy.process].filter(Boolean).join(' '),
-      `${copy.cta}: ${url}`, `${copy.close}\n${signature}`].filter(Boolean).join('\n\n'),
+      `${copy.cta}: ${url}`].filter(Boolean).join('\n\n'),
   };
 }

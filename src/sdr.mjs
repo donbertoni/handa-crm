@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
 import { marketCode } from './domain.mjs';
 import { latestInstruction, redactTranscript } from './meetings.mjs';
-import { handaDraft, handaKnowledgeVersion } from './sdr-handa.mjs';
+import { handaDraft, handaKnowledgeVersion, handaSignature } from './sdr-handa.mjs';
 
 export const sdrTables = {
   sdr_drafts: ['id', 'lead', 'kind', 'parent', 'status', 'language', 'classification', 'subject', 'body', 'model',
@@ -58,16 +58,21 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     return lead;
   }
   const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
-  async function list(db, lead, partner) {
-    const drafts = await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead);
+  const signatureFor = (draft, user, lead) => handaSignature(draft.language, user, marketCode(lead.country));
+  async function list(db, lead, user, partner) {
+    const drafts = (await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead.id))
+      .map(row => ['draft', 'approved'].includes(row.status) ? { ...row,
+        body: row.body.replace(/\n\n(?:Att,|Atentamente,|Best regards,)\n[^\n]+$/u, ''),
+        signature: signatureFor(row, user, lead),
+      } : row);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
-      LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead);
+      LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead.id);
     if (partner != null) return {
       drafts: drafts.map(({ destination, ...row }) => row.status === 'approved' ? { ...row, destination } : row),
       events: events.map(({ details, ...event }) => event),
       contacts: [],
     };
-    return { drafts, events, contacts: await contacts(db, lead) };
+    return { drafts, events, contacts: await contacts(db, lead.id) };
   }
   async function prepare(db, id, kind, parent, classification, partner) {
     const lead = await getLead(db, id, partner);
@@ -145,10 +150,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type) {
         bad('O perfil do lead mudou. Tente novamente.', 409);
       }
-      const senderId = actor ?? (fresh.parent ? (await db.prepare('SELECT sent_by FROM sdr_drafts WHERE id = ?').get(fresh.parent))?.sent_by : null);
-      const sender = senderId == null ? null : await db.prepare('SELECT name, role, market FROM users WHERE id = ?').get(senderId);
-      const message = handaDraft({ body, kind, classification: data.classification, language, country, segment: lead.segment,
-        businessType: lead.business_type, sender });
+      const message = handaDraft({ body, kind, classification: data.classification, language, segment: lead.segment,
+        businessType: lead.business_type });
       const key = replyId ?? randomUUID();
       if (replyId) await db.prepare("UPDATE sdr_drafts SET status = 'draft', subject = ?, body = ?, model = ? WHERE id = ?")
         .run(message.subject, message.body, output?.model ?? null, key);
@@ -162,7 +165,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       return { id: key };
     });
   }
-  async function decide(db, lead, row, input, actor) {
+  async function decide(db, lead, row, input, user) {
+    const actor = user.id;
     const action = input.action;
     if (action === 'sent') {
       if (row.status !== 'approved') bad('Aprove o rascunho antes de registrar o envio.', 409);
@@ -195,7 +199,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       if (!(changed.changes ?? changed.rowCount)) bad('Este rascunho já foi alterado.', 409);
       if (action === 'approve' && (subject !== row.subject || body !== row.body)) await audit(db, row.id, actor, 'edit', { subject, body });
     } else bad('Ação SDR inválida.');
-    await audit(db, row.id, actor, action, action === 'edit' ? { subject: input.subject ?? row.subject, body: input.body ?? row.body } : null);
+    await audit(db, row.id, actor, action, action === 'sent' ? { signature: signatureFor(row, user, lead) } :
+      action === 'edit' ? { subject: input.subject ?? row.subject, body: input.body ?? row.body } : null);
     return { id: row.id };
   }
   async function tick() {
@@ -235,13 +240,13 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     const id = Number(match?.[1]), section = match?.[2], key = match?.[3];
     if (!Number.isSafeInteger(id)) bad('Lead não encontrado.', 404);
     if (!staff && (section === 'contacts' || (key && input.action !== 'sent'))) bad('Acesso negado.', 403);
-    if (!section && method === 'GET') return read(async db => { await getLead(db, id, partner); return list(db, id, partner); });
+    if (!section && method === 'GET') return read(async db => list(db, await getLead(db, id, partner), user, partner));
     if (section === 'drafts' && !key && method === 'POST') return draft(id, input.kind, input.parent ?? null, input.classification, user.id, partner);
     if (section === 'drafts' && key && method === 'PATCH') return write(async db => {
       const lead = await getLead(db, id, partner);
       const row = await db.prepare('SELECT * FROM sdr_drafts WHERE id = ? AND lead = ?').get(key, id);
       if (!row) bad('Rascunho não encontrado.', 404);
-      return decide(db, lead, row, input, user.id);
+      return decide(db, lead, row, input, user);
     });
     if (section === 'contacts' && key && method === 'PATCH') return write(async db => {
       const row = await db.prepare('SELECT id FROM sdr_contacts WHERE id = ? AND lead = ?').get(key, id);

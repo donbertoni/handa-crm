@@ -217,8 +217,9 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.equal(prompts[0].publicName, 'Public Artist');
   assert.equal(prompts[0].language, 'es');
   assert.doesNotMatch(JSON.stringify(prompts), /Private|example\.test/);
-  assert.match((await request(base, gestor, 200)).drafts[0].body,
-    /Descubre gratis si tienes regalías por cobrar: https:\/\/handa\.app\/#check\n\nAtentamente,\ngestor - Gerencia de Handa — Argentina$/);
+  const preview = (await request(base, gestor, 200)).drafts[0];
+  assert.match(preview.body, /Descubre gratis si tienes regalías por cobrar: https:\/\/handa\.app\/#check$/);
+  assert.equal(preview.signature, 'Atentamente,\ngestor - Gerencia de Handa — Argentina');
   const draft = drafts + '/' + key;
   const decide = (body, status = 200) => request(draft, gestor, status, body, 'PATCH');
   await decide({ action: 'sent' }, 409);
@@ -274,21 +275,25 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   assert.equal(pending.drafts[0].status, 'draft');
   assert.equal(pending.drafts[0].destination, undefined);
   assert.deepEqual(pending.contacts, []);
-  assert.match(pending.drafts[0].body, /Att,\nfirst - Representante da Handa — Brasil$/);
+  assert.equal(pending.drafts[0].signature, 'Att,\nfirst - Representante da Handa — Brasil');
   await request(draft, admin, 200, { action: 'approve', channel: 'email' }, 'PATCH');
   const approved = await request(base, first, 200);
   assert.equal(approved.drafts[0].destination, 'manual@example.test');
+  assert.equal(approved.drafts[0].signature, 'Att,\nfirst - Representante da Handa — Brasil');
+  assert.equal((await request(base, admin, 200)).drafts[0].signature, 'Att,\nJoão Bertoni - LATAM Manager of Handa');
   await request(draft, first, 200, { action: 'sent' }, 'PATCH');
   const logged = await request(base, first, 200);
   assert.equal(logged.drafts[0].status, 'sent');
   assert.equal(logged.drafts[0].destination, undefined);
   assert.ok(logged.events.some(row => row.event === 'sent' && row.actor === 3));
+  const sent = (await request(base, admin, 200)).events.find(row => row.event === 'sent');
+  assert.deepEqual(JSON.parse(sent.details), { signature: 'Att,\nfirst - Representante da Handa — Brasil' });
   const followUp = await request(drafts, first, 201, { kind: 'follow_up', parent: key });
   await request(drafts + '/' + followUp.id, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
   const reply = await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
   const afterReply = await request(base, first, 200);
-  assert.match(afterReply.drafts.find(row => row.id === reply.id).body,
-    /^Obrigado pela resposta\. Podemos retomar em outro momento\.\n\nAtt,\nfirst - Representante da Handa — Brasil$/);
+  assert.equal(afterReply.drafts.find(row => row.id === reply.id).body, 'Obrigado pela resposta. Podemos retomar em outro momento.');
+  assert.equal(afterReply.drafts.find(row => row.id === reply.id).signature, 'Att,\nfirst - Representante da Handa — Brasil');
   assert.equal(afterReply.drafts.find(row => row.id === followUp.id).status, 'superseded');
   assert.ok(afterReply.events.some(row => row.draft === followUp.id && row.event === 'superseded' && row.actor === 3));
   assert.deepEqual((await request('sdr/queue', gestor, 200)).map(row => row.id), [reply.id]);
@@ -312,7 +317,8 @@ test('SDR uses the official Handa offer and does not pass through invented model
   const { drafts: [draft], events: [event] } = await request('sdr/leads/' + id, admin, 200);
   assert.doesNotMatch(draft.subject + draft.body, /b2b|b2c|distribuição|otimização/i);
   assert.match(draft.body, /execução pública e direitos mecânicos.*obras do catálogo e dos compositores/);
-  assert.match(draft.body, /Descubra gratuitamente se você tem royalties a receber: https:\/\/handa\.app\/#check\n\nAtt,\nJoão Bertoni - LATAM Manager of Handa$/);
+  assert.match(draft.body, /Descubra gratuitamente se você tem royalties a receber: https:\/\/handa\.app\/#check$/);
+  assert.equal(draft.signature, 'Att,\nJoão Bertoni - LATAM Manager of Handa');
   assert.deepEqual(JSON.parse(event.details), { classification: null, knowledgeVersion: 1, instructionVersion: 0 });
 });
 

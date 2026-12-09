@@ -406,23 +406,25 @@ async function showSdr(id) {
     <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="parent" value="${e(parent)}">
     ${extra}<button class="${kind === 'first_contact' ? 'primary' : 'secondary'}">${t(label)}</button>${sdrError}</form>`;
   const controls = row => {
+    const signedBody = [row.body, row.signature].filter(Boolean).join('\n\n');
     if (row.status === 'draft') {
-      if (!isManager()) return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(row.body)}</p>`;
+      if (!isManager()) return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>`;
       return `<form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
       ${field('subject', t("Assunto SDR"), row.subject, 'text', 'maxlength="160" required')}
       ${textarea('body', t("Mensagem SDR"), row.body, 5000)}
+      <p class="meeting-transcript">${e(row.signature)}</p>
       ${select('channel', t("Canal SDR"), [['copy', t("Copiar mensagem")], ['email', t("E-mail")], ['whatsapp', 'WhatsApp']], 'copy')}
       <div class="lead-actions"><button class="secondary" name="action" value="edit">${t("Salvar edição")}</button>
       <button class="primary" name="action" value="approve">${t("Aprovar rascunho")}</button>
       <button class="secondary" formnovalidate name="action" value="discard">${t("Descartar rascunho")}</button></div>${sdrError}</form>`;
     }
     if (row.status !== 'approved') return '';
-    const message = encodeURIComponent(row.body);
+    const message = encodeURIComponent(signedBody);
     const url = row.channel === 'email' ? 'mailto:' + encodeURIComponent(row.destination) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message :
       row.channel === 'whatsapp' ? 'https://wa.me/' + encodeURIComponent(row.destination) + '?text=' + message : null;
-    return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(row.body)}</p>
+    return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>
       ${url ? `<a class="secondary" href="${e(url)}" target="_blank" rel="noopener noreferrer">${t("Abrir para envio manual")}</a>` :
-        `<button class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + row.body)}">${t("Copiar mensagem")}</button>`}
+        `<button class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>`}
       <form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
         <button class="primary" name="action" value="sent">${t("Registrar envio manual")}</button>
         ${isManager() ? `<button class="secondary" name="action" value="discard">${t("Descartar rascunho")}</button>` : ''}${sdrError}</form>`;
