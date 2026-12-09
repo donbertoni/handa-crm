@@ -256,7 +256,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const to = date(input.to, 'Fim do período');
     if (from && to && from > to) bad('O início do período deve vir antes do fim.');
     if (input.tier && !tiers.some(([key]) => key === input.tier)) bad('Selecione TIER A ou TIER B.');
-    const partners = await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY name, id").all();
+    const partners = await db.prepare(`SELECT id, name${performance ? ', active' : ''} FROM users WHERE role = 'partner' ORDER BY name, id`).all();
     const partner = input.partner ? Number(input.partner) : null;
     if (input.partner && !partners.some(row => row.id === partner)) bad('Responsável inválido.');
     const country = input.country && marketCode(input.country);
