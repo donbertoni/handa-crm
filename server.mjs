@@ -17,7 +17,7 @@ import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesC
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
   leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
 import { createVerificationSources, verificationSources } from './src/verification-sources.mjs';
-import { createBdrChat, markChatLeadCreated } from './src/bdr-chat.mjs';
+import { chatProfileMatches, createBdrChat, markChatLeadCreated } from './src/bdr-chat.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -494,9 +494,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         bad('Avaliação inválida ou de outro mercado.');
       }
       const savedField = field => values[leadFields.indexOf(field)];
-      const profileChanged = snapshot?.verification && (!snapshot.profile ||
-        ['youtube_url', 'spotify_url'].some(field => savedField(field) !== publicUrl(snapshot.profile[field])) ||
-        (!snapshot.profile.youtube_url && !snapshot.profile.spotify_url && savedField('artist') !== snapshot.profile.artist));
+      const profileChanged = snapshot?.verification && !chatProfileMatches(snapshot.profile, savedField);
       if (profileChanged) for (const item of snapshot.verification) {
         if (verificationFields.includes(item.field) && savedField(item.field) === item.value) values[leadFields.indexOf(item.field)] = null;
       }

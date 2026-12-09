@@ -168,6 +168,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   insert.run('A', 'a@example.test', hash);
   insert.run('B', 'b@example.test', hash);
   const url = 'https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv';
+  const catalogUrl = 'https://musicbrainz.org/artist/catalog';
   const verificationAdapters = {
     youtube: { available: true,
       async search(name, spend) {
@@ -180,7 +181,12 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
         return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' }];
       },
     },
+    musicbrainz: { available: true,
+      search: async name => [{ source: 'musicbrainz', id: 'catalog', name, url: catalogUrl }],
+      fetch: async () => [{ field: 'catalog_start_year', value: 2005, url: catalogUrl, method: 'measured' }],
+    },
   };
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 0, 100)").run();
   const modelCalls = [];
   const server = createApp(db, { verificationInterval: 0, verificationAdapters, agentToken: 'fixture-token',
     gemini: { model: 'mock', score: async signals => { modelCalls.push(signals); return { reasons: ['streaming'] }; } },
@@ -242,6 +248,20 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(changedDetail.lead.icp_snapshot, null);
   assert.deepEqual(changedDetail.verification.evidence, []);
   assert.equal(changedDetail.verification.jobs[0].status, 'queued');
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'musicbrainz', enabled: true, budget: 100 } });
+  await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Mixed Sources', country: 'BR' } });
+  const { result: { result: mixed } } = await call('bdr/chat', { cookie: b, data: { action: 'select', indices: [0, 2] } });
+  assert.equal(mixed.draft.enrichment_sources, catalogUrl);
+  const { result: mixedLead } = await call('leads', { cookie: b, data: {
+    ...mixed.draft, enrichment_sources: 'https://musicbrainz.org/artist/other', evaluationId: mixed.evaluationId,
+  }, status: 201 });
+  const mixedDetail = (await call('leads/' + mixedLead.id, { cookie: b })).result;
+  assert.equal(mixedDetail.lead.youtube_url, url);
+  assert.equal(mixedDetail.lead.catalog_start_year, null);
+  assert.equal(mixedDetail.lead.icp_snapshot, null);
+  assert.deepEqual(mixedDetail.verification.evidence, []);
+  assert.deepEqual(mixedDetail.verification.jobs.map(job => [job.source, job.status]), [['musicbrainz', 'queued'], ['youtube', 'queued']]);
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'musicbrainz', enabled: false, budget: 100 } });
   const { result: settings } = await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: false, budget: 300 } });
   assert.equal(settings.sources.find(row => row.source === 'youtube').enabled, false);
   await call('leads/' + lead.id, { cookie: a, method: 'DELETE' });
