@@ -92,7 +92,7 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   await req('documents/submissions/' + pending.id, 'PATCH', gestor, { decision: 'approve' }, 400);
   const unconfirmed = await req(pendingPath, 'PATCH', gestor, { decision: 'approve', verified: true }, 400);
   assert.equal(unconfirmed.code, 'prepared_pdf_comparison_required');
-  await req(pendingPath, 'PATCH', gestor, { decision: 'approve', verified: true, confirmDifferentContent: true });
+  await req(pendingPath, 'PATCH', gestor, { decision: 'approve', verified: true, confirmContent: true });
 
   const matching = { ...gov, name: 'Łukasz Nguyễn', email: 'matching@example.test', code: await invite() };
   const matchingPdf = await req('onboarding/prepare', 'POST', null, matching);
@@ -107,12 +107,14 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   await req('onboarding/submit', 'POST', null, { ...matching, pdf: incremental });
   const match = (await req('documents', 'GET', gestor)).submissions.find(row => row.email === matching.email);
   assert.equal(match.contentMatches, true);
+  assert.equal(match.hasTrailingBytes, true);
   const matchPath = 'documents/submissions/' + match.id;
   const signed = await req(matchPath, 'GET', gestor);
   assert.equal(signed.receipt.preparedSha256, createHash('sha256').update(original).digest('hex'));
   assert.equal(signed.receipt.preparedByteLength, original.length);
   assert.equal(signed.receipt.reference, matchingPdf.reference);
-  await req(matchPath, 'PATCH', gestor, { decision: 'approve', verified: true });
+  await req(matchPath, 'PATCH', gestor, { decision: 'approve', verified: true }, 400);
+  await req(matchPath, 'PATCH', gestor, { decision: 'approve', verified: true, confirmContent: true });
   const longAgreement = await req('documents/versions', 'POST', gestor,
     { kind: 'partner_agreement', label: '100-page agreement', pdf: await pdfFixture('Long agreement', 100) });
   const long = { ...gov, code: await invite(), email: 'long@example.test', agreement: longAgreement.id };

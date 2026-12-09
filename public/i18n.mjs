@@ -14,10 +14,12 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
-  'Conteúdo confere': ['El contenido coincide', 'Content matches'],
+  'Base idêntica ao PDF preparado': ['Base idéntica al PDF preparado', 'Base identical to the prepared PDF'],
+  'Contém revisões posteriores.': ['Contiene revisiones posteriores.', 'Contains later revisions.'],
+  'Confirme no validador do ITI que não há alterações após a assinatura.': ['Confirma en el validador del ITI que no hay cambios posteriores a la firma.', 'Confirm in the ITI validator that there are no changes after signing.'],
   'Conteúdo diferente do PDF preparado': ['El contenido difiere del PDF preparado', 'Content differs from the prepared PDF'],
   'Baixar PDF preparado': ['Descargar PDF preparado', 'Download prepared PDF'],
-  'Comparei o conteúdo e confirmo a aprovação apesar da diferença.': ['Comparé el contenido y confirmo la aprobación pese a la diferencia.', 'I compared the content and confirm approval despite the difference.'],
+  'Comparei o conteúdo e confirmei no ITI que não há alterações após a assinatura.': ['Comparé el contenido y confirmé en el ITI que no hay cambios posteriores a la firma.', 'I compared the content and confirmed with ITI that there are no changes after signing.'],
   'Confirme a comparação com o PDF preparado.': ['Confirma la comparación con el PDF preparado.', 'Confirm that you compared the file with the prepared PDF.'],
   'Nenhum registro.': ['No hay registros.', 'No records.'],
   'Aprovar': ['Aprobar', 'Approve'],

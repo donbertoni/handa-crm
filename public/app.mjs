@@ -914,10 +914,12 @@ document.addEventListener('click', async event => {
       const item = state.documents.submissions.find(row => row.id === Number(id));
       showDialog(t("Revisar assinatura"), `<form class="dialog-form" data-form="document-review" data-id="${id}"><div class="form-content">
         ${item.method === 'gov' ? `<p><a href="https://validar.iti.gov.br/" target="_blank" rel="noopener noreferrer">${t("Validar PDF no ITI")}</a></p>
-          <p><strong>${t(item.contentMatches ? "Conteúdo confere" : "Conteúdo diferente do PDF preparado")}</strong></p>
+          <p><strong>${t(item.contentMatches ? "Base idêntica ao PDF preparado" : "Conteúdo diferente do PDF preparado")}</strong></p>
+          ${item.hasTrailingBytes ? `<p>${t("Contém revisões posteriores.")}</p>` : ''}
+          <p>${t("Confirme no validador do ITI que não há alterações após a assinatura.")}</p>
           ${item.hasPrepared ? `<p>${documentButton(item.id, 'prepared', t("Baixar PDF preparado"))}</p>` : ''}
           <label class="check-line"><input type="checkbox" name="verified"> ${t("Confirmei a assinatura e a identidade do Partner no ITI.")}</label>
-          ${!item.contentMatches ? `<label class="check-line"><input type="checkbox" name="confirmDifferentContent"> ${t("Comparei o conteúdo e confirmo a aprovação apesar da diferença.")}</label>` : ''}` : ''}
+          <label class="check-line"><input type="checkbox" name="confirmContent"> ${t("Comparei o conteúdo e confirmei no ITI que não há alterações após a assinatura.")}</label>` : ''}
         ${select('decision', t("Decisão"), [['approve', t("Aprovar")], ['reject', t("Rejeitar")]], 'approve')}
         ${textarea('reason', t("Motivo da rejeição"), '', 500)}</div>${actions(t("Salvar"))}</form>`);
       return;
@@ -1057,7 +1059,7 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'document-review') {
       await api('documents/submissions/' + id, 'PATCH', { ...data, verified: data.verified === 'on',
-        confirmDifferentContent: data.confirmDifferentContent === 'on' });
+        confirmContent: data.confirmContent === 'on' });
       dialog.close();
       await reloadDocuments();
       return;

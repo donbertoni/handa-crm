@@ -185,6 +185,7 @@ export async function publicOnboarding(db, action, input, context) {
     if (sha(bytes) === invite.gov_hash) throw new HttpError(400, 'Envie o PDF assinado.');
     receipt.preparedSha256 = invite.gov_hash;
     receipt.preparedByteLength = preparedBytes.length;
+    receipt.hasTrailingBytes = bytes.length > preparedBytes.length;
     receipt.contentMatches = bytes.length > receipt.preparedByteLength &&
       sha(bytes.subarray(0, receipt.preparedByteLength)) === receipt.preparedSha256;
     receipt.hash = sha(JSON.stringify(receipt));
@@ -207,8 +208,12 @@ export async function documentRoute(db, user, method, path, input) {
     const versions = review ? await db.prepare(`SELECT ${columns} FROM document_versions ${newest}`).all() :
       (await Promise.all(['playbook', 'artist_contract_template'].map(kind => latest(db, kind)))).filter(Boolean);
     const submissions = review ? (await db.prepare(`SELECT ${submissionFields}, receipt FROM onboarding_submissions ORDER BY id DESC`).all())
-      .map(({ receipt, ...row }) => row.method === 'gov'
-        ? { ...row, contentMatches: JSON.parse(receipt).contentMatches === true, hasPrepared: JSON.parse(receipt).preparedByteLength > 0 } : row) : own;
+      .map(({ receipt, ...row }) => {
+        if (row.method !== 'gov') return row;
+        const { contentMatches, preparedByteLength, hasTrailingBytes } = JSON.parse(receipt);
+        return { ...row, contentMatches: contentMatches === true, hasPrepared: preparedByteLength > 0,
+          hasTrailingBytes: hasTrailingBytes ?? contentMatches === true };
+      }) : own;
     return { versions, submissions,
       invites: review ? await db.prepare('SELECT id, created_at, expires_at, used_at, revoked_at FROM onboarding_invites ORDER BY id DESC').all() : [] };
   }
@@ -254,7 +259,7 @@ export async function documentRoute(db, user, method, path, input) {
   match = path.match(/^\/api\/documents\/submissions\/(\d+)$/);
   if (method === 'PATCH' && match) {
     const id = parseId(Number(match[1]));
-    const row = await db.prepare(`SELECT ${submissionFields}, receipt FROM onboarding_submissions WHERE id = ?`).get(id);
+    const row = await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions WHERE id = ?`).get(id);
     if (!row) missing();
     if (input.decision === 'activate' && row.status === 'approved' && !row.account) {
       if (user.role !== 'admin') denied();
@@ -272,7 +277,7 @@ export async function documentRoute(db, user, method, path, input) {
     if (row.status !== 'pending' || !['approve', 'reject'].includes(input.decision)) invalid();
     if (row.method === 'gov' && input.decision === 'approve') {
       if (input.verified !== true) throw new HttpError(400, 'Confirme a validação da assinatura do Gov.br.');
-      if (JSON.parse(row.receipt).contentMatches !== true && input.confirmDifferentContent !== true) {
+      if (input.confirmContent !== true) {
         throw new HttpError(400, 'Confirme a comparação com o PDF preparado.');
       }
     }
