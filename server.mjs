@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead } from './src/db.mjs';
 import { hasSignedContract, normalizeSearch, stages, statuses } from './src/domain.mjs';
+import { clientIp } from './src/request.mjs';
 
 const publicFiles = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -234,8 +235,8 @@ function api(db, user, method, path, input) {
   missing();
 }
 
-export function createApp(db) {
-  const login = createLogin(db);
+export function createApp(db, { trustProxy = process.env.TRUST_PROXY === '1' } = {}) {
+  const login = createLogin(db, trustProxy);
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
@@ -255,18 +256,18 @@ export function createApp(db) {
         }
         const input = hasBody ? await body(req) : {};
         if (path === '/api/login' && method === 'POST') {
-          const result = await login(req, input);
+          const result = await login(req, input, clientIp(req, trustProxy));
           return send(200, { user: result.user }, result.cookie);
         }
         const session = readSession(db, req);
         if (path === '/api/logout' && method === 'POST') {
-          return send(200, {}, logout(db, req, session));
+          return send(200, {}, logout(db, req, session, trustProxy));
         }
         if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
         const { user } = session;
         if (path === '/api/session' && method === 'GET') return send(200, { user });
         if (path === '/api/change-password' && method === 'POST') {
-          const result = changeInitialPassword(db, req, user, input);
+          const result = changeInitialPassword(db, req, user, input, trustProxy);
           return send(200, { user: result.user }, result.cookie);
         }
         if (user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');

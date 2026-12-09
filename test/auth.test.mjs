@@ -20,7 +20,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   const temporary = account[1].slice('Senha temporária: '.length);
   assert.equal(db.prepare("SELECT count(*) AS total FROM users WHERE role = 'rep' AND active = 0").get().total, 3);
   assert.ok(!db.prepare('SELECT password_hash FROM users WHERE id = 1').get().password_hash.includes(temporary));
-  const server = createApp(db).listen(0, '127.0.0.1');
+  const server = createApp(db, { trustProxy: true }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
@@ -80,6 +80,13 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
 
   for (let i = 0; i < 5; i++) await login('ninguém@example.com', 'incorreta', 401);
   await login('ninguém@example.com', 'incorreta', 429);
+  const path = { method: 'POST', data: { email: 'ninguém@example.com', password: 'incorreta' } };
+  await req('login', { ...path, status: 401, extra: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.1' } });
+  for (let i = 0; i < 4; i++) {
+    await req('login', { ...path, status: 401, extra: { 'X-Forwarded-For': '198.51.100.2, 203.0.113.1' } });
+  }
+  await req('login', { ...path, status: 429, extra: { 'X-Forwarded-For': '198.51.100.3, 203.0.113.1' } });
+  await req('login', { ...path, status: 401, extra: { 'X-Forwarded-For': '203.0.113.1, 203.0.113.2' } });
   const expiredSession = await login(email, 'senha pessoal do gerente');
   db.prepare('UPDATE sessions SET expires_at = 0 WHERE token_hash IN (SELECT token_hash FROM sessions ORDER BY expires_at DESC LIMIT 1)').run();
   await req('session', { cookie: expiredSession.cookie, status: 401 });

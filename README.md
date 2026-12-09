@@ -29,6 +29,8 @@ As permissões são verificadas no servidor. Use HTTPS fora do localhost para pr
 
 O servidor escuta em `127.0.0.1` por padrão. Use `HOST=0.0.0.0` somente quando a infraestrutura exigir, atrás de um proxy HTTPS e sem acesso público direto à porta do Node.
 
+Use `TRUST_PROXY=1` somente quando o acesso ao Node passar exclusivamente por um proxy confiável que acrescente o IP do cliente à direita em `X-Forwarded-For` e controle `X-Forwarded-Proto`. Caso contrário, o limite usa o IP da conexão e ignora esses cabeçalhos. O login limita a 5 tentativas por e-mail e IP e a 120 por IP em 15 minutos.
+
 ## Importação privada de planilhas
 
 O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado autorizado:

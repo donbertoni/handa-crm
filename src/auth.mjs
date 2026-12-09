@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'no
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
+import { counters } from './request.mjs';
 
 const derive = promisify(scrypt);
 const hour = 60 * 60 * 1000;
@@ -38,8 +39,8 @@ async function verifyPassword(password, stored) {
   return timingSafeEqual(key, Buffer.from(hash, 'hex')) && Boolean(stored);
 }
 
-function sessionCookie(req, value, age) {
-  const https = req.socket.encrypted || req.headers['x-forwarded-proto']?.split(',')[0].trim() === 'https';
+function sessionCookie(req, value, age, trustProxy) {
+  const https = req.socket.encrypted || (trustProxy && req.headers['x-forwarded-proto']?.split(',').at(-1).trim() === 'https');
   return cookieName + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + age + (https ? '; Secure' : '');
 }
 
@@ -50,10 +51,10 @@ function cookieToken(req) {
 const readUser = (db, id) => db.prepare('SELECT ' + publicFields + ' FROM users WHERE id = ?').get(id);
 const revoke = (db, id) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
 
-function issueSession(db, req, userId) {
+function issueSession(db, req, userId, trustProxy) {
   const token = randomBytes(32).toString('base64url');
   db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(digest(token), userId, Date.now() + lifetime);
-  return sessionCookie(req, token, lifetime / 1000);
+  return sessionCookie(req, token, lifetime / 1000, trustProxy);
 }
 
 export function readSession(db, req) {
@@ -66,41 +67,35 @@ export function readSession(db, req) {
   return user ? { user, tokenHash } : null;
 }
 
-export function createLogin(db) {
-  const attempts = new Map();
+export function createLogin(db, trustProxy) {
   const windowMs = 15 * 60 * 1000;
-  function count(key, limit, now) {
-    const current = attempts.get(key);
-    if (current?.count >= limit) throw new HttpError(429, 'Muitas tentativas. Aguarde 15 minutos e tente novamente.');
-    attempts.set(key, { count: (current?.count ?? 0) + 1, expires: current?.expires ?? now + windowMs });
-  }
-  return async (req, data) => {
+  const sources = counters(windowMs);
+  const accounts = counters(windowMs);
+  return async (req, data, ip) => {
     const email = typeof data.email === 'string' ? data.email.trim().toLowerCase().slice(0, 254) : '';
     const password = typeof data.password === 'string' && data.password.length <= 128 ? data.password : '';
     const now = Date.now();
-    for (const [key, entry] of attempts) if (entry.expires <= now) attempts.delete(key);
-    const ip = req.socket.remoteAddress ?? '';
-    const accountKey = 'account:' + ip + ':' + email;
-    count('ip:' + ip, 50, now);
-    count(accountKey, 5, now);
+    const accountKey = ip + ':' + email;
+    if (sources.count(ip, now) >= 120 || accounts.count(accountKey, now) >= 5) {
+      throw new HttpError(429, 'Muitas tentativas de login. Aguarde 15 minutos e tente novamente.');
+    }
     const before = db.prepare('SELECT id, password_hash FROM users WHERE email = ? AND active = 1').get(email);
     const ok = await verifyPassword(password, before?.password_hash);
     const after = before && db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
     if (!ok || !after) throw new HttpError(401, 'E-mail ou senha inválidos.');
-    attempts.delete(accountKey);
-    const source = attempts.get('ip:' + ip);
-    if (source) source.count--;
+    accounts.clear(accountKey);
+    sources.undo(ip);
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
-    return { user: readUser(db, after.id), cookie: issueSession(db, req, after.id) };
+    return { user: readUser(db, after.id), cookie: issueSession(db, req, after.id, trustProxy) };
   };
 }
 
-export function logout(db, req, session) {
+export function logout(db, req, session, trustProxy) {
   if (session) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.tokenHash);
-  return sessionCookie(req, '', 0);
+  return sessionCookie(req, '', 0, trustProxy);
 }
 
-export function changeInitialPassword(db, req, user, { password }) {
+export function changeInitialPassword(db, req, user, { password }, trustProxy) {
   if (!user.must_change) throw new HttpError(409, 'A troca inicial de senha já foi concluída.');
   if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
     throw new HttpError(400, 'Escolha uma senha com 12 a 128 caracteres.');
@@ -112,7 +107,7 @@ export function changeInitialPassword(db, req, user, { password }) {
   }
   db.prepare('UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ?').run(hashPassword(password), user.id);
   revoke(db, user.id);
-  return { user: readUser(db, user.id), cookie: issueSession(db, req, user.id) };
+  return { user: readUser(db, user.id), cookie: issueSession(db, req, user.id, trustProxy) };
 }
 
 export function manageUsers(db, manager, method, path, input) {
