@@ -288,8 +288,8 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   const brasil = '50 Targets Brasil';
   const emerging = '50 Targets Emergentes Brasil';
   importLeads(db, brasil, [{ name: 'Primeiro artista real', notes: 'Grupo / nicho: Tier 1 · Produtor' }]);
-  importLeads(db, emerging, [{ name: 'Segundo artista real', notes: 'Grupo / nicho: G3 · Produtor' }]);
-  db.exec('UPDATE leads SET spreadsheet_rank = NULL');
+  importLeads(db, emerging, [{ name: 'Segundo artista real' }]);
+  db.exec("UPDATE leads SET notes = 'Grupo / nicho: Tier 2' WHERE source = '50 Targets Brasil'");
   db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'signed' WHERE is_demo = 0");
   db.exec("UPDATE users SET email = 'preservar@example.test', active = 1, must_change = 0, password_hash = 'teste' WHERE id = 2");
   db.exec("INSERT INTO sessions VALUES ('demo-session', 2, 99999)");
@@ -300,7 +300,7 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
     { tier: 'A', stage: 'prospecting', total: 1 }, { tier: 'B', stage: 'prospecting', total: 1 },
   ]);
   assert.deepEqual(result.users.map(row => ({ ...row })), [{ role: 'manager', total: 1 }, { role: 'rep', total: 1 }]);
-  assert.deepEqual(db.prepare('SELECT spreadsheet_rank FROM leads ORDER BY tier').all().map(row => row.spreadsheet_rank), ['Tier 1', 'G3']);
+  assert.deepEqual(db.prepare('SELECT spreadsheet_rank FROM leads ORDER BY tier').all().map(row => row.spreadsheet_rank), ['Tier 1', null]);
   assert.deepEqual(result.retainedDemoUsers, ['Camila Torres']);
   assert.equal(result.recoveries, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity').get().n, 2);

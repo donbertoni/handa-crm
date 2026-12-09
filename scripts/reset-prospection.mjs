@@ -9,7 +9,7 @@ const sources = ['50 Targets Brasil', '50 Targets Emergentes Brasil'];
 export function resetProspection(db, mapping, expectedPerSource = 50) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const leads = db.prepare('SELECT id, source, notes FROM leads WHERE is_demo = 0').all();
+    const leads = db.prepare('SELECT id, source, notes, spreadsheet_rank FROM leads WHERE is_demo = 0').all();
     if (leads.length !== sources.length * expectedPerSource ||
       sources.some(source => leads.filter(lead => lead.source === source).length !== expectedPerSource)) {
       throw new Error('Os leads reais não correspondem aos totais esperados das duas planilhas.');
@@ -18,11 +18,10 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
       throw new Error('Há recebimentos reais; a reinicialização não foi aplicada.');
     }
     const tiers = leads.map(lead => {
-      const group = spreadsheetRankFromNotes(lead.notes);
+      const group = lead.spreadsheet_rank?.trim() || spreadsheetRankFromNotes(lead.notes);
       const source = mapping[lead.source];
       const tier = typeof source === 'string' ? source : source?.[group];
       if (tier !== 'A' && tier !== 'B') throw new Error('Falta o mapeamento TIER A/B para ' + lead.source + (group ? ' / ' + group : '') + '.');
-      if (!group) throw new Error('Falta a classificação na planilha para um lead de ' + lead.source + '.');
       return [tier, group, lead.id];
     });
     const demo = db.prepare(`SELECT id, name,
