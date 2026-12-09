@@ -220,10 +220,14 @@ export async function documentRoute(db, user, method, path, input) {
   let match = path.match(/^\/api\/documents\/submissions\/(\d+)\/prepared$/);
   if (match && method === 'GET') {
     if (!review) denied();
-    const row = await db.prepare(`SELECT i.gov_pdf AS pdf FROM onboarding_submissions s JOIN onboarding_invites i
-      ON i.id = s.invite WHERE s.id = ? AND s.method = 'gov'`).get(parseId(Number(match[1])));
-    if (!row?.pdf) missing();
-    return row;
+    const row = await db.prepare(`SELECT i.gov_pdf AS pdf, s.agreement, s.name, s.cpf, s.email, s.phone, s.receipt
+      FROM onboarding_submissions s JOIN onboarding_invites i ON i.id = s.invite
+      WHERE s.id = ? AND s.method = 'gov'`).get(parseId(Number(match[1])));
+    if (!row) missing();
+    if (row.pdf) return { pdf: row.pdf };
+    const agreement = await document(db, row.agreement);
+    const reference = JSON.parse(row.receipt).reference ?? String(Number(match[1]));
+    return { pdf: (await filledPdf(agreement, row, reference)).toString('base64') };
   }
   match = path.match(/^\/api\/documents\/(versions|submissions)\/(\d+)$/);
   if (match && method === 'GET') {

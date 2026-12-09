@@ -132,4 +132,14 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   assert.equal((await req('onboarding/open', 'POST', null, { code: reusable })).agreement.id, agreement.id);
   const history = (await req('documents', 'GET', gestor)).versions.filter(row => row.kind === 'partner_agreement');
   assert.deepEqual(history.map(row => row.id), [agreement.id, longAgreement.id]);
+  db.prepare('UPDATE onboarding_invites SET gov_pdf = NULL WHERE id = (SELECT invite FROM onboarding_submissions WHERE email = ?)').run(long.email);
+  db.prepare('UPDATE onboarding_submissions SET receipt = ? WHERE email = ?').run('{}', long.email);
+  const legacy = (await req('documents', 'GET', gestor)).submissions.find(row => row.email === long.email);
+  assert.equal(legacy.hasPrepared, false);
+  const legacyPath = 'documents/submissions/' + legacy.id;
+  await req(legacyPath + '/prepared', 'GET', outsider, null, 403);
+  const reconstructed = await req(legacyPath + '/prepared', 'GET', gestor);
+  assert.equal((await PDFDocument.load(Buffer.from(reconstructed.pdf, 'base64'))).getPageCount(), 101);
+  await req(legacyPath, 'PATCH', gestor, { decision: 'approve', verified: true }, 400);
+  await req(legacyPath, 'PATCH', gestor, { decision: 'approve', verified: true, confirmContent: true });
 });

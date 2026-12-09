@@ -19,6 +19,8 @@ const messages = {
   'Confirme no validador do ITI que não há alterações após a assinatura.': ['Confirma en el validador del ITI que no hay cambios posteriores a la firma.', 'Confirm in the ITI validator that there are no changes after signing.'],
   'Conteúdo diferente do PDF preparado': ['El contenido difiere del PDF preparado', 'Content differs from the prepared PDF'],
   'Baixar PDF preparado': ['Descargar PDF preparado', 'Download prepared PDF'],
+  'PDF preparado original indisponível': ['PDF preparado original no disponible', 'Original prepared PDF unavailable'],
+  'Baixar PDF reconstruído para comparação': ['Descargar PDF reconstruido para comparar', 'Download reconstructed PDF for comparison'],
   'Comparei o conteúdo e confirmei no ITI que não há alterações após a assinatura.': ['Comparé el contenido y confirmé en el ITI que no hay cambios posteriores a la firma.', 'I compared the content and confirmed with ITI that there are no changes after signing.'],
   'Confirme a comparação com o PDF preparado.': ['Confirma la comparación con el PDF preparado.', 'Confirm that you compared the file with the prepared PDF.'],
   'Nenhum registro.': ['No hay registros.', 'No records.'],
