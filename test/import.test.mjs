@@ -39,20 +39,21 @@ test('distinct stage names or emails prevent duplicate updates even when names o
   assert.deepEqual(duplicateIds(leads, { artist: 'Moon', email: 'SUN@example.test' }), [1]);
 });
 
-function xlsx(rows) {
+function xlsx(rows, otherRows = '<row/>'.repeat(2002) + '<row><c r="BI2"/></row>') {
   const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
   const archive = zipSync(Object.fromEntries(Object.entries({
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
-    'xl/workbook.xml': `<workbook xmlns="${main}" xmlns:r="${office}"><sheets><sheet name="Leads" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
-    'xl/worksheets/sheet1.xml': `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
+    'xl/workbook.xml': `<workbook xmlns="${main}" xmlns:r="${office}"><sheets><sheet name="Leads" sheetId="9" r:id="rId9"/><sheet name="Archive" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId9" Type="${office}/worksheet" Target="/xl/worksheets/leads.xml"/></Relationships>`,
+    'xl/worksheets/sheet1.xml': `<worksheet xmlns="${main}"><sheetData>${otherRows}</sheetData></worksheet>`,
+    'xl/worksheets/leads.xml': `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
   }).map(([key, value]) => [key, strToU8(value)])));
   return readImport({ filename: 'leads.xlsx', file: Buffer.from(archive).toString('base64') });
 }
 
-test('import reads values from the first worksheet of an XLSX file', async () => {
+test('import uses workbook order and ignores oversized later worksheets', async () => {
   const sheet = await xlsx('<row r="1"><c r="A1" t="inlineStr"><is><t>Artist</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Água Viva</t></is></c></row>');
   assert.deepEqual(sheet.mapping, { artist: 0 });
   assert.deepEqual(sheet.rows, [{ line: 2, values: ['Água Viva'] }]);

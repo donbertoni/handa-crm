@@ -95,17 +95,42 @@ export function parseCsv(buffer) {
   return rows;
 }
 
-function checkWorksheetLimits(xml) {
-  if (!xml.trimStart().startsWith('<')) return;
+function scanXml(xml, openTag) {
   const parser = new Parser();
-  const notWorksheet = Symbol();
-  let root, rows = 0, cells = 0;
-  parser.on('openTag', (tag, attributes, decode) => {
-    if (!root) {
-      root = tag;
-      if (tag.split(':').at(-1) !== 'worksheet') throw notWorksheet;
+  parser.on('openTag', (tag, attributes, decode) => openTag(tag.split(':').at(-1), attributes, decode));
+  parser.on('error', error => { throw error; });
+  parser.parse(xml);
+}
+
+function firstWorksheet(archive) {
+  const decoder = new TextDecoder();
+  const read = path => {
+    if (!Object.hasOwn(archive, path)) throw new Error();
+    return decoder.decode(archive[path]);
+  };
+  let firstId, target;
+  scanXml(read('xl/workbook.xml'), (tag, attributes, decode) => {
+    if (tag !== 'sheet' || firstId) return;
+    const attrs = attributes();
+    if (!attrs.name || !decode(attrs.name)) return;
+    const ids = Object.keys(attrs).filter(key => key.split(':').at(-1) === 'id');
+    if (ids.length !== 1 || !(firstId = decode(attrs[ids[0]]))) throw new Error();
+  });
+  if (!firstId) throw new Error();
+  scanXml(read('xl/_rels/workbook.xml.rels'), (tag, attributes, decode) => {
+    if (tag !== 'Relationship') return;
+    const attrs = attributes();
+    if (decode(attrs.Id ?? '') === firstId && /^(?:http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006|http:\/\/purl\.oclc\.org\/ooxml\/officeDocument)\/relationships\/worksheet$/.test(decode(attrs.Type ?? ''))) {
+      target = decode(attrs.Target ?? '');
     }
-    const kind = tag.split(':').at(-1);
+  });
+  if (!target) throw new Error();
+  return read(target.startsWith('/') ? target.slice(1) : 'xl/' + target);
+}
+
+function checkWorksheetLimits(xml) {
+  let rows = 0, cells = 0;
+  scanXml(xml, (kind, attributes, decode) => {
     if (kind === 'row') {
       cells = 0;
       const index = attributes().r;
@@ -120,8 +145,6 @@ function checkWorksheetLimits(xml) {
       if (index > maxColumns || Number(row) > maxRows) sheetLimit();
     }
   });
-  parser.on('error', error => { throw error; });
-  try { parser.parse(xml); } catch (error) { if (error !== notWorksheet) throw error; }
 }
 
 export async function readImport({ filename, file }) {
@@ -140,8 +163,7 @@ export async function readImport({ filename, file }) {
         if (size > 20 * 1024 * 1024 || ++entries > 200) throw new Error();
         return true;
       } });
-      const decoder = new TextDecoder();
-      for (const entry of Object.values(archive)) checkWorksheetLimits(decoder.decode(entry));
+      checkWorksheetLimits(firstWorksheet(archive));
       contents = await readSheet(bytes, 1);
     } else {
       contents = parseCsv(bytes);
