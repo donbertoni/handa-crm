@@ -12,7 +12,7 @@ import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
-import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { bdrLeadFields, bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createSdr } from './src/sdr.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
@@ -114,6 +114,21 @@ async function enabledMarkets(db) {
   return row?.enabled_markets ? JSON.parse(row.enabled_markets) : latamMarkets;
 }
 
+async function dailyAgentGoals(db) {
+  const now = new Date();
+  const day = now.toISOString().slice(0, 10);
+  const from = day + 'T00:00:00.000Z';
+  const until = new Date(Date.parse(from) + 86400000).toISOString();
+  const targets = await db.prepare('SELECT bdr_target, sdr_target FROM agent_daily_goals WHERE id = 1').get();
+  const { queued } = await db.prepare('SELECT COALESCE(SUM(queued), 0) AS queued FROM bdr_discovery_runs WHERE day = ?').get(day);
+  const contacts = await db.prepare(`SELECT e.event, COUNT(DISTINCT d.lead) AS total
+    FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft JOIN leads l ON l.id = d.lead
+    WHERE l.is_demo = 0 AND e.event IN ('approve', 'sent') AND e.at >= ? AND e.at < ? GROUP BY e.event`).all(from, until);
+  const count = action => Number(contacts.find(row => row.event === action)?.total ?? 0);
+  return { bdrTarget: targets?.bdr_target ?? maxDiscoveryCap, sdrTarget: targets?.sdr_target ?? 10,
+    queued: Number(queued), approved: count('approve'), sent: count('sent') };
+}
+
 async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
   const result = JSON.parse(snapshot);
   if (result.formulaVersion !== icpFormulaVersion) {
@@ -175,8 +190,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       FROM bdr_candidates WHERE status = 'pending'` +
       (country ? ' AND country = ?' : '') + ' ORDER BY created DESC, id LIMIT 500');
     const rows = await select.all(...(country ? [country] : []));
-    return Promise.all(rows.map(async row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation),
-      verification: await getVerification(db, 'bdr', row.id) })));
+    const candidates = rows.map(row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) }))
+      .filter(row => !excludedPublisher(row.payload));
+    return (await Promise.all(candidates.map(async row => {
+      const verification = await getVerification(db, 'bdr', row.id);
+      return { ...row, verification, priority: bdrPriority(row.payload, verification.evidence) };
+    }))).sort((a, b) => compareBdrPriority({ ...a, score: a.evaluation.score }, { ...b, score: b.evaluation.score }));
   }
   if (bdrDecision) {
     if (!reviewer) forbid();
@@ -190,10 +209,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         await db.prepare("UPDATE bdr_candidates SET status = 'dismissed', decision_reason = ?, decided_by = ? WHERE id = ?").run(reason, user.id, id);
         return { id };
       }
+      const candidate = JSON.parse(row.payload);
+      if (excludedPublisher(candidate)) bad('Editora excluída da prospecção BDR.');
       if (!row.model && await db.prepare('SELECT 1 FROM bdr_discovery_runs WHERE id = ?').get(row.run_id)) {
         throw new HttpError(409, 'Explicação do ICP pendente.');
       }
-      const candidate = JSON.parse(row.payload);
       const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
       if (input.rep != null && !partner) bad('Responsável inválido.');
       const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;
@@ -222,6 +242,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const markets = [...new Set(input.markets)];
     await db.prepare('UPDATE settings SET enabled_markets = ? WHERE id = 1').run(JSON.stringify(markets));
     return { markets };
+  }
+  if (is('PATCH', 'agent/goals')) {
+    if (!manager) forbid();
+    const bdrTarget = integer(input.bdrTarget, maxDiscoveryCap, 'Meta diária do BDR', 1);
+    const sdrTarget = integer(input.sdrTarget, 2147483647, 'Meta diária do SDR', 1);
+    await db.prepare(`INSERT INTO agent_daily_goals (id, bdr_target, sdr_target) VALUES (1, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET bdr_target = excluded.bdr_target, sdr_target = excluded.sdr_target`).run(bdrTarget, sdrTarget);
+    return dailyAgentGoals(db);
   }
   if (is('GET', 'agent-instructions') || is('POST', 'agent-instructions')) {
     if (!manager) forbid();
@@ -271,6 +299,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
       recoveries: recoveries.map(row => viewRecovery(row, user)),
       commissionTotals,
+      ...(reviewer ? { agentGoals: await dailyAgentGoals(db) } : {}),
       ...await rates(),
     };
   }
@@ -582,23 +611,30 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         values.map(() => '?').join(',') + ') RETURNING id').get(...values)).id;
       if (!old && next.origin === 'handa') await db.prepare("UPDATE leads SET handa_route = 'direct' WHERE id = ?").run(id);
       if (old) {
+        const owners = leadVerificationOwners(old);
+        const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
+        const labelChanged = linkedMusicBrainz(old, 'label') !== linkedMusicBrainz(savedSignals, 'label');
+        if (labelChanged && !Object.hasOwn(input, 'publisher_work_count') && owners.publisher_work_count === 'musicbrainz') {
+          values[leadFields.indexOf('publisher_work_count')] = savedSignals.publisher_work_count = null;
+          delete owners.publisher_work_count;
+        }
         await db.prepare('UPDATE leads SET ' + savedLeadFields.map(f => f + ' = ?').join(', ') +
           ', updated = ? WHERE id = ?').run(...values, timestamp(), id);
         if (old.segment !== next.segment) await db.prepare('UPDATE leads SET deal_fee_pct = NULL, deal_partner_pct = NULL, split_approved_by = NULL, split_approved_at = NULL WHERE id = ?').run(id);
         if (old.verification_owners) {
-          const owners = leadVerificationOwners(old);
           for (const field of verificationFields) if (Object.hasOwn(input, field)) delete owners[field];
           await saveLeadVerificationOwners(db, id, owners);
         }
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
-        const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
         if (old.artist !== savedSignals.artist || old.segment !== savedSignals.segment ||
             (old.segment === 'b2b' && old.name !== savedSignals.name) ||
-            old.business_type !== savedSignals.business_type || ['artist', 'label'].some(kind =>
-              linkedMusicBrainz(old, kind) !== linkedMusicBrainz(savedSignals, kind))) {
+            old.business_type !== savedSignals.business_type || labelChanged ||
+            linkedMusicBrainz(old, 'artist') !== linkedMusicBrainz(savedSignals, 'artist')) {
           await db.prepare(`DELETE FROM verification_evidence
             WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz' AND field = 'musicbrainz_rights'`).run(String(id));
+          if (labelChanged) await db.prepare(`DELETE FROM verification_evidence
+            WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz' AND field = 'publisher_work_count'`).run(String(id));
           await db.prepare(`UPDATE verification_jobs SET status = 'queued', next_at = ?, claim = NULL, error = NULL, last_run = NULL
             WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz'`).run(new Date().toISOString(), String(id));
         }

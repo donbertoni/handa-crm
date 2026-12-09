@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBdrDiscovery } from '../src/bdr-discovery.mjs';
-import { ingestBdr } from '../src/bdr.mjs';
+import { bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
@@ -14,6 +14,119 @@ test('B2B scores use independently evidenced factors and leave unknown values un
     score: 95, reasons: ['catalog', 'latam'], evidence: { coverage: 40, confidence: 'medium', missing: ['roster', 'distribution', 'usAudience'] },
   });
   assert.equal(assess({ catalog_release_count: 200, roster_size: 0 }).score, 58);
+});
+
+test('publisher priority and MusicBrainz recovery evidence do not change the numeric ICP', () => {
+  const owner = { segment: 'b2b', business_type: 'catalog_owner', country: 'BR', catalog_release_count: 200 };
+  const independent = { ...owner, publisher_profile: 'independent_publisher', global_subpublishing: 'none' };
+  assert.equal(scoringSignal(owner).globalSubpublishing, null);
+  assert.equal(scoringSignal(independent).globalSubpublishing, 'none');
+  assert.deepEqual(scoringResult(scoringSignal(owner)), scoringResult(scoringSignal(independent)));
+  const rights = (worksWithoutIswc, workLinks) => [{ source: 'musicbrainz', field: 'musicbrainz_rights',
+    value: { ipis: ['00000000123'], worksWithoutIswc, workLinks } }];
+  const row = (id, payload, score, evidence) => ({ id, score, priority: bdrPriority(payload, evidence) });
+  assert.deepEqual([row('unknown', owner, 99, rights(0, undefined)), row('no-links', owner, 91, rights(0, 0)),
+    row('iswc', owner, 80, rights(3, 4)), row('publisher', independent, 70, []), row('other', owner, 98, [])]
+    .sort(compareBdrPriority).map(x => x.id), ['publisher', 'iswc', 'no-links', 'unknown', 'other']);
+  for (const name of ['Sony/ATV Music Publishing Brasil', 'Universal Music Publishing Group', 'Warner-Chappell Music']) {
+    assert.ok(excludedPublisher({ ...owner, name }), name);
+  }
+  assert.ok(excludedPublisher({ ...owner, name: 'Local Affiliate' }, 'Another Name, Local Affiliate'));
+  assert.ok(!excludedPublisher({ ...owner, name: 'Local Affiliate' }, 'Another Name'));
+});
+
+test('publisher evidence counts linked works, not record releases, and leaves missing work counts unknown', async () => {
+  const id = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const site = { type: 'official homepage', url: { resource: 'https://editorial.example/' } };
+  const work = { type: 'publisher', work: { id: 'work-1' } };
+  let relations = [site, work, work];
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'mock' }, wait: async () => {},
+    request: async raw => new URL(raw).pathname.endsWith('/release') ? Response.json({ 'release-count': 0 }) :
+      Response.json({ name: 'Editorial Sol', country: 'MX', type: 'Publisher', relations }),
+  });
+  const evidence = () => musicbrainz.publisherEvidence({ id, name: 'Editorial Sol' }, 'MX', async () => true);
+  assert.deepEqual((await evidence()).filter(row => /catalog|work_count/.test(row.field)).map(row => [row.field, row.value]),
+    [['publisher_work_count', 1]]);
+  relations = [site];
+  const withoutWorks = await evidence();
+  assert.ok(!withoutWorks.some(row => row.field === 'catalog_release_count'));
+  assert.equal(withoutWorks.find(row => row.field === 'publisher_work_count')?.value, null);
+  assert.ok(scoringResult(scoringSignal({ segment: 'b2b', country: 'MX' })).evidence.missing.includes('catalog'));
+});
+
+test('publisher lookup uses a country-scoped public listing and MBID, and its Alta candidate takes the shared slot', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const now = () => Date.UTC(2026, 0, 1);
+  const publisher = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const major = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const label = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const channel = 'UC' + 'a'.repeat(22);
+  const matchedByName = 'UC' + 'b'.repeat(22);
+  const linkedPublisherChannel = 'https://www.youtube.com/@editorialsol';
+  const requests = [];
+  const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'mock', MUSICBRAINZ_USER_AGENT: 'mock' },
+    wait: async () => {}, now, request: async raw => {
+      const u = new URL(raw);
+      requests.push(u);
+      if (u.hostname === 'www.googleapis.com') return Response.json({ items: u.searchParams.get('regionCode') === 'BR' ? [
+        { snippet: { channelTitle: 'Brazilian Records', channelId: channel, title: 'Another Artist - Song' } },
+      ] : [] });
+      if (u.pathname === '/ws/2/artist') return Response.json({ artists: [] });
+      if (u.pathname === '/ws/2/label') {
+        const query = u.searchParams.get('query');
+        if (query === 'type:publisher AND country:MX') return Response.json({ count: 8, labels: u.searchParams.get('offset') === '6' ? [
+          { id: publisher, name: 'Editorial Sol', country: 'MX', type: 'Publisher' },
+          { id: label, name: 'Not a Publisher', country: 'MX', type: 'Original Production' },
+        ] : [
+          { id: major, name: 'Sony Music Publishing México', country: 'MX', type: 'Publisher' },
+          { id: major.slice(0, -1) + 'f', name: 'Previously Seen Publisher', country: 'MX', type: 'Publisher' },
+          ...Array.from({ length: 4 }, (_, i) => ({ id: major.slice(0, -1) + i,
+            name: 'Warner Chappell Affiliate ' + i, country: 'MX', type: 'Publisher' })),
+        ] });
+        if (query.startsWith('type:')) return Response.json({ labels: [] });
+        return Response.json({ labels: [{ id: label, name: 'Brazilian Records', country: 'BR' }] });
+      }
+      if (u.pathname.endsWith(publisher)) return Response.json({ name: 'Editorial Sol', country: 'MX', type: 'Publisher',
+        ipis: ['00000000123'], relations: [{ type: 'official homepage', url: { resource: 'https://editorial.example/' } },
+          { type: 'social network', url: { resource: linkedPublisherChannel + '/videos?view=0' } },
+          ...Array.from({ length: 500 }, (_, i) => ({ type: 'publisher', work: { id: String(i) } }))] });
+      if (u.pathname.endsWith(label)) return Response.json({ relations: [{ url: { resource: 'https://www.youtube.com/channel/' + channel } }] });
+      assert.equal(u.pathname, '/ws/2/release');
+      return Response.json({ 'release-count': 240 });
+    },
+  });
+  const discoverYouTube = adapters.youtube.discover;
+  adapters.youtube.discover = async (input, spend) => input.country === 'MX' ? [
+    { name: 'Editorial Sol', segment: 'b2b', business_type: 'label', id: matchedByName,
+      url: 'https://www.youtube.com/channel/' + matchedByName },
+  ] : discoverYouTube(input, spend);
+  const read = fn => fn(db), write = read;
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const seen = await ingestBdr(db, { items: [{ name: 'Previously Seen Publisher', country: 'MX', segment: 'b2b',
+    business_type: 'catalog_owner' }] }, ['MX'], currentWeights());
+  const verification = createVerification({ read, write, adapters, currentWeights, now });
+  const discovery = createBdrDiscovery({ read, write, adapters, verification, currentWeights, now,
+    enabledMarkets: async () => ['MX', 'BR'],
+    evaluate: async (signals, weights) => ({ ...scoringResult(signals, weights), model: 'gemini-fixture' }),
+  });
+  await discovery.configure(1);
+  await discovery.tick();
+  const [result] = db.prepare('SELECT * FROM bdr_candidates WHERE id <> ?').all(seen.items[0].id);
+  const payload = JSON.parse(result.payload);
+  assert.equal(payload.name, 'Editorial Sol');
+  assert.equal(payload.publisher_profile, 'publisher');
+  assert.equal(payload.global_subpublishing, null);
+  assert.equal(payload.publisher_work_count, 500);
+  assert.equal(payload.catalog_release_count, null);
+  assert.equal(payload.youtube_url, linkedPublisherChannel);
+  assert.equal(JSON.parse(result.evaluation).score, 95);
+  assert.ok((await getVerification(db, 'bdr', result.id)).evidence.some(row => row.field === 'official_website'));
+  assert.ok(requests.some(u => u.pathname.endsWith(label)));
+  assert.ok(requests.some(u => u.pathname === '/ws/2/label' && u.searchParams.get('offset') === '6'));
+  assert.ok(!requests.some(u => u.pathname.endsWith(major)));
+  assert.ok(!requests.some(u => u.pathname.endsWith(major.slice(0, -1) + 'f')));
+  assert.equal((await discovery.settings()).runs.reduce((total, row) => total + row.queued, 0), 1);
 });
 
 test('daily discovery promotes only a company corroborated by a linked label catalogue', async t => {
@@ -147,7 +260,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
     evaluate, now };
   const agent = createBdrDiscovery(args);
   const anotherWorker = createBdrDiscovery(args);
-  assert.equal((await agent.settings()).dailyCap, 10);
+  assert.equal((await agent.settings()).dailyCap, 20);
   await agent.configure(1);
   await Promise.all([agent.tick(), anotherWorker.tick()]);
   const { runs } = await agent.settings();

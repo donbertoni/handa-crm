@@ -14,7 +14,7 @@ const metric = (field, value, url, method = 'measured') => {
 };
 const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
   ? metric(field, Number(value), url) : [];
-function rightsEvidence(entity, url) {
+function rightsEvidence(entity, url, workLinksRequested = false) {
   const identifiers = (rows, pattern) => Array.isArray(rows)
     ? [...new Set(rows.filter(value => typeof value === 'string' && pattern.test(value)))].sort() : null;
   const ipis = identifiers(entity.ipis, /^\d{11}$/);
@@ -26,7 +26,9 @@ function rightsEvidence(entity, url) {
   }
   if (ipis === null && isnis === null && !works.size) return [];
   const worksWithoutIswc = [...works.values()].filter(found => !found).length;
-  return [{ field: 'musicbrainz_rights', value: { ipis, isnis, worksWithoutIswc }, url, method: 'listed' }];
+  const workLinks = workLinksRequested && Array.isArray(entity.relations)
+    ? new Set(entity.relations.flatMap(row => row.work?.id ? [row.work.id] : [])).size : null;
+  return [{ field: 'musicbrainz_rights', value: { ipis, isnis, worksWithoutIswc, ...(workLinks == null ? {} : { workLinks }) }, url, method: 'listed' }];
 }
 const officialWebsites = profile => (profile.relations ?? []).filter(row => row.type === 'official homepage').flatMap(row => {
   try {
@@ -40,14 +42,22 @@ function inputUrl(input, hosts) {
     return ['https:', 'http:'].includes(url.protocol) && hosts.includes(url.hostname) ? url : null;
   } catch { return null; }
 }
+function youtubeChannel(input) {
+  const url = inputUrl(input, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
+  if (!url || url.username || url.password) return null;
+  const id = url.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];
+  const handle = url.pathname.match(/^\/(@[^/]+)(?:\/|$)/)?.[1];
+  const path = id ? '/channel/' + id : handle ? '/' + handle : url.pathname.match(/^\/(?:c|user)\/[^/]+/)?.[0];
+  return path ? { id, handle, href: 'https://www.youtube.com' + path } : null;
+}
 export function linkedMusicBrainz(subject, kind) {
   const candidates = [...(subject.links ?? '').split(/\s+/), ...(subject.enrichment_sources ?? '').split(/\s+/),
     subject[`musicbrainz_${kind}_source_url`]];
   for (const value of candidates) {
-    const url = inputUrl(value, ['musicbrainz.org', 'www.musicbrainz.org']);
+    const url = inputUrl(value?.trim(), ['musicbrainz.org', 'www.musicbrainz.org']);
     const parts = url?.pathname.split('/');
-    if (parts?.[1] === kind && musicbrainzId.test(parts[2]) &&
-        (parts.length === 3 || parts.length === 4 && !parts[3])) return parts[2];
+    if (parts?.[1]?.toLowerCase() === kind && musicbrainzId.test(parts[2]) &&
+        (parts.length === 3 || parts.length === 4 && !parts[3])) return parts[2].toLowerCase();
   }
   return null;
 }
@@ -137,10 +147,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return (result.items ?? []).flatMap(row => candidate('youtube', row.id?.channelId, row.snippet?.title, ytLink(row.id?.channelId)));
       },
       async linked(subject, spend) {
-        const url = inputUrl(subject.youtube_url, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
-        const id = url?.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];
+        const { id, handle } = youtubeChannel(subject.youtube_url) ?? {};
         if (id) return candidate('youtube', id, subject.artist || subject.name, ytLink(id))[0];
-        const handle = url?.pathname.match(/^\/(@[^/]+)(?:\/|$)/)?.[1];
         if (!handle) return null;
         const result = await youtube('channels', { part: 'snippet', forHandle: handle }, spend);
         const item = result.items?.[0];
@@ -182,6 +190,40 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return (result.artists ?? []).filter(row => row.country === country).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id))
           .map(identity => ({ ...identity, country })));
       },
+      async discoverPublishers({ country }, spend) {
+        const params = { query: 'type:publisher AND country:' + country, limit: 6 };
+        const first = await musicbrainz('label', params, spend);
+        const labels = [...(first.labels ?? [])];
+        const additionalPages = Math.ceil(first.count / params.limit) - 1;
+        if (additionalPages > 0) {
+          const page = 1 + Math.floor(now() / 86400000) % additionalPages;
+          try {
+            const next = await musicbrainz('label', { ...params, offset: page * params.limit }, spend);
+            labels.push(...(next.labels ?? []));
+          } catch (error) {
+            if (error.message !== 'budget') throw error;
+          }
+        }
+        return labels.filter(row => row.country === country && normalized(row.type) === 'publisher' && musicbrainzId.test(row.id))
+          .flatMap(row => candidate('musicbrainz', row.id, row.name, 'https://musicbrainz.org/label/' + row.id))
+          .map(identity => ({ ...identity, segment: 'b2b', business_type: 'catalog_owner', publisher_profile: 'publisher' }));
+      },
+      async publisherEvidence(identity, country, spend) {
+        if (!musicbrainzId.test(identity.id)) return [];
+        const label = await musicbrainz('label/' + identity.id, { inc: 'url-rels work-rels' }, spend);
+        if (label.country !== country || normalized(label.type) !== 'publisher' || normalized(label.name) !== normalized(identity.name)) return [];
+        const sites = officialWebsites(label);
+        const channels = (label.relations ?? []).flatMap(row => {
+          const channel = youtubeChannel(row.url?.resource);
+          return channel ? metric('publisher_youtube', channel.href, channel.href, 'listed') : [];
+        });
+        const url = 'https://musicbrainz.org/label/' + identity.id;
+        const works = new Set((label.relations ?? []).filter(row => row.type === 'publisher' && row.work?.id).map(row => row.work.id));
+        const workCount = { field: 'publisher_work_count', value: works.size || null, url, method: 'measured' };
+        const rights = rightsEvidence(label, url, true);
+        if (!sites.length && !channels.length) return works.size ? [] : [workCount, ...rights];
+        return [...metric('company_country', country, url), workCount, ...sites, ...channels.slice(0, 1), ...rights];
+      },
       async search(name, spend) {
         const result = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '"', limit: 6 }, spend);
         return (result.artists ?? []).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id),
@@ -206,7 +248,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           id = matches[0].id;
         }
         const profile = await musicbrainz(kind + '/' + id, kind === 'artist' ? { inc: 'work-rels' } : {}, spend);
-        return rightsEvidence(profile, 'https://musicbrainz.org/' + kind + '/' + id);
+        return rightsEvidence(profile, 'https://musicbrainz.org/' + kind + '/' + id, kind === 'artist');
       },
       async artistProfile(identity, spend) {
         const profile = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels' }, spend);
@@ -248,7 +290,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
           ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url), ...officialWebsites(artist),
-          ...rightsEvidence(artist, identity.url)];
+          ...rightsEvidence(artist, identity.url, true)];
       },
     },
     lastfm: {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { bdrCandidate, bdrIdentities, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
+import { bdrCandidate, bdrIdentities, bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
 import { HttpError } from './auth.mjs';
 import { marketCode, publicUrl } from './domain.mjs';
 import { assessment, scoringResult, scoringSignal } from './icp.mjs';
@@ -7,7 +7,7 @@ import { latestInstruction } from './meetings.mjs';
 import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
 import { resolveVerification, youtubeDetailUnits } from './verification-sources.mjs';
 
-export const maxDiscoveryCap = 10;
+export const maxDiscoveryCap = 20;
 const iso = ms => new Date(ms).toISOString();
 const dayMs = 86400000;
 const markets = new Intl.DisplayNames(['es'], { type: 'region' });
@@ -81,14 +81,21 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     const name = profiles[0].name.trim();
     if (profiles[0].segment === 'b2b') {
       const channel = profiles[0];
-      const draft = { name, country, segment: 'b2b', business_type: channel.business_type, youtube_url: channel.url };
+      const publishers = profiles.filter(row => row.publisher_profile === 'publisher');
+      const publisher = publishers.length === 1 ? publishers[0] : null;
+      const draft = { name, country, segment: 'b2b', business_type: publisher?.business_type ?? channel.business_type,
+        publisher_profile: publisher?.publisher_profile,
+        youtube_url: publishers.length ? undefined : profiles.find(row => row.source === 'youtube')?.url };
       const evidence = [];
-      if (sources.includes('musicbrainz') && adapters.musicbrainz.companyEvidence) {
+      if (sources.includes('musicbrainz')) {
         try {
-          for (const item of await adapters.musicbrainz.companyEvidence(channel, country, adapters.youtube, spend)) {
+          const result = publisher ? await adapters.musicbrainz.publisherEvidence?.(publisher, country, spend) :
+            channel.source === 'youtube' ? await adapters.musicbrainz.companyEvidence?.(channel, country, adapters.youtube, spend) : [];
+          for (const item of result ?? []) {
             evidence.push({ ...item, source: 'musicbrainz', verified_at: iso(now()) });
             draft[item.field + '_source_url'] = item.url;
-            if (item.field === 'catalog_release_count') draft.catalog_release_count = item.value;
+            if (item.field === 'catalog_release_count' || item.field === 'publisher_work_count') draft[item.field] = item.value;
+            if (item.field === 'publisher_youtube') draft.youtube_url = item.url;
           }
         } catch { counts.issues++; }
       }
@@ -159,11 +166,15 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     const market = (run.country === 'BR' ? brazil : markets).of(run.country);
     const profiles = [];
     let searched = 0, attempted = false;
-    for (const source of sources.filter(source => adapters[source].discover)) {
+    const searches = sources.flatMap(source => [
+      ...(adapters[source].discover ? [[source, 'discover']] : []),
+      ...(adapters[source].discoverPublishers ? [[source, 'discoverPublishers']] : []),
+    ]).sort(([, a], [, b]) => Number(b === 'discoverPublishers') - Number(a === 'discoverPublishers'));
+    for (const [source, method] of searches) {
       try {
-        for (const profile of await adapters[source].discover({ country: run.country, term, market, includeBusinesses: true }, spend)) {
+        for (const profile of await adapters[source][method]({ country: run.country, term, market, includeBusinesses: true }, spend)) {
           const name = profile.name?.trim();
-          if (!name || name.length > 250) continue;
+          if (!name || name.length > 250 || excludedPublisher(profile)) continue;
           const group = profiles.find(group => (group[0].segment ?? 'b2c') === (profile.segment ?? 'b2c') && leadDuplicate(group, { name }));
           if (!group) profiles.push([{ ...profile, source }]);
           else if (!group.some(row => row.source === source && row.id === profile.id)) group.push({ ...profile, source });
@@ -179,17 +190,19 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     return { counts, profiles, attempted, status: searched ? 'completed' : 'error' };
   }
 
-  async function studyMarket(run, sources, { counts, profiles }, retryPending) {
+  async function studyMarket(run, sources, { counts, profiles }, retryPending, ranked) {
     const identities = await read(bdrIdentities);
     const weights = await read(currentWeights);
     const pending = await read(db => db.prepare('SELECT identity, payload, evidence FROM bdr_discovery_pending WHERE country = ? ORDER BY created, identity')
       .all(run.country));
     for (const row of retryPending ? pending : []) {
       const candidate = JSON.parse(row.payload);
-      if (leadDuplicate(identities, candidate)) {
+      if (excludedPublisher(candidate)) {
+        await write(db => clearPending(db, candidate));
+      } else if (leadDuplicate(identities, candidate)) {
         counts.duplicate++;
         await write(db => clearPending(db, candidate));
-      } else await qualify(run, candidate, JSON.parse(row.evidence), weights, counts);
+      } else await collect(candidate, JSON.parse(row.evidence));
     }
     const pendingNames = new Set(pending.map(row => row.identity));
     for (const group of profiles) {
@@ -210,17 +223,22 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         counts.issues++;
         continue;
       }
-      await qualify(run, candidate, evidence, weights, counts);
+      await collect(candidate, evidence);
+    }
+
+    async function collect(candidate, evidence) {
+      const signals = scoringSignal(candidate);
+      const { score, verdict } = assessment(scoringResult(signals, weights.weights));
+      if (verdict !== 'high') {
+        counts.below_threshold++;
+        await write(db => clearPending(db, candidate));
+        return;
+      }
+      ranked.push({ run, candidate, evidence, weights, counts, signals, score, priority: bdrPriority(candidate, evidence) });
     }
   }
 
-  async function qualify(run, candidate, evidence, weights, counts) {
-    const signals = scoringSignal(candidate);
-    if (assessment(scoringResult(signals, weights.weights)).verdict !== 'high') {
-      counts.below_threshold++;
-      await write(db => clearPending(db, candidate));
-      return;
-    }
+  async function qualify({ run, candidate, evidence, weights, counts, signals }) {
     const cap = await read(async db => {
       const { total } = await db.prepare('SELECT COALESCE(SUM(queued), 0) AS total FROM bdr_discovery_runs WHERE day = ?').get(run.day);
       return total < await dailyCap(db);
@@ -262,7 +280,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           .run(iso(start), expiry));
       }
       if (!cap) return false;
-      const canSearch = sources.some(source => adapters[source].discover);
+      const canSearch = sources.some(source => adapters[source].discover || adapters[source].discoverPublishers);
       const offset = enabled.length ? Math.floor(start / dayMs) % enabled.length : 0;
       const ordered = [...enabled.slice(offset), ...enabled.slice(0, offset)].filter(country =>
         !existing.some(row => row.country === country && (row.status !== 'deferred' || !canSearch)) &&
@@ -291,18 +309,28 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           ? "UPDATE bdr_discovery_runs SET status = 'deferred' WHERE id = ? AND status = 'running'"
           : "DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").run(run.id));
       }
+      const ranked = [];
       for (const { run, result } of searches) {
         const { counts } = result;
-        let { status } = result;
         if (run.resumed) {
           for (const key of ['duplicate', 'below_threshold', 'explanation_pending', 'issues']) counts[key] += run[key];
         }
-        try { await studyMarket(run, sources, result, !run.resumed); }
+        try { await studyMarket(run, sources, result, !run.resumed, ranked); }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
           counts.issues++;
-          status = 'error';
+          result.status = 'error';
         }
+      }
+      for (const prospect of ranked.sort(compareBdrPriority)) {
+        try { await qualify(prospect); }
+        catch (error) {
+          console.error('Falha interna: discovery market:', error.code ?? error.name);
+          prospect.counts.issues++;
+          searches.find(({ run }) => run === prospect.run).result.status = 'error';
+        }
+      }
+      for (const { run, result: { counts, status } } of searches) {
         await write(db => db.prepare(`UPDATE bdr_discovery_runs SET found = ?, duplicate = ?, below_threshold = ?,
           issues = ?, explanation_pending = ?, finished = ?, status = ? WHERE id = ? AND status = 'running'`)
           .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, counts.explanation_pending, iso(now()), status, run.id));

@@ -156,6 +156,7 @@ function dashboard() {
       ${stat(t("Contratos assinados"), number.format(signed), t("Leads com contrato ou em etapa posterior"), 'check')}
       ${stat(t("Taxa de conversão"), conversion, t("Contratos assinados / total de leads"), 'trend')}
     </div>
+    ${isManager() && state.data.agentGoals ? dailyAgentGoals(state.data.agentGoals) : ''}
     ${followUps()}
     <div class="grid overview">
       <section class="panel"><div class="panel-heading"><div><h2>${t("Leads por etapa")}</h2><p>${t("Distribuição em todo o funil comercial.")}</p></div><button class="secondary" data-page="funnel">${t("Ver funil")} ${icon('arrow')}</button></div>
@@ -172,9 +173,20 @@ function dashboard() {
     </div>`;
 }
 
+function dailyAgentGoals({ bdrTarget, sdrTarget, queued, approved, sent }) {
+  return `<section class="panel document-section"><h2>${t("Metas diárias dos agentes")}</h2>
+    <p>${t("Progresso de hoje (UTC)")}</p>
+    <ul><li>${e(t("BDR: {count} de {target} sugestões colocadas na fila", { count: number.format(queued), target: number.format(bdrTarget) }))}</li>
+    <li>${e(t("SDR: {count} de {target} contatos com envio registrado", { count: number.format(sent), target: number.format(sdrTarget) }))}</li>
+    <li>${e(t("Contatos com aprovação hoje: {count}", { count: number.format(approved) }))}</li></ul>
+    <p>${t("O SDR exige aprovação humana. O envio é sempre manual.")}</p></section>`;
+}
+
 const segments = [['b2c', 'B2C'], ['b2b', 'B2B']];
 const segmentChoices = () => [['', t("Todos os segmentos")], ...segments];
 const businessTypes = [['label', 'Gravadora'], ['distributor', 'Distribuidora'], ['catalog_owner', 'Titular de catálogo / editora'], ['music_fund', 'Fundo musical']];
+const publisherProfiles = { publisher: 'Editora musical', independent_publisher: 'Editora independente' };
+const subpublishingStatuses = { none: 'Sem subedição global', active: 'Com subedição global' };
 const segmentBadge = row => `<span class="pill">${row.segment === 'b2b' ? 'B2B' : 'B2C'}</span>`;
 
 function segmentSwitch() {
@@ -689,6 +701,7 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
   musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',
   catalog_start_year: 'Ano do primeiro lançamento', lastfm_listeners: 'Ouvintes no Last.fm',
   company_country: 'Mercado na América Latina', catalog_release_count: 'Lançamentos no catálogo', official_website: 'Site oficial', genre: 'Gênero musical',
+  publisher_youtube: 'Canal da editora no YouTube', publisher_work_count: 'Obras vinculadas à editora',
   us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
   ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
@@ -806,6 +819,9 @@ function bdrQueue() {
       ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
     ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>${segmentBadge(row.payload)}
+      ${row.payload.publisher_profile ? `<span class="pill">${e(t(publisherProfiles[row.payload.publisher_profile]))}</span>` : ''}
+      ${row.payload.global_subpublishing === 'none' ? `<span class="pill">${t("Sem subedição global")}</span>` : ''}
+      ${row.priority?.recovery ? `<span class="pill">${t("Prioridade: recuperação")}</span>` : ''}
       <p>${e([countryName(row.country), row.payload.city, row.payload.genre].filter(Boolean).join(' · '))}</p>
       ${assessmentResult(row.evaluation, true)}${verificationView(row.verification)}
       ${royaltySignals(row.payload, row.verification)}
@@ -919,7 +935,13 @@ function discoverySettings({ dailyCap, maxCap, runs }) {
 const agentLabels = { icp: 'Avaliador ICP', meeting: 'Auditor de reuniões' };
 function agentSettings() {
   const config = state.fireflies ?? {};
-  return `<section class="panel document-section"><h2>${t("Agente SDR")}</h2>
+  const goals = state.data.agentGoals;
+  return (goals ? `<section class="panel document-section"><h2>${t("Metas diárias dos agentes")}</h2>
+    <form data-form="agent-goals">${field('bdrTarget', t("Meta diária do BDR"), goals.bdrTarget, 'number',
+      `min="1" max="${e(state.verificationStatus?.discovery?.maxCap ?? goals.bdrTarget)}" step="1" required`)}
+    ${field('sdrTarget', t("Meta diária do SDR"), goals.sdrTarget, 'number', 'min="1" max="2147483647" step="1" required')}
+    <button class="secondary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form></section>` : '') +
+    `<section class="panel document-section"><h2>${t("Agente SDR")}</h2>
     <form data-form="sdr-settings">${field('days', t("Dias até o acompanhamento SDR"), state.sdrSettings?.sdr_followup_days ?? 4, 'number', 'min="1" max="60" step="1" required')}
       <button class="secondary">${t("Salvar configuração")}</button>${sdrError}</form></section>
     <section class="panel document-section"><h2>Fireflies</h2>
@@ -1145,6 +1167,8 @@ function leadForm(lead = {}) {
     ${field('genre', t("Gênero musical"), lead.genre, 'text', 'maxlength="250"')}
     ${field('distributor', t("Distribuidora"), lead.distributor, 'text', 'maxlength="250"')}
     ${field('publisher', t("Editora / publishing"), lead.publisher, 'text', 'maxlength="250"')}
+    ${select('publisher_profile', t("Perfil editorial"), [['', t("Não definido")], ...translated(Object.entries(publisherProfiles))], lead.publisher_profile ?? '')}
+    ${select('global_subpublishing', t("Subedição global"), [['', t("Não definido")], ...translated(Object.entries(subpublishingStatuses))], lead.global_subpublishing ?? '')}
     ${field('tracks', t("Número de faixas no catálogo"), lead.tracks, 'number', 'min="0" max="1000000" step="1"')}
     ${field('roster_size', t("Artistas no catálogo"), lead.roster_size, 'number', 'min="0" max="1000000" step="1"')}
     ${field('distribution_markets', t("Mercados de distribuição"), lead.distribution_markets, 'number', 'min="0" max="250" step="1"')}
@@ -1209,6 +1233,8 @@ async function showDetail(id) {
   if (lead.legacyStage) pairs.push([t("Etapa antes da migração"), e(lead.legacyStage)]);
   if (lead.tier) pairs.push([t("Tier"), tierBadge(lead.tier)]);
   if (lead.business_type) pairs.push([t("Tipo de empresa"), e(t(Object.fromEntries(businessTypes)[lead.business_type]))]);
+  if (lead.publisher_profile) pairs.push([t("Perfil editorial"), e(t(publisherProfiles[lead.publisher_profile]))]);
+  if (lead.global_subpublishing) pairs.push([t("Subedição global"), e(t(subpublishingStatuses[lead.global_subpublishing]))]);
   if (lead.partner_commission_pct != null) pairs.push([t("Comissão do Partner (%)"), number.format(lead.partner_commission_pct / 100) + '%']);
   if (lead.origin) pairs.push([t("Origem para comissão"), e(Object.fromEntries(originOptions())[lead.origin])]);
   for (const [key, label] of socialFields) if (lead[key]) pairs.push([t(label), linkList(lead[key])]);
@@ -1587,6 +1613,11 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'sdr-settings') {
       state.sdrSettings = await api('sdr/settings', 'PATCH', { days: Number(data.days) });
+      render();
+      return;
+    }
+    if (key === 'agent-goals') {
+      state.data.agentGoals = await api('agent/goals', 'PATCH', { bdrTarget: Number(data.bdrTarget), sdrTarget: Number(data.sdrTarget) });
       render();
       return;
     }

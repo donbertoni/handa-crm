@@ -51,6 +51,8 @@ test('changing the public lead identity clears rights evidence and supersedes in
     VALUES ('lead', ?, 'musicbrainz', ?, 'running', 'old-claim')`).run(String(id), at);
   await request('leads/' + id, admin, 200, { links: link + ' https://example.test/' }, 'PATCH');
   assert.equal((await request('leads/' + id, admin, 200)).verification.evidence.length, 2);
+  await request('leads/' + id, admin, 200, { links: '  ' + link.toUpperCase() + '  ' }, 'PATCH');
+  assert.equal((await request('leads/' + id, admin, 200)).verification.evidence.length, 2);
   for (const update of [{ artist: 'Stage Two' }, { links: nextLink }]) {
     await request('leads/' + id, admin, 200, update, 'PATCH');
     const detail = await request('leads/' + id, admin, 200);
@@ -76,6 +78,34 @@ test('correcting a B2B label name clears MusicBrainz rights evidence', async t =
   const detail = await request('leads/' + id, admin, 200);
   assert.equal(detail.lead.name, 'Correct Label Name');
   assert.deepEqual(detail.verification.evidence, []);
+});
+
+test('replacing or removing the MusicBrainz label link clears only agent-owned publisher work counts', async t => {
+  const { db, request, admin } = await setup(t, { verificationAdapters: {} });
+  const link = 'https://musicbrainz.org/label/46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const replacement = 'https://musicbrainz.org/label/5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  for (const [newLink, name] of [[replacement, 'Replacement'], ['', 'Removal']]) {
+    const { id } = await request('leads', admin, 201, { name, segment: 'b2b', business_type: 'catalog_owner',
+      publisher_profile: 'publisher', country: 'BR', links: link, publisher_work_count: 120, rep: 3 });
+    const detail = () => request('leads/' + id, admin, 200);
+    db.prepare('UPDATE leads SET verification_owners = ?, icp_score = 90, icp_pending_revision = NULL WHERE id = ?')
+      .run(JSON.stringify({ publisher_work_count: 'musicbrainz' }), id);
+    await addVerificationEvidence(db, 'lead', id, [{ source: 'musicbrainz', field: 'publisher_work_count',
+      value: 120, url: link, method: 'measured', verified_at: '2026-01-01T00:00:00.000Z' }]);
+    await request('leads/' + id, admin, 200, { links: '  ' + link.toUpperCase() + ' https://example.test/  ' }, 'PATCH');
+    const same = await detail();
+    assert.equal(same.lead.publisher_work_count, 120);
+    assert.equal(same.verification.evidence[0].value, 120);
+    await request('leads/' + id, admin, 200, { links: newLink }, 'PATCH');
+    const updated = await detail();
+    assert.equal(updated.lead.publisher_work_count, null);
+    assert.ok(updated.lead.icp_pending_revision);
+    assert.equal(db.prepare('SELECT verification_owners FROM leads WHERE id = ?').get(id).verification_owners, null);
+    assert.deepEqual(updated.verification.evidence, []);
+    await request('leads/' + id, admin, 200, { links: link, publisher_work_count: 200 }, 'PATCH');
+    await request('leads/' + id, admin, 200, { links: newLink }, 'PATCH');
+    assert.equal((await detail()).lead.publisher_work_count, 200);
+  }
 });
 
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
@@ -295,6 +325,83 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.ok(detail.events.some(row => row.draft === followUp.id && row.event === 'superseded'));
   assert.ok(detail.events.some(row => row.event === 'sent' && row.actor === 2));
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
+});
+
+test('the BDR queue prioritizes publishers and recovery evidence without changing scores', async t => {
+  const { db, request, admin, gestor } = await setup(t, {
+    verificationAdapters: {}, sdrInterval: 0, gemini: { async draft() { return { body: 'fixture', model: 'fixture' }; } },
+  });
+  const b2b = { country: 'BR', segment: 'b2b', business_type: 'catalog_owner', catalog_release_count: 240 };
+  const batch = await request('bdr/ingest', admin, 201, [
+    { ...b2b, name: 'Independent Publisher', publisher_profile: 'independent_publisher', global_subpublishing: 'none' },
+    { ...b2b, name: 'Recovery Prospect', catalog_release_count: 100 },
+    { ...b2b, name: 'Higher Score' },
+    { ...b2b, name: 'Warner Chappell Brasil' },
+  ]);
+  const [publisher, recovery, higher, major] = batch.items;
+  assert.equal(major.status, 'invalid');
+  const before = JSON.parse(db.prepare('SELECT evaluation FROM bdr_candidates WHERE id = ?').get(recovery.id).evaluation).score;
+  await addVerificationEvidence(db, 'bdr', recovery.id, [
+    { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'], worksWithoutIswc: 1 },
+      url: 'https://musicbrainz.org/label/fixture', method: 'listed', verified_at: '2026-01-01T00:00:00.000Z' },
+  ]);
+  const queue = await request('bdr', gestor, 200);
+  assert.deepEqual(queue.map(row => row.id), [publisher.id, recovery.id, higher.id]);
+  assert.ok(queue[1].evaluation.score < queue[2].evaluation.score);
+  assert.equal(queue[1].evaluation.score, before);
+  const { id } = await request('bdr/' + publisher.id + '/approve', gestor, 201, {});
+  const { lead } = await request('leads/' + id, admin, 200);
+  assert.equal(lead.publisher_profile, 'independent_publisher');
+  assert.equal(lead.global_subpublishing, 'none');
+  const base = 'sdr/leads/' + id;
+  await request(base + '/drafts', admin, 201, { kind: 'first_contact' });
+  const { drafts: [draft] } = await request(base, admin, 200);
+  assert.match(draft.body, /auditoria e administração autoral internacional/);
+  assert.doesNotMatch(draft.body, /distribuição|sem subedição/i);
+});
+
+test('staff see daily agent progress, and only Admin can change the targets', async t => {
+  const { db, request, admin, gestor, first } = await setup(t, {
+    verificationAdapters: {}, sdrInterval: 0,
+    gemini: { async draft() { return { body: 'Mensagem', model: 'fixture' }; } },
+  });
+  const goals = async cookie => (await request('bootstrap', cookie, 200)).agentGoals;
+  const defaults = { bdrTarget: 20, sdrTarget: 10, queued: 0, approved: 0, sent: 0 };
+  assert.deepEqual(await goals(admin), defaults);
+  assert.deepEqual(await goals(gestor), defaults);
+  assert.equal(await goals(first), undefined);
+  const update = (cookie, status, body) => request('agent/goals', cookie, status, body, 'PATCH');
+  const targets = { bdrTarget: 15, sdrTarget: 12 };
+  await update(first, 403, targets);
+  await update(gestor, 403, targets);
+  await update(admin, 400, { ...targets, bdrTarget: 21 });
+  await update(admin, 400, { ...targets, sdrTarget: 0 });
+  assert.deepEqual(await update(admin, 200, targets), { ...defaults, ...targets });
+
+  const now = new Date().toISOString(), day = now.slice(0, 10), yesterday = new Date(Date.now() - 86400000).toISOString();
+  const run = db.prepare("INSERT INTO bdr_discovery_runs (id, day, country, started, status, queued) VALUES (?, ?, ?, ?, 'completed', ?)");
+  run.run('today-br', day, 'BR', now, 2);
+  run.run('today-ar', day, 'AR', now, 3);
+  run.run('yesterday', yesterday.slice(0, 10), 'BR', yesterday, 8);
+  const contact = async name => {
+    const { id: leadId } = await request('leads', first, 201, { name, country: 'BR' });
+    const base = 'sdr/leads/' + leadId + '/drafts';
+    const { id } = await request(base, first, 201, { kind: 'first_contact' });
+    return { id, leadId, decide: (cookie, status, action) => request(base + '/' + id, cookie, status, { action, channel: 'copy' }, 'PATCH') };
+  };
+  const sent = await contact('Sent fixture');
+  const approved = await contact('Approved fixture');
+  const past = await contact('Older fixture');
+  await sent.decide(first, 409, 'sent');
+  await sent.decide(gestor, 200, 'approve');
+  await sent.decide(first, 200, 'sent');
+  await approved.decide(gestor, 200, 'approve');
+  await past.decide(gestor, 200, 'approve');
+  await past.decide(first, 200, 'sent');
+  db.prepare("UPDATE sdr_events SET at = ? WHERE draft = ?").run(yesterday, past.id);
+  db.prepare("INSERT INTO sdr_events (id, draft, event, at) VALUES (?, ?, 'approve', ?)").run('duplicate-approve', sent.id, now);
+  assert.deepEqual(await goals(gestor), { ...targets, queued: 5, approved: 2, sent: 1 });
+  assert.equal(await goals(first), undefined);
 });
 
 test('approved WhatsApp destination must remain valid on the lead', async t => {

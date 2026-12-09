@@ -49,9 +49,30 @@ Discovery uses at most a quarter of each daily source budget, and discovery
 plus chat together can use at most half, reserving the rest for verification.
 Only verified Alta (70+) candidates with model-generated reasons enter
 **Sugestões BDR**. If the model is unavailable, discovery stores the study for
-the next run without using a suggestion slot. Admins can lower the overall cap (default 10 per UTC day, 0 pauses
+the next run without using a suggestion slot. Admins can lower the overall cap (default 20 per UTC day, 0 pauses
 discovery) and view market run history in **Configurações**. Admin/Gestor must
 still approve each suggestion.
+
+Discovery searches MusicBrainz's public publisher listings by country as well.
+A publisher must have a corroborating website or YouTube link; the listing
+alone does not confirm independence or the absence of global sub-publishing.
+Record confirmed editorial status explicitly in the lead profile or BDR import.
+`BDR_PUBLISHER_EXCLUSIONS` accepts additional comma- or newline-separated legal
+names or public aliases, in addition to the built-in major-publisher exclusions.
+Eligible high-fit candidates are ranked by publisher priority, then MusicBrainz
+recovery signals, then numeric ICP. Recovery signals and publisher priority do
+not alter the ICP score.
+
+**Daily agent goals.** The Admin/Gestor dashboard shows today's autonomous BDR
+suggestions queued against a default goal of 20, and distinct SDR contacts logged
+as sent against a goal of 10. Approvals are shown separately and do not count as
+sends. Both counters use UTC to match discovery runs. Admins can edit the targets
+in **Configurações**; a target does not change the discovery cap, override quotas
+or allow automatic sending.
+
+**Render keep-awake.** The separate public GitHub Actions health check requests
+`https://handa-crm.onrender.com/healthz` every ten minutes and can be run manually.
+GitHub schedules can be delayed or dropped, so this does not guarantee uptime.
 
 **B2B ICP (provisional).** B2C keeps its existing ICP v2 formula. B2B uses
 fixed weights: roster size **25%** (50 artists), catalogue **25%** (500 tracks,

@@ -79,6 +79,29 @@ const leadName = (value = '') => normalizeSearch(value ?? '').replace(/[\p{P}\s]
 export const leadIdentity = ({ name, artist, email }) => ({
   name: leadName(name), artist: leadName(artist), email: normalizeSearch(email ?? ''),
 });
+
+const majorPublishers = ['Sony Music Publishing', 'Sony ATV', 'Sony/ATV Music Publishing', 'EMI Music Publishing',
+  'Universal Music Publishing', 'UMPG', 'Warner Chappell', 'Warner/Chappell', 'WCM', 'Chappell & Co',
+  'BMG Rights Management', 'RCA Music Publishing', 'Famous Music', 'PolyGram Music Publishing'];
+export function excludedPublisher(candidate, extra = process.env.BDR_PUBLISHER_EXCLUSIONS ?? '') {
+  if (candidate.segment !== 'b2b') return false;
+  const name = leadName(candidate.name);
+  return [...majorPublishers, ...extra.split(/[,\n]/)].map(leadName).filter(Boolean)
+    .some(alias => name === alias || name.startsWith(alias + ' '));
+}
+
+export function bdrPriority(candidate, evidence = []) {
+  const catalogue = candidate.segment === 'b2b' && candidate.business_type === 'catalog_owner';
+  const publisher = !catalogue || candidate.global_subpublishing === 'active' ? 0 :
+    candidate.global_subpublishing === 'none' ? 3 : candidate.publisher_profile === 'independent_publisher' ? 2 :
+      candidate.publisher_profile === 'publisher' ? 1 : 0;
+  const rights = evidence.find(item => item.field === 'musicbrainz_rights' && item.source === 'musicbrainz')?.value;
+  const recovery = !rights?.ipis?.length ? 0 : rights.worksWithoutIswc > 0 ? 2 : rights.workLinks === 0 ? 1 : 0;
+  return { publisher, recovery };
+}
+export const compareBdrPriority = (a, b) => b.priority.publisher - a.priority.publisher || b.priority.recovery - a.priority.recovery ||
+  (b.score ?? -1) - (a.score ?? -1);
+
 export function leadDuplicate(list, candidate) {
   const incoming = leadIdentity(candidate);
   return list.find(other => {
@@ -106,6 +129,10 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
     catch (error) {
       if (!(error instanceof HttpError)) throw error;
       items.push({ row: index + 1, status: 'invalid', reason: error.message });
+      continue;
+    }
+    if (excludedPublisher(candidate)) {
+      items.push({ row: index + 1, status: 'invalid', reason: 'Editora excluída da prospecção BDR.' });
       continue;
     }
     if (leadDuplicate(identities, bdrIdentity(candidate))) {

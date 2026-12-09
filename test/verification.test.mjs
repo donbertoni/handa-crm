@@ -184,6 +184,64 @@ test('MusicBrainz worker uses the saved artist MBID instead of searching the sta
   assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'musicbrainz_rights')?.url, link);
 });
 
+test('publisher verification fills and refreshes the scoring field but leaves a manual work count unchanged', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const mbid = '46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const link = 'https://musicbrainz.org/label/' + mbid;
+  let clock = Date.UTC(2026, 0, 1), workCount = 120;
+  for (const [name, count] of [['Verified Publisher', null], ['Manual Publisher', 250]]) {
+    const { id } = db.prepare(`INSERT INTO leads
+      (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage,
+        segment, business_type, publisher_profile, publisher_work_count)
+      VALUES (?, '', '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 'b2b', 'catalog_owner', 'publisher', ?) RETURNING id`)
+      .get(name, link, count);
+    db.prepare(`INSERT INTO verification_jobs (kind, target, source, status, next_at)
+      VALUES ('lead', ?, 'musicbrainz', 'queued', ?)`).run(String(id), new Date(clock).toISOString());
+  }
+  const changes = [];
+  let fallbackLookups = 0;
+  const agent = createVerification({ now: () => clock, read: fn => fn(db), write: fn => fn(db),
+    currentWeights: () => ({ version: 1, weights: initialWeights }), afterChange: job => changes.push(Number(job.target)),
+    adapters: { musicbrainz: { available: true, async publisherEvidence(identity) {
+      assert.equal(identity.id, mbid);
+      return [{ field: 'publisher_work_count', value: workCount, url: link, method: 'measured' }];
+    }, async rightsLookup() {
+      fallbackLookups++;
+      return [];
+    } } },
+  });
+  const lead = name => db.prepare('SELECT * FROM leads WHERE name = ?').get(name);
+  await agent.tick();
+  await agent.tick();
+  const first = lead('Verified Publisher');
+  assert.equal(first.publisher_work_count, 120);
+  assert.equal(fallbackLookups, 0);
+  assert.equal(first.icp_score, scoringResult(scoringSignal(first), initialWeights).score);
+  assert.equal(lead('Manual Publisher').publisher_work_count, 250);
+  assert.deepEqual(changes, [first.id]);
+  assert.equal((await getVerification(db, 'lead', lead('Manual Publisher').id)).evidence[0].value, 120);
+  clock += 8 * 86400000;
+  workCount = 500;
+  await agent.tick();
+  await agent.tick();
+  const refreshed = lead('Verified Publisher');
+  assert.equal(refreshed.publisher_work_count, 500);
+  assert.ok(refreshed.icp_score > first.icp_score);
+  assert.equal(lead('Manual Publisher').publisher_work_count, 250);
+  assert.deepEqual(changes, [first.id, first.id]);
+  clock += 8 * 86400000;
+  workCount = null;
+  await agent.tick();
+  await agent.tick();
+  const cleared = lead('Verified Publisher');
+  assert.equal(cleared.publisher_work_count, null);
+  assert.equal(cleared.icp_score, null);
+  assert.equal(cleared.verification_owners, null);
+  assert.equal(lead('Manual Publisher').publisher_work_count, 250);
+  assert.deepEqual(changes, [first.id, first.id, first.id]);
+});
+
 test('MusicBrainz artist work relations and label profiles provide budgeted rights evidence', async t => {
   const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da', label = '46f0f4cd-8aab-4b33-b698-f459faf64190';
   const artistUrl = 'https://musicbrainz.org/artist/' + artist;
@@ -226,7 +284,7 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
   const items = await adapters.musicbrainz.fetch({ id: artist, url: artistUrl }, agent.spend, profile);
   assert.deepEqual(items.find(item => item.field === 'musicbrainz_rights'), {
     field: 'musicbrainz_rights', value: { ipis: ['00000000001', '00000000002'],
-      isnis: ['0000000123486830'], worksWithoutIswc: 1 }, url: artistUrl, method: 'listed',
+      isnis: ['0000000123486830'], worksWithoutIswc: 1, workLinks: 3 }, url: artistUrl, method: 'listed',
   });
   assert.deepEqual(requestPaths, ['/ws/2/artist/' + artist, '/ws/2/release-group']);
   const company = await adapters.musicbrainz.companyEvidence({ id: 'label', name: 'Label Fixture' }, 'BR',
@@ -305,7 +363,8 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   await call('bdr/chat', { status: 401 });
   await call('agent/settings', { cookie: a, status: 403 });
   await call('agent/settings', { cookie: a, method: 'PATCH', data: { dailyCap: 0 }, status: 403 });
-  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 11 }, status: 400 });
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 21 }, status: 400 });
+  assert.equal((await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 20 } })).result.discovery.dailyCap, 20);
   assert.equal((await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 3 } })).result.discovery.dailyCap, 3);
   await call('agent/discovery', { method: 'POST', status: 401 });
   await call('agent/discovery', { method: 'POST', authorization: 'Bearer wrong', status: 401 });

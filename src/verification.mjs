@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS bdr_chats (
 CREATE TABLE IF NOT EXISTS bdr_discovery_config (
   id INTEGER PRIMARY KEY CHECK (id = 1), daily_cap INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_daily_goals (
+  id INTEGER PRIMARY KEY CHECK (id = 1), bdr_target INTEGER NOT NULL, sdr_target INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS bdr_discovery_runs (
   id TEXT PRIMARY KEY, day TEXT NOT NULL, country TEXT NOT NULL, started TEXT NOT NULL,
   finished TEXT, status TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0, duplicate INTEGER NOT NULL DEFAULT 0,
@@ -48,7 +51,7 @@ export const verificationQuotaColumns = [
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
 const chatQuota = { partner: 300, staff: 1000 };
-export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count'];
+export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count', 'publisher_work_count'];
 export const leadVerificationOwners = lead => JSON.parse(lead?.verification_owners ?? '{}');
 export const evidenceOwners = (items, subject) => Object.fromEntries(items.filter(item =>
   verificationFields.includes(item.field) && item.value != null && item.value === subject[item.field])
@@ -189,7 +192,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
       if (verificationFields.includes(item.field) && (owned || (item.value != null && (current == null || current === ''))) &&
           current !== item.value) {
         changed[item.field] = item.value;
-        owners[item.field] = job.source;
+        if (item.value == null) delete owners[item.field];
+        else owners[item.field] = job.source;
       }
       if (prior?.value !== JSON.stringify(item.value) || prior?.url !== item.url || prior?.method !== item.method) {
         await addVerificationEvidence(db, job.kind, job.target, [{ ...item, source: job.source }], at);
@@ -247,7 +251,10 @@ export function createVerification({ read, write, adapters, currentWeights, with
       try {
         const adapter = adapters[job.source];
         const labelId = subject?.segment === 'b2b' && job.source === 'musicbrainz' ? linkedMusicBrainz(subject, 'label') : null;
-        if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
+        if (labelId && subject?.business_type === 'catalog_owner' && subject.publisher_profile && adapter.publisherEvidence) {
+          metrics = await adapter.publisherEvidence({ id: labelId, name: subject.name }, subject.country, spend);
+          status = metrics.length ? 'verified' : 'unavailable';
+        } else if (subject?.segment === 'b2b' && job.source === 'musicbrainz' && profile?.segment === 'b2b' &&
             adapter.companyEvidence && adapters.youtube?.available && await sameYouTubeChannel(subject, profile)) {
           const channel = await adapters.youtube.linked(profile, spend);
           if (channel) metrics = await adapter.companyEvidence(channel, subject.country, adapters.youtube, spend, labelId);
@@ -261,9 +268,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
           metrics = await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
-        if (subject && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
-            (subject.segment === 'b2b' && !metrics.length ||
-              job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
+        if (subject && !metrics.length && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
+            (subject.segment === 'b2b' || job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
           metrics = await adapter.rightsLookup(subject, spend);
           if (metrics.length) status = 'verified';
         }
