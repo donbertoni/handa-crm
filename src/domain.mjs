@@ -74,3 +74,8 @@ export function parseDateEntry(input, locale = 'pt-BR') {
 
 export const localCalendarDay = (date = new Date()) =>
   [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+
+const saoPauloCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+export const saoPauloDay = (date = new Date()) => saoPauloCalendar.format(date);

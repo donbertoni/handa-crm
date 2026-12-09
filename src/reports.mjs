@@ -1,11 +1,13 @@
-import { hasSignedContract, stages } from './domain.mjs';
+import { hasSignedContract, saoPauloDay, stages } from './domain.mjs';
 import { viewLead } from './db.mjs';
 
 const ordered = stages.map(([key]) => key);
 const forward = ordered.slice(0, -1);
 const byLabel = new Map(stages.map(([key, label]) => [label, key]));
-const day = value => value?.slice(0, 10);
-const millis = value => Date.parse(value.replace(' ', 'T') + 'Z');
+const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+const millis = value => Date.parse(value.replace(' ', 'T') +
+  (dateOnly.test(value) || /(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? '' : 'Z'));
+const day = value => !value || dateOnly.test(value) ? value : saoPauloDay(millis(value));
 const days = (start, end) => Math.max(0, (millis(end) - millis(start)) / 86400000);
 const average = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const ratio = (converted, total) => total ? converted / total : null;
@@ -20,7 +22,7 @@ function stageEvent(entry) {
   return to && (!legacy[1] || from) ? { from, to, at: entry.at } : null;
 }
 
-export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, today }) {
+export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, now, today = saoPauloDay(now) }) {
   const inPeriod = value => value && (!from || day(value) >= from) && (!to || day(value) <= to);
   const asOf = !to || to > today ? today : to;
   const tierLeads = leads.filter(lead => !tier || lead.tier === tier);

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
-import { canReview, hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
+import { canReview, hasSignedContract, normalizeSearch, parseUSD, saoPauloDay, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
@@ -33,9 +33,6 @@ const bad = (message, field) => { throw new HttpError(400, message, {}, field); 
 const forbid = () => { throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.'); };
 const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); };
 const stageName = id => stages.find(([value]) => value === id)?.[1];
-const brazilDay = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
-});
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier'];
@@ -156,7 +153,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       activity: await db.prepare('SELECT * FROM activity ORDER BY at, id').all(),
       recoveries: (await getRecoveries(db, user)).map(row => viewRecovery(row, user)),
       partners,
-    }, { from, to, tier: input.tier, partner, today: brazilDay.format(new Date()) });
+    }, { from, to, tier: input.tier, partner });
   }
   if (is('POST', 'leads/import')) {
     if (!manager) forbid();
@@ -383,8 +380,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const reference = str(input.payment_reference ?? '', 'Referência da transação', 250) || null;
     if (!statuses.some(([id]) => id === input.status)) bad('Status inválido.');
     if (input.status !== 'expected' && !recovered) bad('Informe a data de recebimento.');
-    const parts = Object.fromEntries(brazilDay.formatToParts(new Date()).map(({ type, value }) => [type, value]));
-    const today = [parts.year, parts.month, parts.day].join('-');
+    const today = saoPauloDay();
     if (recovered && recovered > today) bad('A data em que a Handa recebeu não pode ser futura.');
     if (recovered && input.status === 'expected') bad('Use Pendente ou Pago quando a Handa já recebeu o valor.');
     if (due && recovered && due < recovered) bad('A previsão de pagamento não pode ser anterior à data do recebimento.');

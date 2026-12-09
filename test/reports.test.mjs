@@ -4,7 +4,7 @@ import { buildReport } from '../src/reports.mjs';
 import { csvText } from '../src/domain.mjs';
 
 test('reports use stage and signing history, filters, and locked receipt attribution', () => {
-  const at = day => `2026-03-${String(day).padStart(2, '0')} 00:00:00`;
+  const at = day => `2026-03-${String(day).padStart(2, '0')} 12:00:00`;
   const leads = [
     { id: 1, rep: 2, tier: 'A', stage: 'signed', created: at(1), signed_at: at(9), commission_rep: 1, workflow_stage: 'signed' },
     { id: 2, rep: 1, tier: 'B', stage: 'prospecting', created: at(2), next_contact: '2026-03-07' },
@@ -43,4 +43,24 @@ test('recoveries without dates export for all time, with period filtering by rec
   };
   assert.deepEqual(buildReport(data, { today: '2026-03-20' }).recoveries.map(row => row.id), [1, 2, 3, 4]);
   assert.deepEqual(buildReport(data, { today: '2026-03-20', from: '2026-03-09', to: '2026-03-10' }).recoveries.map(row => row.id), [2, 3]);
+});
+
+test('reporting at 22:00 BRT counts activity on the São Paulo date without shifting date-only reminders', () => {
+  const data = {
+    leads: [{ id: 1, rep: 1, stage: 'prospecting', created: '2026-03-10 00:30:00', next_contact: '2026-03-09' }],
+    activity: [{ lead: 1, at: '2026-03-10 00:45:00', event: 'contact', partner_id: 1 }],
+    recoveries: [
+      { id: 1, lead: 1, created: '2026-03-10 00:40:00' },
+      { id: 2, lead: 1, due: '2026-03-10' },
+    ],
+    partners: [{ id: 1, name: 'Ana' }],
+  };
+  const now = new Date('2026-03-09T22:00:00-03:00');
+  const all = buildReport(data, { now });
+  assert.equal(all.conversion[0].entered, 1);
+  assert.equal(all.partners[0].overdue, 0);
+  const filtered = buildReport(data, { now, from: '2026-03-09', to: '2026-03-09' });
+  assert.equal(filtered.partners[0].contacts, 1);
+  assert.deepEqual(filtered.leads.map(row => row.id), [1]);
+  assert.deepEqual(filtered.recoveries.map(row => row.id), [1]);
 });
