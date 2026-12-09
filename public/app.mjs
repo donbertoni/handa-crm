@@ -213,7 +213,7 @@ function leadResults() {
   return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th><th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${l.icp_score ?? '—'}${l.icp_pending_revision && l.icp_score != null ? `<small>${t("Pontuação desatualizada")}</small>` : ''}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${icpBadge(l)}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -451,6 +451,15 @@ const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos 
 const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda")], ['stable', t("Estável")], ['growing', t("Em crescimento")]];
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
   ownership: 'Titularidade editorial', growth: 'Crescimento recente', insufficient: 'Dados insuficientes' };
+const icpReasonText = lead => JSON.parse(lead.icp_reasons ?? '[]').map(reason => t(icpLabels[reason])).join(' · ');
+
+function icpBadge(lead) {
+  if (lead.icp_score == null) return '—';
+  const reasons = icpReasonText(lead);
+  const label = `${t("Pontuação ICP")}: ${lead.icp_score}/100${reasons ? ' · ' + reasons : ''}`;
+  return `<span class="pill" role="group" tabindex="0"${reasons ? ` title="${e(reasons)}"` : ''} aria-label="${e(label)}">${lead.icp_score}</span>` +
+    (lead.icp_pending_revision ? `<small>${t("Pontuação desatualizada")}</small>` : '');
+}
 
 async function loadIcp() { state.icp = await api('icp'); }
 
@@ -656,7 +665,7 @@ async function showDetail(id) {
   if (lead.us_audience) pairs.push([t("Sinais de público nos EUA"), e(lead.us_audience)]);
   if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
   if (lead.icp_score != null) {
-    const labels = JSON.parse(lead.icp_reasons ?? '[]').map(reason => t(icpLabels[reason])).join(' · ');
+    const labels = icpReasonText(lead);
     pairs.push([t("Pontuação ICP"), `${lead.icp_score}/100 · ${e(labels)}<br><small>${e(lead.icp_model)} · v${lead.icp_version}${lead.icp_pending_revision ? ' · ' + t("Pontuação desatualizada") : ''}</small>`]);
   }
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
