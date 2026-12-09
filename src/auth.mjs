@@ -71,7 +71,7 @@ export function createLogin(trustProxy) {
   const windowMs = 15 * 60 * 1000;
   const sources = counters(windowMs);
   const accounts = counters(windowMs);
-  return async (db, req, data, ip) => {
+  return async (withDatabase, req, data, ip) => {
     const email = typeof data.email === 'string' ? data.email.trim().toLowerCase().slice(0, 254) : '';
     const password = typeof data.password === 'string' && data.password.length <= 128 ? data.password : '';
     const now = Date.now();
@@ -79,14 +79,18 @@ export function createLogin(trustProxy) {
     if (sources.count(ip, now) >= 120 || accounts.count(accountKey, now) >= 5) {
       throw new HttpError(429, 'Muitas tentativas de login. Aguarde 15 minutos e tente novamente.');
     }
-    const before = await db.prepare('SELECT id, password_hash FROM users WHERE email = ? AND active = 1').get(email);
+    const before = await withDatabase(db => db.prepare('SELECT id, password_hash FROM users WHERE email = ? AND active = 1').get(email));
     const ok = await verifyPassword(password, before?.password_hash);
-    const after = before && await db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
-    if (!ok || !after) throw new HttpError(401, 'E-mail ou senha inválidos.');
-    accounts.clear(accountKey);
-    sources.undo(ip);
-    await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
-    return { user: await readUser(db, after.id), cookie: await issueSession(db, req, after.id, trustProxy) };
+    if (!ok) throw new HttpError(401, 'E-mail ou senha inválidos.');
+    return withDatabase(async db => {
+      const after = await db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
+      if (!after) throw new HttpError(401, 'E-mail ou senha inválidos.');
+      await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
+      const result = { user: await readUser(db, after.id), cookie: await issueSession(db, req, after.id, trustProxy) };
+      accounts.clear(accountKey);
+      sources.undo(ip);
+      return result;
+    }, true);
   };
 }
 

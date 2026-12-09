@@ -335,11 +335,11 @@ export function createApp(store, {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
         const input = hasBody ? await body(req, maxBodyBytes) : {};
+        if (path === '/api/login' && method === 'POST') {
+          const result = await login(withDatabase, req, input, ip);
+          return send(200, { user: result.user }, result.cookie);
+        }
         const result = await withDatabase(async db => {
-          if (path === '/api/login' && method === 'POST') {
-            const result = await login(db, req, input, ip);
-            return [200, { user: result.user }, result.cookie];
-          }
           const session = await readSession(db, req);
           if (path === '/api/logout' && method === 'POST') {
             return [200, {}, await logout(db, req, session, trustProxy)];

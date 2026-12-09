@@ -27,6 +27,14 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   await bootstrapPostgres(store, email, initial);
   await bootstrapPostgres(store);
   const base = 'http://127.0.0.1:' + server.address().port;
+  await store.withConnection(async () => {
+    const response = await fetch(base + '/api/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'unknown@example.test', password: initial }),
+      signal: AbortSignal.timeout(2000),
+    });
+    assert.equal(response.status, 401);
+  }, true);
   const health = await fetch(base + '/healthz');
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { ok: true });
