@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
-import { marketCode, publicUrl } from './domain.mjs';
-import { duplicateIds, parseCsv } from './import.mjs';
+import { marketCode, normalizeSearch, publicUrl } from './domain.mjs';
+import { parseCsv } from './import.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 
 export const bdrSchema = `CREATE TABLE IF NOT EXISTS bdr_candidates (
@@ -71,9 +71,15 @@ export function bdrCandidate(raw, markets) {
   return result;
 }
 
-export const bdrIdentity = candidate => ({ id: candidate.id, name: candidate.name, artist: candidate.artist ?? candidate.name,
+const bdrIdentity = candidate => ({ id: candidate.id, name: candidate.name, artist: candidate.artist ?? candidate.name,
   email: candidate.business_email ?? candidate.public_email ?? '' });
-const bdrDuplicate = (list, candidate) => duplicateIds(list, bdrIdentity(candidate)).length > 0;
+export const leadIdentity = lead => Object.fromEntries(['name', 'artist', 'email'].map(field => [field, normalizeSearch(lead[field] ?? '')]));
+export function leadDuplicate(list, candidate) {
+  const incoming = leadIdentity(candidate);
+  return list.find(other =>
+    (incoming.email && incoming.email === normalizeSearch(other.email ?? '')) ||
+    [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
+}
 
 export async function ingestBdr(db, input, markets, { version, weights }) {
   const records = bdrRecords(input);
@@ -91,7 +97,7 @@ export async function ingestBdr(db, input, markets, { version, weights }) {
       items.push({ row: index + 1, status: 'invalid', reason: error.message });
       continue;
     }
-    if (bdrDuplicate(identities, candidate)) {
+    if (leadDuplicate(identities, bdrIdentity(candidate))) {
       items.push({ row: index + 1, status: 'duplicate' });
       continue;
     }

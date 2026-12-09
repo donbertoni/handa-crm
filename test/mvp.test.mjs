@@ -74,7 +74,7 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
     spotify_url: 'https://example.test/profile', name_source_url: 'https://example.test/source' };
   await request('bdr/ingest', gestor, 403, [item]);
   await request('bdr', first, 403);
-  const imported = await request('bdr/ingest', admin, 201, [item, item, { name: 'My target', country: 'MX' }, { ...item, country: 'CU' }]);
+  const imported = await request('bdr/ingest', admin, 201, [item, item, { name: 'Different legal name', artist: 'My target', country: 'MX' }, { ...item, country: 'CU' }]);
   assert.deepEqual([imported.queued, imported.duplicate, imported.invalid], [1, 2, 1]);
   const [pending] = await request('bdr?country=BR', gestor, 200);
   assert.equal(pending.run_id, imported.runId);
@@ -93,6 +93,11 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.equal((await request('bootstrap', admin, 200)).handa_supplied_pct, 800);
   const csv = await request('bdr/ingest', admin, 201, 'name,country,tracks\nDeclined,MX,40', 'POST', 'text/csv');
   await request('bdr/' + csv.items[0].id + '/dismiss', gestor, 201, { reason: 'Fixture reason' });
+  const late = await request('bdr/ingest', admin, 201, [{ name: 'Late candidate', country: 'BR' }]);
+  await request('leads', first, 201, { name: 'Different name', artist: 'Late candidate', country: 'BR' });
+  const conflict = await request('bdr/' + late.items[0].id + '/approve', gestor, 409, {});
+  assert.ok(conflict.existing.id);
+  assert.equal(db.prepare('SELECT status FROM bdr_candidates WHERE id = ?').get(late.items[0].id).status, 'duplicate');
   assert.deepEqual(await request('bdr', admin, 200), []);
 });
 

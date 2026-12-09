@@ -1309,7 +1309,15 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'bdr-approve' || key === 'bdr-dismiss') {
       const decision = key === 'bdr-approve' ? 'approve' : 'dismiss';
-      await api('bdr/' + id + '/' + decision, 'POST', decision === 'approve' ? { rep: Number(data.rep) || null } : { reason: data.reason });
+      try {
+        await api('bdr/' + id + '/' + decision, 'POST', decision === 'approve' ? { rep: Number(data.rep) || null } : { reason: data.reason });
+      } catch (error) {
+        if (!error.existing) throw error;
+        await loadBdr();
+        render();
+        toast(error.message);
+        return;
+      }
       await loadBdr();
       await refresh();
       return;

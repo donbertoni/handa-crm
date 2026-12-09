@@ -12,7 +12,7 @@ import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { assessment, createGemini, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
-import { bdrIdentity, bdrLeadFields, ingestBdr } from './src/bdr.mjs';
+import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
@@ -168,7 +168,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   if (bdrDecision) {
     if (!reviewer) forbid();
     const [, id, decision] = bdrDecision;
-    return transaction(db, async () => {
+    const result = await transaction(db, async () => {
       const row = await db.prepare("SELECT * FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(id);
       if (!row) missing();
       if (decision === 'dismiss') {
@@ -178,18 +178,25 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         return { id };
       }
       const candidate = JSON.parse(row.payload);
-      const identities = await db.prepare('SELECT id, name, artist, email FROM leads').all();
-      if (duplicateIds(identities, bdrIdentity(candidate)).length) throw new HttpError(409, 'Já existe um artista parecido.');
       const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
       if (input.rep != null && !partner) bad('Responsável inválido.');
       const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;
-      const created = await api(db, user, 'POST', '/api/leads', {
-        ...bdrLeadFields(candidate), rep, origin: 'handa',
-      }, locale, { scoreIds, bdr: true });
+      let created;
+      try {
+        created = await api(db, user, 'POST', '/api/leads', {
+          ...bdrLeadFields(candidate), rep, origin: 'handa',
+        }, locale, { scoreIds, bdr: true });
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 409 || !error.details.existing) throw error;
+        await db.prepare("UPDATE bdr_candidates SET status = 'duplicate', decision_reason = ?, decided_by = ? WHERE id = ?")
+          .run(error.messageKey, user.id, id);
+        return { duplicate: error };
+      }
       if (!await seedIcpFromSnapshot(db, created.id, row.evaluation, row.model)) scoreIds.add(created.id);
       await db.prepare("UPDATE bdr_candidates SET status = 'approved', decided_by = ?, lead = ? WHERE id = ?").run(user.id, created.id, id);
       return created;
     });
+    return result;
   }
   if (is('PATCH', 'markets')) {
     if (!manager) forbid();
@@ -482,14 +489,13 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         throw new HttpError(409, 'Este artista já tem recebimentos e não pode sair das etapas com contrato assinado.');
       }
       const matchFields = ['name', 'artist', 'email'];
-      const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
+      const identity = Object.fromEntries(matchFields.map(field => [field, values[leadFields.indexOf(field)]]));
+      const incoming = leadIdentity(identity);
       const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
       if ((!old && !manager) || (input.force !== true && changedIdentity)) {
         const possible = manager || !old ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
           : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
-        const duplicate = possible.find(other =>
-          (incoming.email && incoming.email === normalizeSearch(other.email)) ||
-          [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
+        const duplicate = leadDuplicate(possible, identity);
         if (duplicate) {
           throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager ? {} :
             { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
@@ -993,8 +999,10 @@ export function createApp(store, {
             const manage = () => manageUsers(db, user, method, path, input);
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          return [method === 'POST' ? 201 : 200, await api(db, user, method, path, input, locale, { scoreIds })];
+          const data = await api(db, user, method, path, input, locale, { scoreIds });
+          return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
+        if (result[1]?.duplicate instanceof HttpError) throw result[1].duplicate;
         queueScores(scoreIds);
         return send(...result);
       }
