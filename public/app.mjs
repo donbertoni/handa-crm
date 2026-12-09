@@ -603,6 +603,15 @@ function assessmentResult(result) {
     ${icpEvidenceText(result.evidence).map(line => `<p>${e(line)}</p>`).join('')}`;
 }
 
+function prospectAssessment(lead) {
+  if (!lead.icp_snapshot || lead.source === 'BDR') return '';
+  const result = JSON.parse(lead.icp_snapshot);
+  return `<section class="panel document-section"><h3>${t("Avaliação de prospecção")}</h3>
+    ${assessmentResult(result)}
+    <p><small>${e(t("Fórmula v{formula} · Pesos v{weights}", { formula: result.formulaVersion, weights: result.version }))}
+      · ${e(at(result.at))}</small></p></section>`;
+}
+
 async function loadIcp() { state.icp = await api('icp'); }
 
 function icpPage() {
@@ -940,6 +949,7 @@ async function showDetail(id) {
   ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
     <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
+  ${prospectAssessment(lead)}
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
     <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>

@@ -106,6 +106,18 @@ async function enabledMarkets(db) {
   return row?.enabled_markets ? JSON.parse(row.enabled_markets) : latamMarkets;
 }
 
+async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
+  const result = JSON.parse(snapshot);
+  if (result.formulaVersion !== icpFormulaVersion) {
+    await db.prepare('UPDATE leads SET icp_snapshot = ? WHERE id = ?').run(snapshot, id);
+    return false;
+  }
+  await db.prepare(`UPDATE leads SET icp_snapshot = ?, icp_score = ?, icp_formula_version = ?, icp_version = ?, icp_model = ?,
+    icp_reasons = ?, icp_evidence = ?, icp_scored_at = ? WHERE id = ?`).run(snapshot, result.score,
+    result.formulaVersion, result.version, model ?? result.model ?? null, JSON.stringify(result.reasons), JSON.stringify(result.evidence), result.at, id);
+  return true;
+}
+
 async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
@@ -174,10 +186,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const created = await api(db, user, 'POST', '/api/leads', {
         ...bdrLeadFields(candidate), rep, origin: 'handa',
       }, locale, { scoreIds, bdr: true });
-      const evaluation = JSON.parse(row.evaluation);
-      await db.prepare(`UPDATE leads SET icp_snapshot = ?, icp_score = ?, icp_formula_version = ?, icp_version = ?, icp_model = ?,
-        icp_reasons = ?, icp_evidence = ?, icp_scored_at = ? WHERE id = ?`).run(row.evaluation, evaluation.score,
-        evaluation.formulaVersion, evaluation.version, row.model, JSON.stringify(evaluation.reasons), JSON.stringify(evaluation.evidence), evaluation.at, created.id);
+      if (!await seedIcpFromSnapshot(db, created.id, row.evaluation, row.model)) scoreIds.add(created.id);
       await db.prepare("UPDATE bdr_candidates SET status = 'approved', decided_by = ?, lead = ? WHERE id = ?").run(user.id, created.id, id);
       return created;
     });
@@ -496,12 +505,18 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
         if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
       } else {
+        let seeded = false;
         if (evaluation) {
-          await db.prepare('UPDATE leads SET icp_snapshot = ? WHERE id = ?').run(evaluation.snapshot, id);
+          seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
           await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
+          const { signals } = JSON.parse(evaluation.snapshot);
+          if (seeded && signals) {
+            const saved = scoringSignal(Object.fromEntries(leadFields.map((field, i) => [field, values[i]])));
+            if (JSON.stringify(saved) !== JSON.stringify(signals)) await invalidateScore(id);
+          }
         }
         await log(id, 'Lead cadastrado · ' + stageName(next.stage), 'stage', null, next.stage, next.rep);
-        if (!bdr) scoreIds.add(id);
+        if (!bdr && !seeded) scoreIds.add(id);
       }
       if (hasSignedContract(next.stage) && !hasSignedContract(old?.stage)) {
         await db.prepare("UPDATE leads SET signing_status = 'approved', signed_at = ?, approved_by = ?, signing_reason = NULL WHERE id = ?")
@@ -759,7 +774,8 @@ export function createApp(store, {
         ].map(field => [field, input[field]])));
         const result = await evaluate(signals, weights, instruction.instruction).catch(() => { throw new HttpError(503, 'A pontuação ICP não está disponível.'); });
         const evaluationId = randomUUID();
-        const snapshot = { ...assessment(result), version, formulaVersion: icpFormulaVersion, at: timestamp(), country, instructionVersion: instruction.version };
+        const snapshot = { ...assessment(result), version, formulaVersion: icpFormulaVersion, at: timestamp(), country,
+          instructionVersion: instruction.version, model: result.score != null ? gemini.model : null, signals };
         await withDatabase(db => db.prepare('INSERT INTO prospect_evaluations (id, owner, snapshot) VALUES (?, ?, ?)')
           .run(evaluationId, user.id, JSON.stringify(snapshot)), true);
         return [200, { ...snapshot, evaluationId }];

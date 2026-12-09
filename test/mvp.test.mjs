@@ -55,9 +55,18 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
     youtubeViews: null, spotifyMonthlyListeners: 4000, usListeners: null, usShareBps: null, usPotential: null,
     catalogTracks: null, catalogAgeYears: null, publishingOwnership: null, audienceGrowth: null, stage: null }, guidance: 'Fixture guidance' });
   await request('leads', second, 400, { name: 'Not mine', country: 'MX', evaluationId: evaluation.evaluationId });
-  const { id } = await request('leads', first, 201, { name: 'My target', country: 'MX', evaluationId: evaluation.evaluationId });
+  const { id } = await request('leads', first, 201, { name: 'My target', country: 'MX', spotify_monthly_listeners: 4000,
+    evaluationId: evaluation.evaluationId });
   assert.deepEqual(JSON.parse(db.prepare('SELECT icp_snapshot FROM leads WHERE id = ?').get(id).icp_snapshot),
     Object.fromEntries(Object.entries(evaluation).filter(([key]) => key !== 'evaluationId')));
+  const { lead } = await request('leads/' + id, first, 200);
+  assert.equal(lead.icp_score, evaluation.score);
+  assert.equal(lead.icp_version, evaluation.version);
+  assert.equal(lead.icp_formula_version, evaluation.formulaVersion);
+  assert.equal(lead.icp_scored_at, evaluation.at);
+  assert.equal(lead.icp_pending_revision, null);
+  assert.equal(requests.length, 1);
+  assert.equal((await request('bootstrap', first, 200)).leads.find(row => row.id === id).icp_score, evaluation.score);
   await request('leads', first, 400, { name: 'Replay', country: 'MX', evaluationId: evaluation.evaluationId });
   assert.equal((await request('reports?country=BR', admin, 200)).leads.length, 0);
 

@@ -14,6 +14,8 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Avaliação de prospecção': ['Evaluación de prospección', 'Prospecting assessment'],
+  'Fórmula v{formula} · Pesos v{weights}': ['Fórmula v{formula} · Pesos v{weights}', 'Formula v{formula} · Weights v{weights}'],
   'Performance': ['Rendimiento', 'Performance'],
   'Indicador': ['Indicador', 'Metric'],
   'Conversão': ['Conversión', 'Conversion'],

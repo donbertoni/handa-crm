@@ -173,7 +173,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'funnel' });
     assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*>76\/100 · Alta<\/span>/);
     assert.match(node('main').innerHTML, /Artista em avaliação[\s\S]*Artista sem evidência/);
-    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id };
+    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id,
+      created: '2026-03-10 12:00:00', icp_snapshot: JSON.stringify({ score: 82, verdict: 'high', reasons: ['streaming'],
+        at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };
+    await click({ action: 'detail', id: '10' });
+    assert.match(node('dialog').innerHTML, /Avaliação de prospecção[\s\S]*82\/100 · Alta aderência[\s\S]*Fórmula v2 · Pesos v0[\s\S]*09\/03\/2026/);
     await click({ action: 'edit', id: '10' });
     assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);
     assert.match(node('dialog').innerHTML, /A comissão continua com Nova representante/);
