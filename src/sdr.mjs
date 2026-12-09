@@ -50,19 +50,25 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
   async function config(db) {
     return db.prepare('SELECT sdr_followup_days FROM settings WHERE id = 1').get();
   }
-  async function getLead(db, id) {
+  async function getLead(db, id, partner = null) {
     const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-    return lead ?? bad('Lead não encontrado.', 404);
+    if (!lead || (partner != null && lead.rep !== partner)) bad('Lead não encontrado.', 404);
+    return lead;
   }
   const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
-  async function list(db, lead) {
+  async function list(db, lead, partner) {
     const drafts = await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
       LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead);
+    if (partner != null) return {
+      drafts: drafts.map(({ destination, ...row }) => row.status === 'approved' ? { ...row, destination } : row),
+      events: events.map(({ details, ...event }) => event),
+      contacts: [],
+    };
     return { drafts, events, contacts: await contacts(db, lead) };
   }
-  async function prepare(db, id, kind, parent, classification) {
-    const lead = await getLead(db, id);
+  async function prepare(db, id, kind, parent, classification, partner) {
+    const lead = await getLead(db, id, partner);
     const country = marketCode(lead.country);
     if (!country) bad('Defina o mercado do lead antes de gerar um rascunho.');
     if (!['first_contact', 'follow_up', 'reply'].includes(kind)) bad('Tipo de rascunho inválido.');
@@ -83,8 +89,8 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     return { lead, country, language: languageFor(country), instruction, parent,
       classification: kind === 'reply' ? classification : null };
   }
-  async function draft(id, kind, parent, classification, actor) {
-    const data = await read(db => prepare(db, id, kind, parent, classification));
+  async function draft(id, kind, parent, classification, actor, partner) {
+    const data = await read(db => prepare(db, id, kind, parent, classification, partner));
     const { lead, country, language, instruction } = data;
     const clean = (value, max) => {
       const result = redactTranscript(text(value, max) ?? '');
@@ -101,7 +107,7 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     const subject = text(output?.subject, 160), body = text(output?.body, 5000);
     if ((!subject || !body) && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
     return write(async db => {
-      const fresh = await prepare(db, id, kind, parent, classification);
+      const fresh = await prepare(db, id, kind, parent, classification, partner);
       if (fresh.country !== country) bad('O mercado do lead mudou. Tente novamente.', 409);
       const key = randomUUID();
       await db.prepare(`INSERT INTO sdr_drafts
@@ -109,7 +115,7 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(key, id, kind, fresh.parent, language, data.classification, subject ?? '', body ?? '', output?.model ?? null, instruction.version, instant(), actor);
       await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', data.classification);
-      if (kind === 'reply') {
+      if (kind === 'reply' && partner == null) {
         const canceled = await db.prepare("UPDATE sdr_drafts SET status = 'discarded' WHERE lead = ? AND kind = 'follow_up' AND status IN ('draft', 'approved') RETURNING id").all(id);
         for (const row of canceled) await audit(db, row.id, actor, 'discard');
       }
@@ -170,7 +176,9 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     } finally { running = false; }
   }
   async function route(user, method, path, input) {
-    if (user.role !== 'admin' && user.role !== 'gestor') bad('Acesso negado.', 403);
+    const staff = user.role === 'admin' || user.role === 'gestor';
+    const partner = user.role === 'partner' ? user.id : null;
+    if (!staff && (partner == null || !path.startsWith('/api/sdr/leads/'))) bad('Acesso negado.', 403);
     if (path === '/api/sdr/settings') {
       if (user.role !== 'admin') bad('Acesso negado.', 403);
       if (method === 'GET') return read(config);
@@ -186,10 +194,11 @@ export function createSdr({ read, write, generate, collect, now = Date.now }) {
     const match = path.match(/^\/api\/sdr\/leads\/([1-9]\d*)(?:\/(contacts|drafts)\/?([\w-]+)?)?$/);
     const id = Number(match?.[1]), section = match?.[2], key = match?.[3];
     if (!Number.isSafeInteger(id)) bad('Lead não encontrado.', 404);
-    if (!section && method === 'GET') return read(async db => { await getLead(db, id); return list(db, id); });
-    if (section === 'drafts' && !key && method === 'POST') return draft(id, input.kind, input.parent ?? null, input.classification, user.id);
+    if (!staff && (section === 'contacts' || (key && input.action !== 'sent'))) bad('Acesso negado.', 403);
+    if (!section && method === 'GET') return read(async db => { await getLead(db, id, partner); return list(db, id, partner); });
+    if (section === 'drafts' && !key && method === 'POST') return draft(id, input.kind, input.parent ?? null, input.classification, user.id, partner);
     if (section === 'drafts' && key && method === 'PATCH') return write(async db => {
-      const lead = await getLead(db, id);
+      const lead = await getLead(db, id, partner);
       const row = await db.prepare('SELECT * FROM sdr_drafts WHERE id = ? AND lead = ?').get(key, id);
       if (!row) bad('Rascunho não encontrado.', 404);
       return decide(db, lead, row, input, user.id);

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -155,9 +158,42 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.deepEqual([punctuation.duplicate, punctuation.queued], [1, 1]);
 });
 
+test('Static files revalidate and retain security headers on cache hits', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'handa-static-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = [['/', 'index.html'], ['/app.mjs', 'app.mjs'], ['/style.css', 'style.css'], ['/i18n.mjs', 'i18n.mjs']];
+  await Promise.all(files.map(([, file]) => writeFile(join(root, file), 'First ' + file)));
+  const previous = process.env.HANDA_BUILD_DIR;
+  process.env.HANDA_BUILD_DIR = root;
+  let base;
+  try { ({ base } = await setup(t)); }
+  finally {
+    if (previous == null) delete process.env.HANDA_BUILD_DIR;
+    else process.env.HANDA_BUILD_DIR = previous;
+  }
+  for (const [path, file] of files) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-cache');
+    const etag = response.headers.get('etag');
+    const csp = response.headers.get('content-security-policy');
+    assert.ok(etag && csp);
+    assert.equal(await response.text(), 'First ' + file);
+    const cached = await fetch(base + path, { headers: { 'If-None-Match': 'W/' + etag } });
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers.get('content-security-policy'), csp);
+    assert.equal(await cached.text(), '');
+    await writeFile(join(root, file), 'New ' + file);
+    const updated = await fetch(base + path, { headers: { 'If-None-Match': etag } });
+    assert.equal(updated.status, 200);
+    assert.notEqual(updated.headers.get('etag'), etag);
+    assert.equal(await updated.text(), 'New ' + file);
+  }
+});
+
 test('SDR uses public inputs, requires approval, and queues follow-ups without sending', async t => {
   const prompts = [];
-  const { db, request, admin, gestor, first, base: origin } = await setup(t, {
+  const { db, request, admin, gestor, first, second, base: origin } = await setup(t, {
     agentToken: 'fixture-sdr', sdrInterval: 0, verificationAdapters: {},
     gemini: { async draft(input) { prompts.push(input); return { subject: 'Hola', body: 'Mensaje', model: 'fixture' }; } },
     collectPublicContacts: async urls => urls.map(source => ({ source, kind: 'email', value: 'booking@example.test' })),
@@ -173,7 +209,7 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   await request('recoveries', admin, 201, { lead: id, amount: 20000, status: 'pending', recovered: '2024-02-01' });
   assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
     [[0, 2000], [800, 2000]]);
-  await request(base, first, 403);
+  await request(base, second, 404);
   await request('sdr/settings', gestor, 403);
   assert.equal((await request('sdr/settings', admin, 200)).sdr_followup_days, 4);
   const { id: key } = await request(drafts, gestor, 201, { kind: 'first_contact' });
@@ -210,6 +246,45 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'discarded');
   assert.ok(detail.events.some(row => row.event === 'sent' && row.actor === 2));
   assert.ok(detail.events.some(row => row.event === 'edit' && row.actor === 2));
+});
+
+test('Partners can request and log approved drafts only on their own lead', async t => {
+  const { db, request, admin, gestor, first, second } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },
+  });
+  const { id } = await request('leads', first, 201, { name: 'Fixture artist', country: 'BR', email: 'manual@example.test' });
+  const base = 'sdr/leads/' + id, drafts = base + '/drafts';
+  await request('sdr/queue', first, 403);
+  await request(base, second, 404);
+  await request(drafts, second, 404, { kind: 'first_contact' });
+  const { id: key } = await request(drafts, first, 201, { kind: 'first_contact' });
+  assert.equal((await request('sdr/queue', gestor, 200))[0].id, key);
+  const draft = drafts + '/' + key;
+  for (const action of ['approve', 'edit', 'discard']) await request(draft, first, 403, { action }, 'PATCH');
+  await request(draft, first, 409, { action: 'sent' }, 'PATCH');
+  await request(draft, second, 404, { action: 'sent' }, 'PATCH');
+  await request(base + '/contacts', first, 403, {});
+  await request(base + '/contacts/unlisted', first, 403, {}, 'PATCH');
+  db.prepare("INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at) VALUES ('private-to-staff', ?, 'email', 'listed@example.test', 'https://example.test/', '2026-01-01')").run(id);
+  const pending = await request(base, first, 200);
+  assert.equal(pending.drafts[0].status, 'draft');
+  assert.equal(pending.drafts[0].destination, undefined);
+  assert.deepEqual(pending.contacts, []);
+  await request(draft, admin, 200, { action: 'approve', channel: 'email' }, 'PATCH');
+  const approved = await request(base, first, 200);
+  assert.equal(approved.drafts[0].destination, 'manual@example.test');
+  await request(draft, first, 200, { action: 'sent' }, 'PATCH');
+  const logged = await request(base, first, 200);
+  assert.equal(logged.drafts[0].status, 'sent');
+  assert.equal(logged.drafts[0].destination, undefined);
+  assert.ok(logged.events.some(row => row.event === 'sent' && row.actor === 3));
+  const followUp = await request(drafts, first, 201, { kind: 'follow_up', parent: key });
+  await request(drafts + '/' + followUp.id, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
+  assert.equal((await request(base, first, 200)).drafts.find(row => row.id === followUp.id).status, 'approved');
+  await request('leads/' + id, admin, 200, { rep: 4 }, 'PATCH');
+  await request(base, first, 404);
+  assert.equal((await request(base, second, 200)).drafts.length, 3);
 });
 
 test('public contacts check robots, spend per fetch, and keep only labeled professional links', async () => {
