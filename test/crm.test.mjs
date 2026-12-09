@@ -227,6 +227,8 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
     ALTER TABLE recoveries DROP COLUMN paid_on;
     ALTER TABLE recoveries DROP COLUMN payment_reference;
     UPDATE leads SET notes = 'Nota anterior' WHERE id = 8;
+    UPDATE leads SET notes = 'Outra nota' || char(10) || 'Grupo / nicho: Tier 3 · Pop', spreadsheet_rank = '' WHERE id = 9;
+    UPDATE leads SET notes = 'Grupo / nicho: G2', spreadsheet_rank = 'G1' WHERE id = 10;
     UPDATE settings SET rate = 1250;
   `);
   const before = previous.prepare('SELECT id, name, notes, estimate, rep, stage FROM leads ORDER BY id').all();
@@ -244,6 +246,8 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
   assert.equal(lead(8).stage, 'prospecting');
   assert.equal(lead(8).ipi, '');
   assert.equal(lead(8).is_demo, 1);
+  assert.equal(lead(9).spreadsheet_rank, 'Tier 3');
+  assert.equal(lead(10).spreadsheet_rank, 'G1');
   assert.equal(lead(10).stage, 'signed');
   assert.equal(lead(10).commission_rep, lead(10).rep);
   assert.equal(lead(12).stage, 'lost');

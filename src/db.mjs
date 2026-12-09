@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { commission, hasSignedContract } from './domain.mjs';
+import { commission, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -106,6 +106,11 @@ function migrateLeads(db) {
     commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT' };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
+  }
+  const setRank = db.prepare('UPDATE leads SET spreadsheet_rank = ? WHERE id = ?');
+  for (const row of db.prepare("SELECT id, notes FROM leads WHERE COALESCE(TRIM(spreadsheet_rank), '') = '' AND notes LIKE '%Grupo / nicho:%'").all()) {
+    const rank = spreadsheetRankFromNotes(row.notes);
+    if (rank) setRank.run(rank, row.id);
   }
   if (!existing.has('is_demo')) {
     db.exec("UPDATE leads SET is_demo = 1 WHERE id IN (SELECT lead FROM activity WHERE body = 'Lead cadastrado na demonstração.')");

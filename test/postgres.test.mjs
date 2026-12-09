@@ -75,6 +75,14 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(data));
+  await store.withConnection(conn => conn.prepare("UPDATE leads SET notes = ?, spreadsheet_rank = '' WHERE id = 109")
+    .run('Outra nota\nGrupo / nicho: G2 · MPB'), true);
+  const reopened = await openPostgres(localFixture(migrationUrl));
+  try {
+    assert.equal((await reopened.withConnection(snapshot)).leads[0].spreadsheet_rank, 'G2');
+  } finally {
+    await reopened.close();
+  }
   const userId = await store.withConnection(async conn => (await conn.prepare("INSERT INTO users (name, role) VALUES ('Outro usuário', 'rep') RETURNING id").get()).id, true);
   assert.equal(userId, 2);
   await assert.rejects(importSnapshot(store, { ...data, leads: [] }), /não está vazio/);
