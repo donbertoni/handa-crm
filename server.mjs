@@ -122,7 +122,7 @@ async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
   return true;
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false } = {}) {
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, verificationAgent } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -489,8 +489,16 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return transaction(db, async () => {
       const evaluation = evaluatedLead && await db.prepare('SELECT snapshot FROM prospect_evaluations WHERE id = ? AND owner = ?')
         .get(input.evaluationId, user.id);
-      if (evaluatedLead && (!evaluation || JSON.parse(evaluation.snapshot).country !== (marketCode(next.country) ?? null))) {
+      const snapshot = evaluation ? JSON.parse(evaluation.snapshot) : null;
+      if (evaluatedLead && (!snapshot || snapshot.country !== (marketCode(next.country) ?? null))) {
         bad('Avaliação inválida ou de outro mercado.');
+      }
+      const savedField = field => values[leadFields.indexOf(field)];
+      const profileChanged = snapshot?.verification && (!snapshot.profile ||
+        ['youtube_url', 'spotify_url'].some(field => savedField(field) !== publicUrl(snapshot.profile[field])) ||
+        (!snapshot.profile.youtube_url && !snapshot.profile.spotify_url && savedField('artist') !== snapshot.profile.artist));
+      if (profileChanged) for (const item of snapshot.verification) {
+        if (verificationFields.includes(item.field) && savedField(item.field) === item.value) values[leadFields.indexOf(item.field)] = null;
       }
       if (stageChanged && old && !hasSignedContract(next.stage) &&
           await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id)) {
@@ -527,12 +535,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       } else {
         let seeded = false;
         if (evaluation) {
-          seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
+          if (!profileChanged) seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
           await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
-          const { signals, verification } = JSON.parse(evaluation.snapshot);
+          const { signals, verification } = snapshot;
           if (verification) {
-            await addVerificationEvidence(db, 'lead', id, verification);
-            await saveLeadVerificationOwners(db, id, evidenceOwners(verification, next));
+            if (profileChanged) await verificationAgent.enqueueLead(db, id);
+            else {
+              await addVerificationEvidence(db, 'lead', id, verification);
+              await saveLeadVerificationOwners(db, id, evidenceOwners(verification, next));
+            }
             await markChatLeadCreated(db, user.id, input.evaluationId);
           }
           if (seeded) {
@@ -1056,7 +1067,7 @@ export function createApp(store, {
             const manage = () => manageUsers(db, user, method, path, input);
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          const data = await api(db, user, method, path, input, locale, { scoreIds });
+          const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification });
           return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
         if (result[1]?.duplicate instanceof HttpError) throw result[1].duplicate;

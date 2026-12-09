@@ -204,6 +204,16 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(verified.lead.youtube_views, 1500000);
   assert.equal(verified.verification.jobs[0].status, 'verified');
   assert.equal(verified.lead.icp_score, result.evaluation.score);
+  await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Different Artist', country: 'BR' } });
+  const { result: { result: changed } } = await call('bdr/chat', { cookie: b, data: { action: 'select', indices: [0] } });
+  const { result: changedLead } = await call('leads', { cookie: b, data: {
+    ...changed.draft, youtube_url: 'https://www.youtube.com/@different', evaluationId: changed.evaluationId,
+  }, status: 201 });
+  const changedDetail = (await call('leads/' + changedLead.id, { cookie: b })).result;
+  assert.equal(changedDetail.lead.youtube_views, null);
+  assert.equal(changedDetail.lead.icp_snapshot, null);
+  assert.deepEqual(changedDetail.verification.evidence, []);
+  assert.equal(changedDetail.verification.jobs[0].status, 'queued');
   const { result: settings } = await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: false, budget: 300 } });
   assert.equal(settings.sources.find(row => row.source === 'youtube').enabled, false);
   await call('leads/' + lead.id, { cookie: a, method: 'DELETE' });

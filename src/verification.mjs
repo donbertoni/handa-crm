@@ -110,6 +110,12 @@ export function createVerification({ read, write, adapters, currentWeights, with
     const disabled = new Set(rows.filter(row => !row.enabled).map(row => row.source));
     return Object.keys(verificationSources).filter(source => adapters[source]?.available && !disabled.has(source));
   }
+  async function enqueueLead(db, id) {
+    for (const source of await activeSources(db)) {
+      await db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('lead', ?, ?, ?, 'queued')
+        ON CONFLICT (kind, target, source) DO NOTHING`).run(String(id), source, iso(now()));
+    }
+  }
   async function findTarget(db, job) {
     if (job.kind === 'lead') return db.prepare('SELECT * FROM leads WHERE id = ? AND is_demo = 0').get(Number(job.target));
     const row = await db.prepare("SELECT payload, evaluation FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(job.target);
@@ -209,5 +215,5 @@ export function createVerification({ read, write, adapters, currentWeights, with
       return true;
     } finally { running = false; }
   }
-  return { spend, settings, configure, activeSources, tick };
+  return { spend, settings, configure, activeSources, enqueueLead, tick };
 }

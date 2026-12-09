@@ -89,7 +89,8 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
       const review = fallback.score == null || !model ? null : await evaluate(signals, scoring.weights, instruction.instruction).catch(() => null);
       const evaluationId = randomUUID();
       const evaluation = { ...assessment(review ?? fallback), version: scoring.version, formulaVersion: icpFormulaVersion,
-        at, country: query.country, instructionVersion: instruction.version, model: review?.model ?? (review ? model : null), signals, verification: evidence };
+        at, country: query.country, instructionVersion: instruction.version, model: review?.model ?? (review ? model : null), signals,
+        verification: evidence, profile: { artist: draft.artist, youtube_url: draft.youtube_url ?? null, spotify_url: draft.spotify_url ?? null } };
       const failedSources = [...new Set([...state.failedSources ?? [], ...profiles.filter((_, i) => fetched[i].status === 'rejected').map(profile => profile.source)])];
       const next = { ...state, failedSources, result: { evaluationId, draft, evidence, evaluation } };
       await write(async db => {
