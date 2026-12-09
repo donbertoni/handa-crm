@@ -627,7 +627,7 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
   spotify_followers: 'Seguidores no Spotify', spotify_popularity: 'Popularidade no Spotify', spotify_genres: 'Gêneros no Spotify',
   musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',
   catalog_start_year: 'Ano do primeiro lançamento', lastfm_listeners: 'Ouvintes no Last.fm',
-  company_country: 'Mercado na América Latina', catalog_release_count: 'Lançamentos no catálogo', official_website: 'Site oficial',
+  company_country: 'Mercado na América Latina', catalog_release_count: 'Lançamentos no catálogo', official_website: 'Site oficial', genre: 'Gênero musical',
   us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
   ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
@@ -640,10 +640,14 @@ function verificationView(data, history = false) {
   }
   const entries = signals => signals.map(row => {
     const url = publicUrl(row.url);
-    const source = verificationSources[row.source];
+    const source = row.source === 'spreadsheet' ? t("Planilha de prospecção") :
+      row.source === 'public_reference' ? t("Fonte pública") : verificationSources[row.source] ?? row.source;
+    const label = Object.hasOwn(verificationFields, row.field) ? t(verificationFields[row.field]) : row.field;
     const value = row.value == null ? t("Não definido") : typeof row.value === 'number' ? number.format(row.value) :
       row.field === 'us_potential' ? Object.fromEntries(usPotentialOptions())[row.value] : row.value;
-    return `<li><strong>${t(verificationFields[row.field])}:</strong> ${e(value)} · ${t(row.method === 'listed' ? "Publicado publicamente" : row.method === 'estimated' ? "Estimado pelo agente" : "Verificado pelo agente")}
+    const method = row.method === 'imported' ? t("Importado da planilha") : row.method === 'listed' ? t("Publicado publicamente") :
+      row.method === 'estimated' ? t("Estimado pelo agente") : t("Verificado pelo agente");
+    return `<li><strong>${e(label)}:</strong> ${e(value)} · ${method}
       · ${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(source)}</a>` : e(source)} · ${e(at(row.verified_at))}</li>`;
   }).join('');
   return `<section class="verification-signals"><h3>${t("Status da verificação")}</h3>
