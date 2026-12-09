@@ -287,6 +287,8 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   await request(drafts + '/' + followUp.id, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
   const reply = await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
   const afterReply = await request(base, first, 200);
+  assert.match(afterReply.drafts.find(row => row.id === reply.id).body,
+    /^Obrigado pela resposta\. Podemos retomar em outro momento\.\n\nAtt,\nfirst - Representante da Handa — Brasil$/);
   assert.equal(afterReply.drafts.find(row => row.id === followUp.id).status, 'superseded');
   assert.ok(afterReply.events.some(row => row.draft === followUp.id && row.event === 'superseded' && row.actor === 3));
   assert.deepEqual((await request('sdr/queue', gestor, 200)).map(row => row.id), [reply.id]);

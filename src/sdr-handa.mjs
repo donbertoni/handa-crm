@@ -74,6 +74,9 @@ export function handaDraft({ body, kind, classification, language, segment, busi
   const signature = sender?.name ? `${sender.name} - ${title}` : copy.team;
   const openings = handaOpenings(language, kind, classification);
   const introduction = openings.includes(body) ? body : openings[0];
+  if (kind === 'reply' && classification !== 'interested') {
+    return { subject: copy.subject, body: `${introduction}\n\n${copy.close}\n${signature}` };
+  }
   const offer = segment === 'b2b' ? copy.catalog : copy.writer;
   const rights = segment === 'b2b' && businessType !== 'label' ? {
     'pt-BR': 'A análise abrange apenas direitos autorais que sua empresa administra ou está autorizada a reclamar.',
