@@ -229,7 +229,8 @@ async function api(db, user, method, path, input) {
     const existing = recoveryMatch ? await db.prepare('SELECT * FROM recoveries WHERE id = ?').get(Number(recoveryMatch[1])) : null;
     if (recoveryMatch && !existing) missing();
     const lead = await getLead(existing?.lead ?? integer(input.lead, Number.MAX_SAFE_INTEGER, 'Lead', 1));
-    if (!existing && !hasSignedContract(viewLead(lead).stage)) bad('O contrato precisa estar assinado.');
+    const { stage, commission_rep } = viewLead(lead);
+    if (!existing && !hasSignedContract(stage)) bad('O contrato precisa estar assinado.');
     const amount = integer(input.amount, 1000000000000, 'Valor em US$', 1);
     const recovered = date(input.recovered, 'Data de recebimento');
     const due = date(input.due, 'Data de vencimento');
@@ -258,11 +259,27 @@ async function api(db, user, method, path, input) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
       const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
-        .get(lead.id, viewLead(lead).commission_rep, amount, recovered, due, input.status, await rate(), ...payment)).id;
+        .get(lead.id, commission_rep, amount, recovered, due, input.status, await rate(), ...payment)).id;
       if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
-      await touch(lead.id);
+      const rank = value => stages.findIndex(([key]) => key === value);
+      let next = stage;
+      if (hasSignedContract(stage) && recovered && rank(stage) < rank('commission_paid')) {
+        if (input.status === 'paid' &&
+            !await db.prepare("SELECT 1 FROM recoveries WHERE lead = ? AND status <> 'paid'").get(lead.id)) {
+          next = 'commission_paid';
+        } else if (rank(stage) < rank('recovered')) {
+          next = 'recovered';
+        }
+      }
+      if (next !== stage) {
+        await db.prepare('UPDATE leads SET stage = ?, workflow_stage = ?, updated = ? WHERE id = ?')
+          .run(legacyStageFor(next), next, timestamp(), lead.id);
+        await log(lead.id, 'Etapa atualizada automaticamente: ' + stageName(stage) + ' → ' + stageName(next));
+      } else {
+        await touch(lead.id);
+      }
       return { id };
     });
   }

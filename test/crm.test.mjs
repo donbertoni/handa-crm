@@ -108,7 +108,10 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   await req('recoveries', { method: 'POST', data: { ...payout, due: '2024-01-31' }, status: 400 });
   assert.match((await req('recoveries', { method: 'POST', data: { ...payout, status: 'expected' }, status: 400 })).error,
     /Use Pendente ou Pago/);
+  const { id: forecast } = await req('recoveries', { method: 'POST', data: { ...payout, recovered: null, status: 'expected' }, status: 201 });
+  assert.equal((await req(path)).lead.stage, 'claim');
   const { id: recovery } = await req('recoveries', { method: 'POST', data: payout, status: 201 });
+  assert.equal((await req(path)).lead.stage, 'recovered');
   await req('settings', { method: 'PATCH', data: { rate: 1250 } });
   const paid = { ...payout, status: 'paid' };
   const recoveryPath = 'recoveries/' + recovery;
@@ -120,6 +123,7 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.equal((await req('recoveries', { method: 'POST', data: payout, status: 409 })).duplicateReceipt, true);
   await req(recoveryPath, { method: 'PATCH', data: repeatedPayment });
   const { id: newRecovery } = await req('recoveries', { method: 'POST', data: { ...payout, force: true }, status: 201 });
+  assert.equal((await req(path)).lead.stage, 'recovered');
   const rafael = await req('bootstrap', { user: 3 });
   assert.equal(rafael.recoveries.find(r => r.id === recovery).commission, 100_000);
   assert.equal(rafael.recoveries.find(r => r.id === recovery).status, 'paid');
@@ -149,6 +153,18 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
     { limited: true, artist: 'Artista reatribuído', amount: 20000, commission: 2500 },
   ]);
   assert.equal(signingRep.commissionTotals.paid, 103750);
+  await req('recoveries/' + newRecovery, { method: 'PATCH', data: { ...paid, paid_on: '2024-03-01' } });
+  assert.equal((await req(path)).lead.stage, 'recovered');
+  await req('recoveries/' + forecast, { method: 'PATCH', data: { ...paid, amount: 500000, paid_on: '2024-03-01' } });
+  const commissionPaid = await req(path);
+  assert.equal(commissionPaid.lead.stage, 'commission_paid');
+  assert.equal(commissionPaid.lead.commission_rep, 3);
+  assert.deepEqual(commissionPaid.activity.filter(row => row.body.startsWith('Etapa atualizada automaticamente:')).map(row => row.body), [
+    'Etapa atualizada automaticamente: Valor recuperado → Comissão paga',
+    'Etapa atualizada automaticamente: Registro/claim → Valor recuperado',
+  ]);
+  await req('recoveries/' + forecast, { method: 'PATCH', data: { ...payout, amount: 500000 } });
+  assert.equal((await req(path)).lead.stage, 'commission_paid');
   const managerReceipts = (await req('bootstrap')).recoveries.filter(row => row.lead === transferred);
   assert.deepEqual(managerReceipts.map(row => row.rep), [3, 3]);
   const { id: reSigned } = await req('leads', { method: 'POST', data: { name: 'Artista com novo contrato', rep: 2, stage: 'signed' }, status: 201 });
