@@ -52,3 +52,54 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('representante criado aparece de imediato no cadastro de artistas', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'handa-ui-'));
+  const originalFetch = globalThis.fetch;
+  const originalFormData = globalThis.FormData;
+  const elements = new Map();
+  const listeners = new Map();
+  const user = { id: 1, name: 'João Bertoni', role: 'manager' };
+  const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'rep', active: 1 };
+  const reps = [];
+  const node = id => {
+    if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
+      querySelector() {}, showModal() { this.open = true; }, innerHTML: '' });
+    return elements.get(id);
+  };
+  try {
+    await Promise.all(['public/app.mjs', 'src/domain.mjs'].map(file =>
+      cp(new URL('../' + file, import.meta.url), join(dir, file.split('/').pop()))));
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener),
+    } });
+    globalThis.FormData = class { constructor(form) { return Object.entries(form.values); } };
+    globalThis.fetch = async (path, { method }) => {
+      if (path === '/api/users' && method === 'POST') {
+        reps.push(rep);
+        return { ok: true, json: async () => ({ user: rep, temporaryPassword: 'senha temporária de teste' }) };
+      }
+      return { ok: true, json: async () => ({
+        '/api/session': { user },
+        '/api/bootstrap': { user, leads: [], reps: reps.slice(), rate: 1000, recoveries: [] },
+        '/api/users': [user, ...reps],
+      })[path] };
+    };
+    await import(pathToFileURL(join(dir, 'app.mjs')));
+    const click = async dataset => listeners.get('click')({
+      target: { closest: () => ({ classList: { contains: () => false }, dataset }) },
+      preventDefault() {},
+    });
+    await click({ page: 'users' });
+    const form = { querySelector: () => ({}), dataset: { form: 'new-user' }, values: rep };
+    await listeners.get('submit')({ target: { closest: () => form }, preventDefault() {} });
+    await click({ page: 'leads' });
+    await click({ action: 'new' });
+    assert.match(node('dialog').innerHTML, /<option value="5">Nova representante<\/option>/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.FormData = originalFormData;
+    delete globalThis.document;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -492,7 +492,7 @@ document.addEventListener('submit', async event => {
       const result = await api(path, 'POST', data);
       temporaryPassword(result);
       await loadUsers();
-      render();
+      await refresh();
       return;
     }
     if (key === 'lead') {
