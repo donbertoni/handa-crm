@@ -113,7 +113,7 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .rep-row { display: grid; gap: 9px; padding: 12px 0; border-top: 1px solid var(--border); }
 .person { display: flex; align-items: center; gap: 8px; }
 .person .avatar { width: 28px; height: 28px; }
-.rep-row dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.rep-row dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 7px; }
 .rep-row dt, .details dt { color: var(--text-muted); font-size: 11px; }
 .rep-row dd { font-weight: 650; font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
 .filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -232,9 +232,14 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
   .brand img { width: 33px; height: 33px; }
   .brand b { font-size: 22px; }
   .sidebar-label { display: none; }
-  nav { display: flex; overflow: auto; padding: 3px; margin: -3px; }
-  .nav-button { padding: 7px 8px; font-size: 12px; min-height: 44px; }
-  .nav-button svg { width: 15px; height: 15px; }
+  nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nav-button { padding: 7px 8px; font-size: 12px; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }
+  .nav-button svg { width: 15px; height: 15px; flex: none; }
+  .users-table, .users-table tbody, .users-table tr, .users-table td { display: block; }
+  .users-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .users-table tr { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  .users-table td { padding: 3px 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .user-actions { flex-direction: column; }
   .topbar { min-height: 55px; justify-content: flex-end; }
   .breadcrumb { display: none; }
   .page-heading { margin-bottom: 18px; }

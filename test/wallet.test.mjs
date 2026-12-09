@@ -45,6 +45,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Artista exemplo/);
     assert.match(node('main').innerHTML, /<th scope="col">Status<\/th>/);
     assert.match(node('main').innerHTML, /REF-001/);
+    assert.match(node('main').innerHTML, /01\/02\/2024/);
+    assert.match(node('main').innerHTML, /01\/03\/2024/);
     assert.match(node('main').innerHTML, /Data não registrada/);
     assert.match(node('main').innerHTML, /Pendente · a receber/);
     assert.match(node('main').innerHTML, /Previsto · estimativa/);

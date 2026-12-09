@@ -6,10 +6,9 @@ const dialog = q('dialog');
 const auth = q('auth');
 const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD' });
 const number = new Intl.NumberFormat('pt-BR');
-const dateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' });
-const timestamp = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+const timestamp = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const money = value => value == null ? '—' : `<span class="money">${currency.format(value / 100)}</span>`;
-const date = value => value ? dateFormat.format(new Date(value + 'T00:00:00Z')) : 'Não definido';
+const date = value => value ? value.split('-').reverse().join('/') : 'Não definido';
 const at = value => timestamp.format(new Date(value.replace(' ', 'T') + 'Z'));
 const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -271,9 +270,9 @@ async function loadUsers() {
 
 function users() {
   return title('Administração', 'Usuários', 'Crie contas, desative acessos e gere senhas temporárias.', '<button class="primary" data-action="new-user">Criar usuário</button>') +
-    `<section class="panel"><div class="table-wrap"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Acesso</th><th>Ações</th></tr></thead>
-    <tbody>${(state.users ?? []).map(user => `<tr><td>${e(user.name)}</td><td>${e(user.email || '—')}</td><td>${user.role === 'manager' ? 'Gerente' : 'Representante'}</td>
-    <td>${user.active ? (user.must_change ? 'Senha temporária' : 'Ativo') : 'Inativo'}</td><td>${user.id === state.data.user.id ? 'Sua conta' :
+    `<section class="panel"><div class="table-wrap"><table class="users-table" role="table"><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Acesso</th><th>Ações</th></tr></thead>
+    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${user.role === 'manager' ? 'Gerente' : 'Representante'}</td>
+    <td><small class="mobile-heading" aria-hidden="true">Acesso</small>${user.active ? (user.must_change ? 'Senha temporária' : 'Ativo') : 'Inativo'}</td><td>${user.id === state.data.user.id ? 'Sua conta' :
       `<div class="user-actions"><button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? 'Redefinir senha' : 'Ativar acesso'}</button>
         ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">Desativar</button>` : ''}</div>`}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
