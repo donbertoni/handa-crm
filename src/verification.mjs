@@ -30,12 +30,17 @@ CREATE TABLE IF NOT EXISTS bdr_discovery_runs (
   finished TEXT, status TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0, duplicate INTEGER NOT NULL DEFAULT 0,
   below_threshold INTEGER NOT NULL DEFAULT 0, queued INTEGER NOT NULL DEFAULT 0, issues INTEGER NOT NULL DEFAULT 0,
   UNIQUE (day, country)
+);
+CREATE TABLE IF NOT EXISTS bdr_discovery_pending (
+  country TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, evidence TEXT NOT NULL, created TEXT NOT NULL,
+  PRIMARY KEY (country, identity)
 );`;
 export const verificationQuotaColumns = [
   ['agent_sources', 'chat_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['agent_sources', 'discovery_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['bdr_chats', 'quota_day', 'TEXT'],
   ['bdr_chats', 'quota_used', 'INTEGER NOT NULL DEFAULT 0'],
+  ['bdr_discovery_runs', 'explanation_pending', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const iso = ms => new Date(ms).toISOString();

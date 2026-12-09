@@ -165,7 +165,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!reviewer) forbid();
     const country = input.country ? marketCode(input.country) : null;
     if (input.country && !country) bad('Mercado inválido.');
-    const select = db.prepare("SELECT id, run_id, country, payload, evaluation, model FROM bdr_candidates WHERE status = 'pending'" +
+    const select = db.prepare(`SELECT id, run_id, country, payload, evaluation, model,
+      CASE WHEN model IS NULL AND EXISTS (SELECT 1 FROM bdr_discovery_runs WHERE id = bdr_candidates.run_id) THEN 1 ELSE 0 END AS explanation_pending
+      FROM bdr_candidates WHERE status = 'pending'` +
       (country ? ' AND country = ?' : '') + ' ORDER BY created DESC, id LIMIT 500');
     const rows = await select.all(...(country ? [country] : []));
     return Promise.all(rows.map(async row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation),
@@ -182,6 +184,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         if (!reason) bad('Informe um motivo.');
         await db.prepare("UPDATE bdr_candidates SET status = 'dismissed', decision_reason = ?, decided_by = ? WHERE id = ?").run(reason, user.id, id);
         return { id };
+      }
+      if (!row.model && await db.prepare('SELECT 1 FROM bdr_discovery_runs WHERE id = ?').get(row.run_id)) {
+        throw new HttpError(409, 'Explicação do ICP pendente.');
       }
       const candidate = JSON.parse(row.payload);
       const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
@@ -749,7 +754,7 @@ export function createApp(store, {
   const bdrChat = createBdrChat({ read: withDatabase, write, adapters: verificationAdapters, verification,
     currentWeights, enabledMarkets, evaluate, model: gemini?.model, queueBdr });
   const discovery = createBdrDiscovery({ read: withDatabase, write, adapters: verificationAdapters, verification,
-    currentWeights, enabledMarkets, evaluate: gemini ? evaluate : null, queueBdr });
+    currentWeights, enabledMarkets, evaluate: gemini ? evaluate : null });
   const runDiscovery = () => void discovery.tick().catch(error => console.error('Falha interna: discovery:', error.code ?? error.name));
   let bdrScoring = false, bdrRequested = false;
   function queueBdr() {

@@ -14,6 +14,8 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Explicação do ICP pendente.': ['Explicación del ICP pendiente.', 'ICP explanation pending.'],
+  'Explicações pendentes: {count}': ['Explicaciones pendientes: {count}', 'Explanations pending: {count}'],
   'País do artista': ['País del artista', 'Artist country'],
   'Descoberta diária BDR': ['Descubrimiento diario BDR', 'Daily BDR discovery'],
   'Limite diário de sugestões': ['Límite diario de sugerencias', 'Daily suggestion limit'],

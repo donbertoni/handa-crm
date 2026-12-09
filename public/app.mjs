@@ -649,7 +649,9 @@ function bdrQueue() {
       ${bdrSources(row.payload)}
       <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
         ${select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
-        <button class="primary">${t("Aprovar como lead")}</button><p class="form-error" role="alert"></p>
+        <button class="primary" ${row.explanation_pending ? 'disabled' : ''}>${t("Aprovar como lead")}</button>
+        ${row.explanation_pending ? `<p role="status">${t("Explicação do ICP pendente.")}</p>` : ''}
+        <p class="form-error" role="alert"></p>
       </form>
       <form data-form="bdr-dismiss" data-id="${e(row.id)}" class="form-grid">
         ${field('reason', t("Motivo"), '', 'text', 'required maxlength="2000"')}
@@ -746,7 +748,8 @@ function discoverySettings({ dailyCap, maxCap, runs }) {
     </form><h4>${t("Histórico de descoberta")}</h4>
     ${runs.length ? `<ul>${runs.map(run => `<li><strong>${e(countryName(run.country))}</strong> · ${e(at(run.started))}
       · ${t(statuses[run.status])}<br>${e(t("Encontrados: {found} · Duplicados: {duplicate} · Sem qualificação: {below} · Na fila: {queued} · Ocorrências: {issues}",
-      { found: run.found, duplicate: run.duplicate, below: run.below_threshold, queued: run.queued, issues: run.issues }))}</li>`).join('')}</ul>`
+      { found: run.found, duplicate: run.duplicate, below: run.below_threshold, queued: run.queued, issues: run.issues }))}
+      <br>${e(t("Explicações pendentes: {count}", { count: run.explanation_pending }))}</li>`).join('')}</ul>`
       : `<p>${t("Nenhuma descoberta registrada.")}</p>`}</article>`;
 }
 

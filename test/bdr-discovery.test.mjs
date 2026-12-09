@@ -19,7 +19,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
   const sources = [];
   const studies = [];
   const modelCalls = [];
-  let available = true, requeued = 0;
+  let available = true;
   const discoveryRows = {
     BR: ['MC X', 'Ja-na-fila', 'Brazil High', 'Brazil Low', 'No Country', 'Wrong Country', 'Other Brazil High'],
     MX: ['Mexico High'],
@@ -80,7 +80,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
     return { ...scoringResult(signals, weights, ['streaming']), model: 'gemini-mock' };
   };
   const args = { read, write, adapters, verification, currentWeights, enabledMarkets: async () => ['BR', 'MX'],
-    evaluate, queueBdr: () => requeued++, now };
+    evaluate, now };
   const agent = createBdrDiscovery(args);
   const anotherWorker = createBdrDiscovery(args);
   assert.equal((await agent.settings()).dailyCap, 10);
@@ -105,7 +105,6 @@ test('daily discovery studies providers before promoting only verified high-fit 
     item.field === 'youtube_views' && item.method === 'measured' && item.url && item.verified_at));
   assert.ok(modelCalls.length >= 1);
   assert.ok(modelCalls.every(signals => !Object.hasOwn(signals, 'name') && !/private/.test(JSON.stringify(signals))));
-  assert.equal(requeued, 0);
   await agent.tick();
   assert.equal(sources.length, 4);
   clock += 86400000;
@@ -113,11 +112,28 @@ test('daily discovery studies providers before promoting only verified high-fit 
   await agent.tick();
   assert.equal(sources.length, 8);
   assert.equal((await agent.settings()).runs.length, 4);
-  assert.equal(requeued, 1);
+  const failed = (await agent.settings()).runs.filter(row => row.day === '2026-01-02');
+  assert.ok(failed.reduce((sum, run) => sum + run.explanation_pending, 0) > 0);
+  assert.equal(failed.reduce((sum, run) => sum + run.queued, 0), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_candidates').get().count, 2);
+  const waiting = db.prepare('SELECT payload FROM bdr_discovery_pending').all();
+  assert.ok(waiting.length);
+
+  discoveryRows.BR = [];
+  discoveryRows.MX = [];
+  available = true;
+  clock += 86400000;
+  await agent.tick();
+  const resumed = db.prepare("SELECT b.payload, b.model FROM bdr_candidates b JOIN bdr_discovery_runs r ON b.run_id = r.id WHERE r.day = '2026-01-03'").all();
+  assert.equal(resumed.length, 1);
+  assert.equal(resumed[0].model, 'gemini-mock');
+  assert.ok(waiting.some(row => JSON.parse(row.payload).name === JSON.parse(resumed[0].payload).name));
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_discovery_pending').get().count, waiting.length - 1);
+  assert.equal(sources.length, 12);
   await agent.configure(0);
   clock += 86400000;
   await agent.tick();
-  assert.equal(sources.length, 8);
+  assert.equal(sources.length, 12);
 });
 
 test('discovery and chat share a quota ceiling that leaves half for verification', async t => {
@@ -218,8 +234,8 @@ test('a MusicBrainz homonym contributes evidence only with a matching channel re
   const now = () => Date.UTC(2026, 0, 1);
   const currentWeights = () => ({ version: 0, weights: initialWeights });
   const verification = createVerification({ read, write: read, adapters, currentWeights, now, afterChange: () => {} });
-  const agent = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, queueBdr: () => {},
-    enabledMarkets: () => ['BR'], now });
+  const agent = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights,
+    evaluate: async (signals, weights) => ({ ...scoringResult(signals, weights), model: 'gemini-mock' }), enabledMarkets: () => ['BR'], now });
   await agent.tick();
   for (let i = 0; i < 4; i++) assert.equal(await verification.tick(), true);
   const candidates = db.prepare('SELECT id, payload FROM bdr_candidates').all();

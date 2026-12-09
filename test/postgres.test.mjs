@@ -116,13 +116,16 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
       VALUES ('evidence', 'lead', '109', 'youtube', 'youtube_views', '100', 'https://www.youtube.com/@artist', '2026-01-01', 'measured');
     INSERT INTO bdr_chats (owner, transcript, quota_day, quota_used) VALUES (1, '{}', '2026-01-01', 100);
     INSERT INTO bdr_discovery_config (id, daily_cap) VALUES (1, 4);
-    INSERT INTO bdr_discovery_runs (id, day, country, started, status, found) VALUES ('run', '2026-01-01', 'BR', '2026-01-01', 'completed', 3)`);
+    INSERT INTO bdr_discovery_runs (id, day, country, started, status, found, explanation_pending)
+      VALUES ('run', '2026-01-01', 'BR', '2026-01-01', 'completed', 3, 1);
+    INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
+      VALUES ('BR', 'artist', '{}', '[]', '2026-01-01')`);
   const data = await snapshot(db);
   data.leads[0].notes = 'Grupo / nicho: G3';
   const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
   assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2,
     document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0,
-    agent_sources: 1, verification_jobs: 1, verification_evidence: 1, bdr_chats: 1, bdr_discovery_config: 1, bdr_discovery_runs: 1 });
+    agent_sources: 1, verification_jobs: 1, verification_evidence: 1, bdr_chats: 1, bdr_discovery_config: 1, bdr_discovery_runs: 1, bdr_discovery_pending: 1 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(derived));
@@ -145,6 +148,7 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
     assert.equal(migrated.agent_sources[0].discovery_used, 0);
     assert.equal(migrated.bdr_chats[0].transcript, '{}');
     assert.equal(migrated.bdr_chats[0].quota_used, 0);
+    assert.equal(migrated.bdr_discovery_runs[0].explanation_pending, 0);
   } finally {
     await reopened.close();
   }

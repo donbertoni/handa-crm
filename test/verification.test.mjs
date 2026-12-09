@@ -279,4 +279,13 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const { result: quotaError } = await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Quota Artist', country: 'BR' }, status: 429 });
   assert.equal(quotaError.error, 'Cota diária esgotada.');
   assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'youtube'").get().used, 0);
+  const discoveredId = '00000000-0000-4000-8000-000000000001';
+  db.exec(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+    VALUES ('fixture-discovery', '2026-01-01', 'BR', '2026-01-01', 'completed')`);
+  db.prepare(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created)
+    VALUES (?, 'fixture-discovery', 'BR', '{}', '{}', '2026-01-01')`).run(discoveredId);
+  const { result: rows } = await call('bdr', { cookie: admin });
+  assert.equal(rows.find(row => row.id === discoveredId)?.explanation_pending, 1);
+  const blocked = await call('bdr/' + discoveredId + '/approve', { method: 'POST', data: {}, cookie: admin, status: 409 });
+  assert.equal(blocked.result.error, 'Explicação do ICP pendente.');
 });

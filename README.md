@@ -44,9 +44,9 @@ MusicBrainz evidence is combined only when MusicBrainz links to that channel. Ma
 come from source profile data, not merely from the search region.
 Discovery uses at most a quarter of each daily source budget, and discovery
 plus chat together can use at most half, reserving the rest for verification.
-Only verified Alta (70+) candidates enter **Sugestões BDR**; ICP scoring is
-deterministic and the model adds reasons from public scoring signals when
-available. Admins can lower the overall cap (default 10 per UTC day, 0 pauses
+Only verified Alta (70+) candidates with model-generated reasons enter
+**Sugestões BDR**. If the model is unavailable, discovery stores the study for
+the next run without using a suggestion slot. Admins can lower the overall cap (default 10 per UTC day, 0 pauses
 discovery) and view market run history in **Configurações**. Admin/Gestor must
 still approve each suggestion.
 
