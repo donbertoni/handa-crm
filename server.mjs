@@ -265,24 +265,29 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   }
   if (is('GET', 'reports') || is('GET', 'performance')) {
     const performance = is('GET', 'performance');
-    if (!performance && !reviewer) forbid();
+    if (!reviewer) forbid();
     const from = date(input.from, 'Início do período');
     const to = date(input.to, 'Fim do período');
     if (from && to && from > to) bad('O início do período deve vir antes do fim.');
     if (input.tier && !tiers.some(([key]) => key === input.tier)) bad('Selecione TIER A ou TIER B.');
-    const partners = await db.prepare(`SELECT id, name${performance ? ', active' : ''} FROM users WHERE role = 'partner' ORDER BY name, id`).all();
+    const partners = await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY name, id").all();
     const partner = input.partner ? Number(input.partner) : null;
     if (input.partner && !partners.some(row => row.id === partner)) bad('Responsável inválido.');
-    const country = input.country && marketCode(input.country);
+    let country = input.country ? marketCode(input.country) : null;
     if (input.country && !country) bad('Mercado inválido.');
+    if (performance) {
+      const markets = await enabledMarkets(db);
+      if (!markets.includes(country)) country = markets.includes('BR') ? 'BR' : markets[0];
+      if (!country) return { country: null, partners: [] };
+    }
     const analytics = {
       leads: await db.prepare('SELECT * FROM leads ORDER BY id').all(),
       activity: await db.prepare('SELECT * FROM activity ORDER BY at, id').all(),
-      recoveries: (await getRecoveries(db, performance ? { role: 'admin' } : user))
+      recoveries: (await getRecoveries(db, user))
         .map(row => performance ? row : viewRecovery(row, user)),
       partners,
     };
-    return performance ? buildPerformance(analytics, { from, to, country }, user) :
+    return performance ? buildPerformance(analytics, { from, to, country }) :
       buildReport(analytics, { from, to, tier: input.tier, partner, country });
   }
   if (is('POST', 'leads/import')) {

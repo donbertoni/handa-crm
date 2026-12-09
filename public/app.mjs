@@ -114,7 +114,7 @@ function pages() {
     ['approvals', t("Aprovações")], ['reports', t("Relatórios")], ['performance', t("Performance")], ['alerts', t("Alertas")],
     ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")], ['documents', t("Documentação")],
     ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
-  ] : [['funnel', t("Meu funil")], ['prospecting', t("Prospecção inicial")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['performance', t("Performance")], ['documents', t("Documentação")]];
+  ] : [['funnel', t("Meu funil")], ['prospecting', t("Prospecção inicial")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['documents', t("Documentação")]];
 }
 
 function render() {
@@ -426,31 +426,40 @@ const performanceValue = (value, format) => value == null ? '—' : format === '
   ? new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(value)
   : format === 'money' ? 'US$\u00a0' + amountFormat.format(value / 100) : new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value);
 function performanceColumns() {
-  const { partners, team } = state.performance;
+  const { partners } = state.performance;
   const comparison = state.performanceComparison ?? partners.slice(0, 4).map(row => row.id);
-  const selected = partners.filter(row => !isManager() || comparison.includes(row.id));
-  const columns = team ? [...selected, { ...team, name: t("Média anônima da equipe") }] : selected;
-  return { comparison, selected, columns };
+  return { comparison, selected: partners.filter(row => comparison.includes(row.id)) };
+}
+function applyPerformance(result, filters = {}) {
+  if (result.country !== state.performance?.country) state.performanceComparison = null;
+  else if (state.performanceComparison) {
+    const eligible = new Set(result.partners.map(row => row.id));
+    const selected = state.performanceComparison.filter(id => eligible.has(id));
+    state.performanceComparison = selected.length ? selected : null;
+  }
+  state.performance = result;
+  const { from, to } = filters;
+  state.performanceFilters = Object.fromEntries(Object.entries({ from, to, country: result.country }).filter(([, value]) => value));
 }
 function performance() {
-  const { partners } = state.performance;
+  const { country, partners } = state.performance;
   const f = state.performanceFilters ?? {};
-  const { comparison, selected, columns } = performanceColumns();
+  const { comparison, selected } = performanceColumns();
   const perfTable = (metrics, rows) => `<div class="table-wrap" tabindex="0"><table>
-    <thead><tr><th scope="col">${t("Indicador")}</th>${columns.map(row => `<th scope="col">${e(row.name)}</th>`).join('')}</tr></thead>
+    <thead><tr><th scope="col">${t("Indicador")}</th>${rows.map(row => `<th scope="col">${e(row.name)}</th>`).join('')}</tr></thead>
     <tbody>${metrics.map(([key, label, format]) => `<tr><th scope="row">${t(label)}</th>${rows.map(row => `<td>${e(performanceValue(row?.[key], format))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-  return title(t("Área de trabalho"), t("Performance"), t("Compare resultados dos Partners no período."),
-    `<button class="secondary" data-action="performance-export">${t("Exportar CSV")}</button>`) +
-    `<form data-form="performance-filters" class="panel report-filters">
+  return title(t("Área de trabalho"), t("Performance"), t("Compare resultados dos Partners por país e período."),
+    country ? `<button class="secondary" data-action="performance-export">${t("Exportar CSV")}</button>` : '') +
+    (country ? `<form data-form="performance-filters" class="panel report-filters">
       ${dateField('from', t("Início do período"), f.from)}
       ${dateField('to', t("Fim do período"), f.to)}
-      ${select('country', t("País"), [['', t("Todos os países")], ...countries()], f.country ?? '')}
-      <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>
-    ${isManager() && partners.length > 1 ? `<form data-form="performance-compare" class="panel document-section">
+      ${select('country', t("País"), countries(state.data.markets), country, 'required')}
+      <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>` : '') +
+    (partners.length > 1 ? `<form data-form="performance-compare" class="panel document-section">
       <h2>${t("Comparar de 2 a 4 Partners")}</h2><div class="form-grid">${partners.map(row =>
         `<label><input type="checkbox" name="partner" value="${row.id}" ${comparison.includes(row.id) ? 'checked' : ''}> ${e(row.name)}</label>`).join('')}</div>
-      <button class="secondary">${t("Comparar")}</button><p class="form-error" role="alert"></p></form>` : ''}
-    <section class="panel document-section">${columns.length ? perfTable(performanceMetrics, columns) : empty(t("Nenhum registro."))}</section>
+      <button class="secondary">${t("Comparar")}</button><p class="form-error" role="alert"></p></form>` : '') +
+    `<section class="panel document-section">${selected.length ? perfTable(performanceMetrics, selected) : empty(t("Nenhum registro."))}</section>
     <section class="panel document-section"><h2>${t("Conversão por etapa")}</h2>
       <div class="table-wrap" tabindex="0"><table><thead><tr><th>${t("Etapa")}</th>${selected.map(row => `<th>${e(row.name)}</th>`).join('')}</tr></thead>
       <tbody>${stages.map(([stage, label]) => `<tr><th scope="row">${t(label)}</th>${selected.map(row =>
@@ -1129,6 +1138,7 @@ document.addEventListener('click', async event => {
     event.preventDefault();
     if (!state.data) return;
     const page = button.dataset.page || pages()[0][0];
+    if (!pages().some(([id]) => id === page)) return;
     const request = ++navigation;
     try {
       const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus] = await Promise.all([
@@ -1151,7 +1161,7 @@ document.addEventListener('click', async event => {
       if (report) state.report = report;
       if (icp) state.icp = icp;
       if (docs) state.documents = docs;
-      if (perf) state.performance = perf;
+      if (perf) applyPerformance(perf, state.performanceFilters);
       if (alertData) state.alerts = alertData;
       if (fireflies) state.fireflies = fireflies;
       if (instructions) state.instructions = instructions;
@@ -1200,7 +1210,7 @@ document.addEventListener('click', async event => {
     }
     if (action === 'performance-export') {
       downloadCsv('handa-performance.csv', [[t("Partner"), ...performanceMetrics.map(([, label]) => t(label))],
-        ...performanceColumns().columns.map(row => [row.name, ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
+        ...performanceColumns().selected.map(row => [row.name, ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
       return;
     }
     if (action === 'document-download') {
@@ -1396,8 +1406,7 @@ document.addEventListener('submit', async event => {
     if (key === 'performance-filters') {
       const { from, to, country } = data;
       const filters = Object.fromEntries(Object.entries({ from: parseDate(from), to: parseDate(to), country }).filter(([, value]) => value));
-      state.performance = await api('performance?' + new URLSearchParams(filters));
-      state.performanceFilters = filters;
+      applyPerformance(await api('performance?' + new URLSearchParams(filters)), filters);
       render();
       return;
     }

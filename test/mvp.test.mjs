@@ -122,33 +122,55 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.deepEqual([punctuation.duplicate, punctuation.queued], [1, 1]);
 });
 
-test('Performance isolates Partner identities and filters period and market', async t => {
-  const { db, request, admin, first, second } = await setup(t);
+test('Performance is staff-only and compares Partners in one enabled market', async t => {
+  const { request, admin, gestor, first, second } = await setup(t);
   await request('leads', first, 201, { name: 'Brazil test', country: 'BR' });
   await request('leads', second, 201, { name: 'Mexico test', country: 'MX' });
+  await request('performance?country=BR', first, 403);
+  await request('performance', second, 403);
+  assert.deepEqual(await request('performance', null, 401), { error: 'Entre para acessar o CRM.', code: 'authentication_required' });
+  await request('performance?country=BR,MX', admin, 400);
   const staff = await request('performance?country=BR', admin, 200);
-  assert.equal(staff.partners.length, 3);
+  assert.equal(staff.country, 'BR');
+  assert.deepEqual(staff.partners.map(row => row.name), ['first']);
   assert.equal(staff.partners.find(row => row.name === 'first').leads, 1);
   assert.equal(staff.partners.find(row => row.name === 'first').recovered, 0);
   assert.equal(staff.partners.find(row => row.name === 'first').commission, 0);
-  assert.equal(staff.partners.find(row => row.name === 'second').leads, 0);
-  const personal = await request('performance?country=BR', first, 200);
-  assert.deepEqual(personal.partners.map(row => row.name), ['first']);
-  assert.equal(personal.team, null);
-  assert.doesNotMatch(JSON.stringify(personal), /second|third|Brazil test/);
+  assert.deepEqual(await request('performance', gestor, 200), staff);
+  assert.deepEqual(await request('performance?country=', gestor, 200), staff);
+  assert.doesNotMatch(JSON.stringify(staff), /second|third|Brazil test/);
   const third = await request('login', null, 200, { email: 'third@example.test', password: 'long fixture password' });
   await request('leads', second, 201, { name: 'Second BR lead', country: 'BR' });
   await request('leads', third, 201, { name: 'Third BR lead', country: 'BR' });
-  assert.equal((await request('performance?country=BR', first, 200)).team, null);
-  db.prepare("INSERT INTO users (name, role, active, must_change) VALUES ('fourth', 'partner', 1, 0)").run();
-  const { team } = await request('performance?country=BR', first, 200);
-  assert.equal(team.leads, 2 / 3);
-  assert.equal(team.conversion, null);
-  assert.equal(Object.hasOwn(team, 'recovered'), false);
-  assert.equal(Object.hasOwn(team, 'commission'), false);
-  db.prepare("UPDATE users SET active = 0 WHERE name = 'third'").run();
-  assert.equal((await request('performance?country=BR', first, 200)).team, null);
-  assert.equal((await request('performance?from=2000-01-01&to=2001-01-01', first, 200)).partners[0].leads, 0);
+  const mexico = await request('performance?country=MX', gestor, 200);
+  assert.equal(mexico.country, 'MX');
+  assert.deepEqual(mexico.partners.map(row => [row.name, row.leads]), [['second', 1]]);
+  assert.deepEqual((await request('performance?from=2000-01-01&to=2001-01-01', gestor, 200)).partners
+    .map(row => [row.name, row.leads]), [['first', 0], ['second', 0], ['third', 0]]);
+  await request('markets', admin, 200, { markets: ['MX', 'AR'] }, 'PATCH');
+  assert.deepEqual(await request('performance?country=BR', gestor, 200), mexico);
+  assert.deepEqual(await request('performance', gestor, 200), mexico);
+  await request('markets', admin, 200, { markets: [] }, 'PATCH');
+  assert.deepEqual(await request('performance', gestor, 200), { country: null, partners: [] });
+  assert.deepEqual(await request('performance?country=MX', gestor, 200), { country: null, partners: [] });
+});
+
+test('Performance credits signing and recovery Partners after their leads are reassigned', async t => {
+  const { db, request, admin, gestor } = await setup(t);
+  const { reps } = await request('bootstrap', admin, 200);
+  const rep = name => reps.find(row => row.name === name).id;
+  const signed = await request('leads', admin, 201, { name: 'Signed in Brazil', country: 'BR', rep: rep('first'), stage: 'signed' });
+  const recovered = await request('leads', admin, 201, { name: 'Recovered in Brazil', country: 'BR', rep: rep('third'), stage: 'signed' });
+  await request('recoveries', admin, 201, { lead: recovered.id, amount: 10000, status: 'pending', recovered: '2024-02-01' });
+  db.prepare('DELETE FROM activity WHERE lead = ?').run(recovered.id);
+  for (const lead of [signed, recovered]) await request('leads/' + lead.id, admin, 200, { rep: rep('second') }, 'PATCH');
+
+  const { partners } = await request('performance?country=BR', gestor, 200);
+  const metrics = row => [row.name, row.leads, row.contracts, row.recovered, row.commission];
+  assert.deepEqual(partners.map(metrics), [['first', 0, 1, 0, 0], ['second', 2, 0, 0, 0], ['third', 0, 0, 10000, 800]]);
+  assert.equal(partners[0].months[0].contracts, 1);
+  assert.equal(partners[2].months[0].commission, 800);
+  assert.deepEqual((await request('performance?country=MX', gestor, 200)).partners, []);
 });
 
 test('Fireflies cleanup only runs after the local meeting and audit commit; failures are retried', async t => {

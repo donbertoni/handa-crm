@@ -69,6 +69,12 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     await go('wallet');
     assert.match(node('main').innerHTML, /data-action="recovery">/);
     assert.doesNotMatch(node('main').innerHTML, /recovery-entry-hint/);
+    user.role = 'partner';
+    await go('wallet');
+    assert.doesNotMatch(node('nav').innerHTML, /data-page="performance"/);
+    const partnerWallet = node('main').innerHTML;
+    await go('performance');
+    assert.equal(node('main').innerHTML, partnerWallet);
     await listeners.get('change')({ target: { dataset: { locale: '' }, value: 'pt-BR' } });
     await listeners.get('click')({ target: { closest: () => ({ classList: { contains: () => false }, dataset: { action: 'logout' } }) } });
     assert.match(node('auth').innerHTML, /class="brand"><svg[^>]+aria-hidden="true"/);
@@ -91,6 +97,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const rep = { id: 5, name: 'Nova representante', email: 'rep@example.test', role: 'partner', active: 1 };
   const reps = [];
   const leads = [];
+  const markets = ['BR', 'MX'];
+  const performanceRequests = [];
+  let selectedPartnerInBrazil = true;
   let leadDetail;
   let download;
   const node = id => {
@@ -121,15 +130,25 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         reps.push(rep);
         return { ok: true, json: async () => ({ user: rep, temporaryPassword: 'senha temporária de teste' }) };
       }
+      if (path.startsWith('/api/performance?')) {
+        performanceRequests.push(path);
+        if (markets.length === 1) return { ok: true, json: async () => ({ country: 'BR', partners: [
+          { id: rep.id, name: rep.name, stages: [], months: [] },
+        ] }) };
+      }
       return { ok: true, json: async () => ({
         '/api/session': { user },
-        '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [] },
+        '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [], markets: markets.slice() },
         '/api/leads/10': { lead: leadDetail, activity: [] },
         '/api/alerts': [{ lead: 10, artist: 'Artista recém-enviado', created: '2026-03-10T12:00:00.000Z',
           flags: [{ 'pt-BR': 'Revisar promessas' }] }],
-        '/api/performance?': { partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
+        '/api/performance?': { country: 'BR', partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
           { id: 7, name: 'Selecionado', stages: [], months: [] },
           { id: 8, name: 'Não selecionado', stages: [], months: [] }] },
+        '/api/performance?country=BR': { country: 'BR', partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
+          ...(selectedPartnerInBrazil ? [{ id: 7, name: 'Selecionado', stages: [], months: [] }] : []),
+          { id: 8, name: 'Não selecionado', stages: [], months: [] }] },
+        '/api/performance?country=MX': { country: 'MX', partners: [{ id: 9, name: 'Partner MX', stages: [], months: [] }] },
         '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
           analysis: { summary: { 'pt-BR': 'Resumo de teste' }, critiques: {}, suggestions: {}, flags: [] } }],
         '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
@@ -211,6 +230,8 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'performance' });
     assert.match(node('main').innerHTML, /US\$\s123,45/);
     assert.doesNotMatch(node('main').innerHTML, /&lt;span/);
+    assert.match(node('main').innerHTML, /<option value="BR" selected>Brasil<\/option>/);
+    assert.doesNotMatch(node('main').innerHTML, /Todos os países|value="AR"/);
     const compare = { querySelector: () => ({}), dataset: { form: 'performance-compare' }, values: { partner: ['5', '7'] } };
     await listeners.get('submit')({ target: { closest: () => compare }, preventDefault() {} });
     await click({ action: 'performance-export' });
@@ -218,6 +239,31 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     const performanceCsv = await (await originalFetch(download.url)).text();
     assert.match(performanceCsv, /"Nova representante"[\s\S]*"Selecionado"/);
     assert.doesNotMatch(performanceCsv, /Não selecionado/);
+    selectedPartnerInBrazil = false;
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /data-form="performance-compare"/);
+    assert.match(node('main').innerHTML, /<th scope="col">Nova representante<\/th>/);
+    assert.doesNotMatch(node('main').innerHTML, /value="7"/);
+    selectedPartnerInBrazil = true;
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /value="7" > Selecionado/);
+    assert.doesNotMatch(node('main').innerHTML, /<th scope="col">Selecionado<\/th>/);
+    const market = { querySelector: () => ({}), dataset: { form: 'performance-filters' }, values: { from: '', to: '', country: 'MX' } };
+    await listeners.get('submit')({ target: { closest: () => market }, preventDefault() {} });
+    assert.match(node('main').innerHTML, /<option value="MX" selected>México<\/option>/);
+    assert.match(node('main').innerHTML, /Partner MX/);
+    assert.doesNotMatch(node('main').innerHTML, /Nova representante|Selecionado/);
+    await click({ action: 'performance-export' });
+    const mexicoCsv = await (await originalFetch(download.url)).text();
+    assert.match(mexicoCsv, /"Partner MX"/);
+    assert.doesNotMatch(mexicoCsv, /Nova representante|Selecionado/);
+    markets.pop();
+    await click({ page: 'leads' });
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /<option value="BR" selected>Brasil<\/option>/);
+    assert.doesNotMatch(node('main').innerHTML, /México|Partner MX/);
+    await click({ page: 'performance' });
+    assert.deepEqual(performanceRequests.slice(-2), ['/api/performance?country=MX', '/api/performance?country=BR']);
     await click({ page: 'prospecting' });
     const upload = { querySelector: () => ({}), dataset: { form: 'bdr-ingest' },
       values: { file: new File(['name,country\n"CSV artist",BR'], 'bdr.csv') } };
