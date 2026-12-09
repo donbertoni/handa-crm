@@ -66,6 +66,24 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .page-heading { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 18px; margin-bottom: 29px; }
 .recovery-entry p { margin-top: 6px; max-width: 28ch; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
 .signed-contracts { margin-bottom: 23px; }
+.report-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); align-items: end; gap: 12px; padding: 16px; }
+.report-filters .form-error { grid-column: 1 / -1; }
+.report-filters .form-error:empty { display: none; }
+.report-filters :is(button, input, select), .report-table th button, .report-exports button { min-height: 44px; }
+.report-period { margin: 14px 0; color: var(--text-muted); }
+.report-exports { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.report-section { min-width: 0; margin-bottom: 18px; }
+.report-table th button { text-align: left; }
+.contact-check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+@media print {
+  body { background: white; }
+  body:has(.report-section) :is(button:not(th button), nav, .report-filters, .report-exports, #toast, #account-role, #language) { display: none !important; }
+  .report-section .table-wrap { overflow: visible; }
+  .report-table { min-width: 0; font-size: 9px; }
+  .report-table :is(th, td) { white-space: normal; padding: 4px; overflow-wrap: anywhere; }
+  .report-table th button { min-height: 0; font: inherit; }
+  .report-table tr { break-inside: avoid; }
+}
 .eyebrow { display: inline-flex; align-items: baseline; gap: 7px; color: var(--accent-fg); font-size: 12px; font-weight: 740; margin-bottom: 11px; }
 .subtitle { color: var(--text-muted); font-size: 15px; line-height: 1.55; margin-top: 11px; }
 .primary, .secondary, .danger, .icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 9px; padding: 9px 14px; min-height: 39px; font-weight: 650; line-height: 1.2; }

@@ -25,6 +25,15 @@ export const commission = (cents, basisPoints = 1000) =>
 
 export const normalizeSearch = value => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 
+export function csvText(rows, locale) {
+  const delimiter = locale === 'en' ? ',' : ';';
+  return '\uFEFF' + rows.map(row => row.map(value => {
+    let text = String(value ?? '');
+    if (typeof value === 'string' && /^(?:\s*[=+\-@]|[\t\r\n])/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+  }).join(delimiter)).join('\r\n') + '\r\n';
+}
+
 export function parseUSD(input, locale = 'pt-BR') {
   const value = input.trim();
   if (!value) return null;

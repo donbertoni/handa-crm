@@ -7,6 +7,7 @@ import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
 import { canReview, hasSignedContract, normalizeSearch, parseUSD, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
+import { buildReport } from './src/reports.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -138,6 +139,22 @@ async function api(db, user, method, path, input, locale) {
       rate: await rate(),
     };
   }
+  if (is('GET', 'reports')) {
+    if (!reviewer) forbid();
+    const from = date(input.from, 'Início do período');
+    const to = date(input.to, 'Fim do período');
+    if (from && to && from > to) bad('O início do período deve vir antes do fim.');
+    if (input.tier && !tiers.some(([key]) => key === input.tier)) bad('Selecione TIER A ou TIER B.');
+    const partners = await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY name, id").all();
+    const partner = input.partner ? Number(input.partner) : null;
+    if (input.partner && !partners.some(row => row.id === partner)) bad('Responsável inválido.');
+    return buildReport({
+      leads: await db.prepare('SELECT * FROM leads ORDER BY id').all(),
+      activity: await db.prepare('SELECT * FROM activity ORDER BY at, id').all(),
+      recoveries: (await getRecoveries(db, user)).map(row => viewRecovery(row, user)),
+      partners,
+    }, { from, to, tier: input.tier, partner, today: brazilDay.format(new Date()) });
+  }
   if (signingAction && method === 'POST' && Number.isSafeInteger(Number(signingAction[1]))) {
     return transaction(db, async () => {
       const lead = viewLead(await getLead(Number(signingAction[1])));
@@ -192,10 +209,11 @@ async function api(db, user, method, path, input, locale) {
     };
   }
   if (old && match[2] === 'activity' && method === 'POST') {
-    const note = str(input.note, 'Nota', 5000);
-    if (!note) bad('Escreva uma nota.');
+    const note = str(input.note ?? '', 'Nota', 5000);
+    const contacted = input.contacted === true;
+    if (!note && !contacted) bad('Escreva uma nota.');
     return transaction(db, async () => {
-      await log(old.id, note);
+      await log(old.id, note || 'Contato realizado.', contacted ? 'contact' : 'note', null, null, old.rep);
       await touch(old.id);
       return { id: old.id };
     });
@@ -270,7 +288,7 @@ async function api(db, user, method, path, input, locale) {
         await db.prepare('UPDATE leads SET signing_status = NULL, signing_requested_at = NULL, signed_at = NULL, approved_by = NULL, signing_reason = NULL WHERE id = ?').run(id);
       }
       const savedNotes = values[leadFields.indexOf('notes')];
-      if (savedNotes && savedNotes !== old?.notes) await log(id, savedNotes);
+      if (savedNotes && savedNotes !== old?.notes) await log(id, savedNotes, 'note');
       const nextContact = values[leadFields.indexOf('next_contact')];
       if (nextContact !== (old?.next_contact ?? null)) {
         await log(id, nextContact ? 'Próximo contato agendado para ' + nextContact.split('-').reverse().join('/') + '.' : 'Próximo contato removido.');
@@ -380,7 +398,7 @@ export function createApp(store, {
       res.end(JSON.stringify(data));
     };
     try {
-      const path = new URL(req.url, 'http://localhost').pathname;
+      const { pathname: path, searchParams } = new URL(req.url, 'http://localhost');
       const { method } = req;
       if (path === '/healthz' && method === 'GET') {
         try {
@@ -400,7 +418,7 @@ export function createApp(store, {
         if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
-        const input = hasBody ? await body(req, maxBodyBytes) : {};
+        const input = hasBody ? await body(req, maxBodyBytes) : path === '/api/reports' ? Object.fromEntries(searchParams) : {};
         if (path === '/api/login' && method === 'POST') {
           const result = await login(withDatabase, req, input, ip);
           locale = result.user.locale ?? locale;

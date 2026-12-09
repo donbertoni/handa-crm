@@ -1,4 +1,4 @@
-import { canReview, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { canReview, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -43,6 +43,7 @@ const paths = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.7 2.5-2 .9-2.4-.7-2 3.5 1.9 1.7v2.2l-1.9 1.7 2 3.5 2.4-.7 2 .9L9 21h6l.7-2.5 2-.9 2.4.7 2-3.5-1.9-1.7v-2.2l1.9-1.7-2-3.5-2.4.7-2-.9L15 3z"/>',
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
+  reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -99,7 +100,8 @@ async function api(path, method = 'GET', body) {
 function pages() {
   return isManager() ? [
     ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
-    ['approvals', t("Aprovações")], ...(isAdmin() ? [['settings', t("Configurações")], ['users', t("Usuários")]] : []),
+    ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
+    ...(isAdmin() ? [['settings', t("Configurações")], ['users', t("Usuários")]] : []),
   ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
 }
 
@@ -118,7 +120,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, settings, users })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, users })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -302,6 +304,81 @@ function approvals() {
     </tbody></table></div>${rows.length ? '' : empty(t("Nenhuma assinatura pendente."))}</section>`;
 }
 
+const reportColumns = {
+  funnel: [['stage', 'Etapa', 'stage'], ['entered', 'Entraram'], ['advanced', 'Avançaram'], ['conversion', 'Taxa de conversão', 'percent'], ['days', 'Dias médios na etapa', 'decimal']],
+  partners: [['name', 'Partner'], ['leads', 'Leads'], ['contacts', 'Leads contatados'], ['overdue', 'Contatos atrasados'],
+    ['conversion', 'Conversão em contrato', 'percent'], ['contracts', 'Contratos assinados'], ['recovered', 'Valor recuperado (US$)', 'money'],
+    ['commission', 'Comissão (US$)', 'money'], ['days', 'Dias médios até assinatura', 'decimal'], ['approvalRate', 'Taxa de aprovação', 'percent'],
+    ['approvalDays', 'Dias médios até aprovação', 'decimal']],
+  leads: [['name', 'Nome completo'], ['artist', 'Nome artístico'], ['email', 'E-mail'], ['phone', 'Telefone'], ['country', 'País'],
+    ['ipi', 'IPI'], ['society', 'Sociedade de gestão coletiva'], ['stage', 'Etapa', 'stage'], ['tier', 'Tier'],
+    ['spreadsheet_rank', 'Classificação na planilha'], ['rep', 'Responsável', 'owner'], ['estimate', 'Estimativa', 'money'],
+    ['next_contact', 'Próximo contato', 'date'], ['source', 'Origem'], ['created', 'Cadastrado em', 'date']],
+  recoveries: [['artist', 'Artista'], ['rep', 'Comissão de', 'owner'], ['amount', 'Valor recuperado / previsto', 'money'],
+    ['commission', 'Comissão (US$)', 'money'], ['status', 'Status', 'status'], ['recovered', 'Data em que a Handa recebeu', 'date'],
+    ['due', 'Previsão de pagamento', 'date'], ['paid_on', 'Data do pagamento da comissão', 'date'], ['payment_reference', 'Referência da transação']],
+};
+const reportValue = (value, format) => value == null ? '' :
+  format === 'money' ? amountFormat.format(value / 100) :
+  format === 'percent' ? number.format(Math.round(value * 1000) / 10) + '%' :
+  format === 'decimal' ? number.format(Math.round(value * 10) / 10) :
+  format === 'stage' ? t(names[value]) : format === 'status' ? t(Object.fromEntries(statuses)[value]) :
+  format === 'date' ? dateEntry(value.slice(0, 10)) : format === 'owner' ? repName(value) : value;
+
+function reportRows(group) {
+  if (group === 'funnel') return state.report.conversion;
+  if (group !== 'partners') return state.report[group];
+  const { key = 'contracts', direction = -1 } = state.reportSort ?? {};
+  return [...state.report.partners].sort((left, right) => {
+    const a = left[key], b = right[key];
+    if (a == null || b == null) return Number(a == null) - Number(b == null);
+    return direction * (typeof a === 'string' ? a.localeCompare(b, locale) : a - b) || left.name.localeCompare(right.name, locale);
+  });
+}
+
+function reportTable(group, label, caption) {
+  const sort = state.reportSort ?? { key: 'contracts', direction: -1 };
+  return `<section class="panel report-section"><div class="panel-heading"><div><h2>${label}</h2><p>${caption}</p></div>
+    <button class="secondary" data-action="report-export" data-id="${group}">${t("Exportar CSV")}</button></div>
+    <div class="table-wrap" tabindex="0" aria-label="${e(label)}"><table class="report-table"><thead><tr>
+      ${reportColumns[group].map(([key, heading]) => group === 'partners'
+        ? `<th scope="col"${sort.key === key ? ` aria-sort="${sort.direction === 1 ? 'ascending' : 'descending'}"` : ''}><button class="text-button" data-action="report-sort" data-id="${key}">${t(heading)}${sort.key === key ? sort.direction === 1 ? ' ↑' : ' ↓' : ''}</button></th>`
+        : `<th scope="col">${t(heading)}</th>`).join('')}</tr></thead><tbody>
+      ${reportRows(group).map(row => `<tr>${reportColumns[group].map(([key, , format]) => `<td>${e(reportValue(row[key], format) || (row[key] === 0 ? 0 : '—'))}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>${reportRows(group).length ? '' : empty(t("Nenhum dado para os filtros selecionados."))}</section>`;
+}
+
+function reports() {
+  const f = state.reportFilters ?? {};
+  return title(t("Gestão de direitos musicais"), t("Relatórios"), t("Acompanhe a conversão do funil e o desempenho dos Partners."),
+    `<button class="secondary" data-action="report-print">${t("Imprimir / salvar PDF")}</button>`) +
+    `<form data-form="report-filters" class="panel report-filters">
+      ${field('from', t("Início do período"), f.from, 'date')}
+      ${field('to', t("Fim do período"), f.to, 'date')}
+      ${select('partner', t("Partner"), [['', t("Todos os Partners")], ...state.data.reps.map(row => [row.id, row.name])], f.partner ?? '')}
+      ${select('tier', t("Tier"), [['', t("Todos os tiers")], ...tiers], f.tier ?? '')}
+      <button class="primary">${t("Aplicar filtros")}</button><p class="form-error" role="alert"></p></form>
+      <p class="report-period">${e([f.from && dateEntry(f.from), f.to && dateEntry(f.to), f.partner && repName(Number(f.partner)), f.tier && tierName(f.tier)].filter(Boolean).join(' · ') || t("Todo o período · Todos os Partners"))}</p>
+      <div class="report-exports"><button class="secondary" data-action="report-export" data-id="leads">${t("Exportar leads")}</button>
+      <button class="secondary" data-action="report-export" data-id="recoveries">${t("Exportar recebimentos")}</button></div>` +
+    reportTable('funnel', t("Conversão por etapa"), t("Leads que entraram pela primeira vez no período. Avanços incluem etapas puladas; o tempo médio usa etapas concluídas.")) +
+    reportTable('partners', t("Ranking de Partners"), t("Contratos, contatos e recebimentos no período; vencimentos consideram os lembretes atuais."));
+}
+
+async function loadReport(filters = {}) {
+  state.report = await api('reports?' + new URLSearchParams(filters));
+  state.reportFilters = filters;
+}
+
+function downloadCsv(filename, rows) {
+  const url = URL.createObjectURL(new Blob([csvText(rows, locale)], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function settings() {
   return title(t("Administração"), t("Configurações"), t("Gerencie o percentual aplicado às novas comissões.")) +
     `<section class="panel settings"><h2>${t("Comissão dos representantes")}</h2><p>${t("O percentual incide sobre o valor recuperado para o artista, não sobre a taxa da Handa. Alterações não afetam os recebimentos já registrados.")}</p>
@@ -312,7 +389,8 @@ function settings() {
 
 function showAuth(user = null, message = '') {
   if (dialog.open) dialog.close();
-  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '' });
+  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
+    report: null, reportFilters: null, reportSort: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -456,7 +534,8 @@ async function showDetail(id) {
   </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: lead.signing_reason }))}</p>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
-    ${textarea('note', t("Adicionar nota"), '', 5000)}<button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
+    ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
+    <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
   </form>` : ''}<ul>${activity.map(item => `<li><b>${e(item.authorName)}</b><small>${at(item.at)}</small><p>${e(t(item.body))}</p></li>`).join('')}</ul></section>`);
 }
 
@@ -536,9 +615,10 @@ document.addEventListener('click', async event => {
   if (button.classList.contains('brand') || button.dataset.page) {
     event.preventDefault();
     if (!state.data) return;
-    if (button.dataset.page === 'users') {
+    if (['users', 'reports'].includes(button.dataset.page)) {
       try {
-        await loadUsers();
+        if (button.dataset.page === 'users') await loadUsers();
+        else await loadReport(state.reportFilters ?? {});
       } catch (error) {
         toast(error.message);
         return;
@@ -566,6 +646,17 @@ document.addEventListener('click', async event => {
     if (action === 'close') dialog.close();
     if (action === 'new') leadForm();
     if (action === 'detail') await showDetail(id);
+    if (action === 'report-print') window.print();
+    if (action === 'report-sort') {
+      const sort = state.reportSort ?? { key: 'contracts', direction: -1 };
+      state.reportSort = { key: id, direction: sort.key === id ? -sort.direction : id === 'name' ? 1 : -1 };
+      render();
+    }
+    if (action === 'report-export') {
+      const columns = reportColumns[id];
+      const rows = reportRows(id).map(row => columns.map(([key, , format]) => reportValue(row[key] || (key === 'artist' ? row.name : row[key]), format)));
+      downloadCsv(`handa-${id}.csv`, [columns.map(([, label]) => t(label)), ...rows]);
+    }
     if (action === 'request-signing' || action === 'approve-signing') {
       button.disabled = true;
       try {
@@ -632,8 +723,14 @@ document.addEventListener('submit', async event => {
       dialog.close();
     }
     if (key === 'note') {
+      data.contacted = data.contacted === 'on';
       await api('leads/' + id + '/activity', 'POST', data);
       await showDetail(id);
+    }
+    if (key === 'report-filters') {
+      await loadReport(Object.fromEntries(Object.entries(data).filter(([, value]) => value)));
+      render();
+      return;
     }
     if (key === 'reject-signing') {
       await api('leads/' + id + '/signing', 'POST', { decision: 'reject', reason: data.reason });

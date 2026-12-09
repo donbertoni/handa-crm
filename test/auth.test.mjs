@@ -76,6 +76,8 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.leads.length, 12);
   assert.equal((await req('bootstrap', { cookie: gestor.cookie })).data.recoveries.length, 4);
   await req('users', { cookie: gestor.cookie, status: 403 });
+  await req('reports', { cookie: rep.cookie, status: 403 });
+  assert.equal((await req('reports', { cookie: gestor.cookie })).data.conversion.length, 9);
   for (const [path, method] of [['leads', 'POST'], ['leads/10', 'PATCH'], ['leads/10', 'DELETE'],
     ['leads/10/activity', 'POST'], ['settings', 'PATCH'], ['recoveries', 'POST']]) {
     await req(path, { cookie: gestor.cookie, method, data: {}, status: 403 });
