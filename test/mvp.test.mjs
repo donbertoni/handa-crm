@@ -347,6 +347,32 @@ test('SDR rejects overlapping generation and shares the Partner chat quota', asy
     { transcript: '{"turns":["preserved"]}', quota_used: 300 });
 });
 
+test('SDR logs and supersedes outreach even when the Partner has no draft quota', async t => {
+  let calls = 0;
+  const { db, request, admin, first } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft() { calls++; return { body: 'Fixture' }; } },
+  });
+  const { id } = await request('leads', first, 201, { name: 'Artist', country: 'BR' });
+  const base = 'sdr/leads/' + id;
+  const draft = (kind, extra) => request(base + '/drafts', first, 201, { kind, ...extra });
+  const decide = (id, action, cookie, status = 200) =>
+    request(base + '/drafts/' + id, cookie, status, { action, channel: 'copy' }, 'PATCH');
+  const firstContact = await draft('first_contact');
+  await decide(firstContact.id, 'approve', admin);
+  await decide(firstContact.id, 'sent', first);
+  const followUp = await draft('follow_up', { parent: firstContact.id });
+  await decide(followUp.id, 'approve', admin);
+  db.prepare('UPDATE bdr_chats SET quota_used = 300 WHERE owner = 3').run();
+  const reply = await draft('reply', { parent: firstContact.id, classification: 'no' });
+  assert.equal(reply.quotaExhausted, true);
+  const detail = await request(base, admin, 200);
+  assert.equal(detail.drafts.find(row => row.id === reply.id).status, 'reply_logged');
+  assert.deepEqual(JSON.parse(detail.events.find(row => row.draft === reply.id).details), { classification: 'no' });
+  assert.equal(detail.drafts.find(row => row.id === followUp.id).status, 'superseded');
+  await decide(followUp.id, 'sent', first, 409);
+  assert.equal(calls, 2);
+});
+
 test('public contacts check robots, spend per fetch, and keep only labeled professional links', async () => {
   const seen = [];
   const collect = createPublicContactCollector({ fetchPage: async url => {

@@ -106,11 +106,24 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     }
   }
   async function generateDraft(id, kind, parent, classification, actor, partner) {
-    const data = await (generate && partner != null ? write : read)(async db => {
+    const replyId = kind === 'reply' ? randomUUID() : null;
+    const data = await (replyId || (generate && partner != null) ? write : read)(async db => {
       const prepared = await prepare(db, id, kind, parent, classification, partner);
-      if (generate && partner != null && !await spendPersonal(db, { id: partner, role: 'partner' })) bad('Cota diária esgotada.', 429);
-      return prepared;
+      if (replyId) {
+        await db.prepare(`INSERT INTO sdr_drafts
+          (id, lead, kind, parent, status, language, classification, subject, body, instruction_version, created_at, created_by)
+          VALUES (?, ?, 'reply', ?, 'reply_logged', ?, ?, '', '', ?, ?, ?)`)
+          .run(replyId, id, prepared.parent, prepared.language, classification, prepared.instruction.version, instant(), actor);
+        await audit(db, replyId, actor, 'reply_logged', { classification });
+        const superseded = await db.prepare(`UPDATE sdr_drafts SET status = 'superseded' WHERE lead = ?
+          AND kind IN ('first_contact', 'follow_up') AND status IN ('draft', 'approved') RETURNING id`).all(id);
+        for (const row of superseded) await audit(db, row.id, actor, 'superseded', { reply: replyId });
+      }
+      const quotaExhausted = !!generate && partner != null && !await spendPersonal(db, { id: partner, role: 'partner' });
+      if (quotaExhausted && !replyId) bad('Cota diária esgotada.', 429);
+      return { ...prepared, quotaExhausted };
     });
+    if (data.quotaExhausted) return { id: replyId, quotaExhausted: true };
     const { lead, country, language, instruction } = data;
     const clean = (value, max) => {
       const result = redactTranscript(text(value, max) ?? '');
@@ -127,7 +140,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     const body = text(output?.body, 2500);
     if (!body && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
     return write(async db => {
-      const fresh = await prepare(db, id, kind, parent, classification, partner);
+      const fresh = replyId ? { ...data, lead: await getLead(db, id, partner) } :
+        await prepare(db, id, kind, parent, classification, partner);
       if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type) {
         bad('O perfil do lead mudou. Tente novamente.', 409);
       }
@@ -135,19 +149,16 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       const sender = senderId == null ? null : await db.prepare('SELECT name, role, market FROM users WHERE id = ?').get(senderId);
       const message = handaDraft({ body, kind, classification: data.classification, language, country, segment: lead.segment,
         businessType: lead.business_type, sender });
-      const key = randomUUID();
-      await db.prepare(`INSERT INTO sdr_drafts
+      const key = replyId ?? randomUUID();
+      if (replyId) await db.prepare("UPDATE sdr_drafts SET status = 'draft', subject = ?, body = ?, model = ? WHERE id = ?")
+        .run(message.subject, message.body, output?.model ?? null, key);
+      else await db.prepare(`INSERT INTO sdr_drafts
         (id, lead, kind, parent, status, language, classification, subject, body, model, instruction_version, created_at, created_by)
         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(key, id, kind, fresh.parent, language, data.classification, message.subject, message.body, output?.model ?? null, instruction.version, instant(), actor);
-      await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', {
+      await audit(db, key, actor, 'generated', {
         classification: data.classification, knowledgeVersion: handaKnowledgeVersion, instructionVersion: instruction.version,
       });
-      if (kind === 'reply') {
-        const superseded = await db.prepare(`UPDATE sdr_drafts SET status = 'superseded' WHERE lead = ?
-          AND kind IN ('first_contact', 'follow_up') AND status IN ('draft', 'approved') RETURNING id`).all(id);
-        for (const row of superseded) await audit(db, row.id, actor, 'superseded', { reply: key });
-      }
       return { id: key };
     });
   }

@@ -373,7 +373,7 @@ function approvals() {
 
 const draftKinds = { first_contact: 'Primeiro contato SDR', follow_up: 'Acompanhamento SDR', reply: 'Resposta SDR' };
 const draftStates = { draft: 'Aguardando aprovação', approved: 'Rascunho aprovado', discarded: 'Rascunho descartado',
-  superseded: 'Rascunho substituído pela resposta', sent: 'Envio registrado' };
+  superseded: 'Rascunho substituído pela resposta', sent: 'Envio registrado', reply_logged: 'Resposta registrada' };
 const replyClasses = { interested: 'Interessado', not_now: 'Agora não', no: 'Não interessado' };
 const sdrBase = id => 'sdr/leads/' + id;
 const sdrError = '<p class="form-error" role="alert"></p>';
@@ -1535,12 +1535,13 @@ document.addEventListener('submit', async event => {
       const lead = key === 'sdr-quick' ? data.lead : id;
       const base = sdrBase(lead);
       if (key === 'sdr-quick') await api(base + '/drafts', 'POST', { kind: 'first_contact' });
-      if (key === 'sdr-generate') await api(base + '/drafts', 'POST', data);
+      const generated = key === 'sdr-generate' ? await api(base + '/drafts', 'POST', data) : null;
       if (key === 'sdr-decision') await api(base + '/drafts/' + form.dataset.draft, 'PATCH', { ...data, action: event.submitter?.value });
       if (key === 'sdr-public') await api(base + '/contacts', 'POST', {});
       if (key === 'sdr-contact') await api(base + '/contacts/' + form.dataset.contact, 'PATCH', {});
       if (['approvals', 'sdr'].includes(state.page)) { state.sdrQueue = await api('sdr/queue'); render(); }
       await showSdr(lead);
+      if (generated?.quotaExhausted) toast(t("Resposta registrada. A cota diária acabou; nenhum rascunho foi gerado."));
       return;
     }
     if (key === 'login' || key === 'change-password') {
