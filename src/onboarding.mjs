@@ -185,9 +185,10 @@ export async function publicOnboarding(db, action, input, context) {
     if (sha(bytes) === invite.gov_hash) throw new HttpError(400, 'Envie o PDF assinado.');
     receipt.preparedSha256 = invite.gov_hash;
     receipt.preparedByteLength = preparedBytes.length;
-    receipt.hasTrailingBytes = bytes.length > preparedBytes.length;
-    receipt.contentMatches = bytes.length > receipt.preparedByteLength &&
+    const longerThanPrepared = bytes.length > receipt.preparedByteLength;
+    receipt.contentMatches = longerThanPrepared &&
       sha(bytes.subarray(0, receipt.preparedByteLength)) === receipt.preparedSha256;
+    receipt.hasTrailingBytes = receipt.contentMatches;
     receipt.hash = sha(JSON.stringify(receipt));
   }
   const pdfHash = sha(bytes);
@@ -212,7 +213,7 @@ export async function documentRoute(db, user, method, path, input) {
         if (row.method !== 'gov') return row;
         const { contentMatches, preparedByteLength, hasTrailingBytes } = JSON.parse(receipt);
         return { ...row, contentMatches: contentMatches === true, hasPrepared: preparedByteLength > 0,
-          hasTrailingBytes: hasTrailingBytes ?? contentMatches === true };
+          hasTrailingBytes: contentMatches === true && (hasTrailingBytes ?? true) };
       }) : own;
     return { versions, submissions,
       invites: review ? await db.prepare('SELECT id, created_at, expires_at, used_at, revoked_at FROM onboarding_invites ORDER BY id DESC').all() : [] };

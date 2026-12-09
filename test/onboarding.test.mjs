@@ -82,12 +82,23 @@ test('onboarding gates the signable agreement and scopes review, activation and 
   const prepared = await req('onboarding/prepare', 'POST', null, gov);
   assert.match(prepared.reference, /^[a-f0-9]{24}$/);
   await req('onboarding/submit', 'POST', null, { ...gov, pdf: prepared.pdf }, 400);
-  await req('onboarding/submit', 'POST', null, { ...gov, pdf: await pdfFixture('synthetic uploaded PDF') });
+  const differentPdf = Buffer.concat([Buffer.from(await pdfFixture('synthetic uploaded PDF'), 'base64'),
+    Buffer.from('\n%' + ' '.repeat(Buffer.from(prepared.pdf, 'base64').length) + '\n')]);
+  assert.ok(differentPdf.length > Buffer.from(prepared.pdf, 'base64').length);
+  await req('onboarding/submit', 'POST', null, { ...gov, pdf: differentPdf.toString('base64') });
   const pending = (await req('documents', 'GET', gestor)).submissions.find(row => row.method === 'gov');
   assert.equal(pending.contentMatches, false);
+  assert.equal(pending.hasTrailingBytes, false);
   assert.equal(pending.hasPrepared, true);
   const pendingPath = 'documents/submissions/' + pending.id;
   assert.equal((await req(pendingPath + '/prepared', 'GET', gestor)).pdf, prepared.pdf);
+  const mismatchedReceipt = (await req(pendingPath, 'GET', gestor)).receipt;
+  assert.equal(mismatchedReceipt.hasTrailingBytes, false);
+  db.prepare('UPDATE onboarding_submissions SET receipt = ? WHERE id = ?')
+    .run(JSON.stringify({ ...mismatchedReceipt, hasTrailingBytes: true }), pending.id);
+  const historical = (await req('documents', 'GET', gestor)).submissions.find(row => row.id === pending.id);
+  assert.equal(historical.hasTrailingBytes, false);
+  db.prepare('UPDATE onboarding_submissions SET receipt = ? WHERE id = ?').run(JSON.stringify(mismatchedReceipt), pending.id);
   await req(pendingPath + '/prepared', 'GET', outsider, null, 403);
   await req('documents/submissions/' + pending.id, 'PATCH', gestor, { decision: 'approve' }, 400);
   const unconfirmed = await req(pendingPath, 'PATCH', gestor, { decision: 'approve', verified: true }, 400);
