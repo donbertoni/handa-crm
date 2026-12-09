@@ -132,7 +132,7 @@ function dashboard() {
     </div>
     ${followUps()}
     <div class="grid overview">
-      <section class="panel"><div class="panel-heading"><div><h2>${t("Leads por etapa")}</h2><p>${t("Distribuição em todo o funil comercial.")}</p></div><button class="secondary" data-page="funnel">Ver funil ${icon('arrow')}</button></div>
+      <section class="panel"><div class="panel-heading"><div><h2>${t("Leads por etapa")}</h2><p>${t("Distribuição em todo o funil comercial.")}</p></div><button class="secondary" data-page="funnel">${t("Ver funil")} ${icon('arrow')}</button></div>
       <div class="bars">${stages.map(([stage, label]) => {
         const total = leads.filter(l => l.stage === stage).length;
         return `<div class="bar-row"><span><i class="dot stage-${stage}"></i>${t(label)}</span><svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="stage-${stage}" width="${total / count * 100}" height="8"/></svg><b>${total}</b></div>`;
