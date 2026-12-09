@@ -5,12 +5,155 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
+import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification, getVerification, verificationQuotaColumns } from '../src/verification.mjs';
+
+test('rights backfill preview uses public terms and saved MBIDs without changing evidence, quota, manual IPIs or ICP', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const label = '46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage,
+      segment, business_type, ipi, icp_score)
+    VALUES (?, ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'new', ?, ?, ?, 85)`);
+  insert.run('Private Artist One', 'Public Stage', 'https://musicbrainz.org/artist/' + artist, 'b2c', null, '00000000123');
+  insert.run('Private Artist Two', '', '', 'b2c', null, '');
+  insert.run('Public Record Label', '', '', 'b2b', 'label', '');
+  insert.run('Private Artist Three', '  PRIVATE   ARTIST THREE  ', '', 'b2c', null, '');
+  insert.run('Private Artist Four', 'Already Verified Stage', '', 'b2c', null, '');
+  const day = '2026-01-01';
+  db.prepare(`INSERT INTO verification_evidence (id, kind, target, source, field, value, url, verified_at, method)
+    VALUES ('saved', 'lead', '5', 'musicbrainz', 'musicbrainz_rights', '{}', '', ?, 'listed')`).run(day);
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES ('musicbrainz', 1, 100, ?, 10)").run(day);
+  const state = () => ['leads', 'agent_sources', 'verification_evidence'].map(table => db.prepare('SELECT * FROM ' + table).all());
+  const before = state(), requests = [];
+  let clock = Date.parse(day), status = 200;
+  const now = () => clock;
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,
+    wait: async ms => { clock += ms; }, request: async raw => {
+      const url = new URL(raw);
+      requests.push([url.pathname, url.searchParams.get('query'), now()]);
+      if (status !== 200) return new Response(null, { status });
+      if (url.pathname.endsWith(artist)) return Response.json({ ipis: ['00000000001'], isnis: ['0000000107280584'],
+        relations: [{ work: { id: 'work-1', iswcs: [] } }] });
+      if (url.pathname.endsWith('/label')) return Response.json({ labels: [{ country: 'BR', name: 'Public Record Label', id: label }] });
+      return Response.json({ ipis: [] });
+    },
+  });
+  const run = () => previewRights(fn => fn(db), musicbrainz, now);
+  const result = await run();
+  assert.deepEqual(requests.map(([path, query]) => [path, query]), [
+    ['/ws/2/artist/' + artist, null], ['/ws/2/label', 'label:"Public Record Label" AND country:BR'],
+    ['/ws/2/label/' + label, null],
+  ]);
+  assert.ok(requests.every((row, index) => !index || row[2] - requests[index - 1][2] >= 1100));
+  assert.deepEqual(result, { mode: 'preview', day, leads: 5, skippedAlreadyVerified: 1, skippedNoPublicTerm: 2,
+    requests: 3, ipiFound: 1, isniFound: 1,
+    ipiNotFound: 1, leadsWithWorksMissingIswc: 1, worksMissingIswc: 1, noRightsEvidence: 0, top10: [
+      { id: 1, name: 'Public Stage', signals: 2, ipiMissing: false, ipiUnlinked: true, worksWithoutIswc: 1 },
+      { id: 3, name: 'Public Record Label', signals: 1, ipiMissing: true, ipiUnlinked: false, worksWithoutIswc: 0 },
+    ] });
+  assert.deepEqual(state(), before);
+  status = 503;
+  await assert.rejects(run(), /HTTP 503/);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(state(), before);
+  const agent = createVerification({ adapters: { musicbrainz }, read: fn => fn(db), write: fn => fn(db), now });
+  for (const id of [2, 4, 5]) assert.equal(await agent.backfillLeadRights(id), false);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(state(), before);
+  status = 200;
+  assert.equal(await agent.backfillLeadRights(1), true);
+  assert.deepEqual(requests[4].slice(0, 2), ['/ws/2/artist/' + artist, null]);
+  assert.deepEqual(state()[0], before[0]);
+});
+
+test('rights backfill accepts a same-name stage name only from the approved discovery snapshot', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment)
+    VALUES (?, ?, '', '', 'BR', '', '', '', '', ?, 1, '', 'new', 'b2c')`);
+  insert.run('public Stage', '  PUBLIC   STAGE  ', 'BDR');
+  insert.run('Deleted Profile', 'Deleted Profile', 'BDR');
+  insert.run('Old Public Stage!', 'Old Public Stage', 'BDR');
+  insert.run('Private Imported', 'Private Imported', 'Import');
+  const day = '2026-01-01';
+  const now = () => Date.parse(day);
+  db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+    VALUES ('discovery', ?, 'BR', ?, 'completed')`).run(day, day);
+  const approve = db.prepare(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, status, lead, created)
+    VALUES (?, ?, 'BR', ?, '{}', 'approved', ?, ?)`);
+  approve.run('public', 'discovery', JSON.stringify({ name: 'Public Stagé', artist: 'Public Stagé' }), 1, day);
+  approve.run('a-stale', 'discovery', JSON.stringify({ name: 'Stale Public Name' }), 1, day);
+  approve.run('deleted', 'discovery', JSON.stringify({ name: 'Deleted Profile' }), 2, day);
+  approve.run('edited', 'discovery', JSON.stringify({ name: 'Old Public Stage', artist: 'Old Public Stage' }), 3, day);
+  approve.run('uploaded', 'manual-upload', JSON.stringify({ name: 'Private Imported', artist: 'Private Imported' }), 4, day);
+  const mark = db.prepare(`INSERT INTO activity (lead, author, body, event, at)
+    VALUES (?, 1, 'Fixture approval', 'bdr_discovery_approved:' || ?, ?)`);
+  mark.run(1, 'a-stale', '2000-01-01 00:00:00');
+  mark.run(1, 'public', '2099-01-01 00:00:00');
+  mark.run(2, 'deleted', '2099-01-01 00:00:00');
+  mark.run(3, 'edited', '2099-01-01 00:00:00');
+  db.exec(`DELETE FROM leads WHERE id = 2;
+    INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES (2, 'Deleted Profile', 'Deleted Profile', '', '', 'BR', '', '', '', '', 'BDR', 1, '', 'new')`);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity WHERE lead = 2').get().n, 0);
+  const queries = [];
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,
+    wait: async () => {}, request: async raw => {
+      const query = new URL(raw).searchParams.get('query');
+      if (!query) return Response.json({ ipis: [] });
+      queries.push(query);
+      return Response.json({ artists: [{ country: 'BR', name: 'Public Stagé', id }] });
+    },
+  });
+  const read = fn => fn(db);
+  const summary = await previewRights(read, adapters.musicbrainz, now);
+  assert.equal(summary.skippedNoPublicTerm, 3);
+  assert.equal(summary.ipiNotFound, 1);
+  const agent = createVerification({ adapters, read, write: read, now });
+  assert.equal(await agent.backfillLeadRights(1), true);
+  for (const id of [2, 3, 4]) assert.equal(await agent.backfillLeadRights(id), false);
+  assert.deepEqual(queries, Array(2).fill('artist:"Public Stagé" AND country:BR'));
+});
+
+test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment)
+    VALUES ('Fixture Private', ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 'b2c')`);
+  insert.run('', 'https://musicbrainz.org/artist/' + id);
+  insert.run('Fixture Stage', '');
+  const day = '2026-01-01';
+  const now = () => Date.parse(day);
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget, day, used) VALUES ('musicbrainz', 1, 16, ?, 10)").run(day);
+  const paths = [];
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,
+    wait: async () => {}, request: async raw => {
+      const { pathname } = new URL(raw);
+      paths.push(pathname);
+      return pathname.endsWith('/artist') ? Response.json({ artists: [{ country: 'BR', name: 'Fixture Stage', id }] })
+        : Response.json({ ipis: [] });
+    },
+  });
+  const run = () => previewRights(fn => fn(db), musicbrainz, now);
+  assert.equal((await run()).requests, 3);
+  assert.deepEqual(paths, ['/ws/2/artist/' + id, '/ws/2/artist', '/ws/2/artist/' + id]);
+  db.prepare("UPDATE agent_sources SET budget = 15 WHERE source = 'musicbrainz'").run();
+  paths.length = 0;
+  await assert.rejects(run(), /Cota do MusicBrainz insuficiente/);
+  assert.deepEqual(paths, ['/ws/2/artist/' + id, '/ws/2/artist']);
+});
 
 test('SQLite upgrades existing verification tables and preserves previous usage and transcript', t => {
   const dir = mkdtempSync(join(tmpdir(), 'handa-agent-migrate-'));
@@ -297,7 +440,7 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
     ipis: ['00000000005'], isnis: ['0000000107280584'], worksWithoutIswc: 0,
   }, url: labelUrl, method: 'listed', verified_at: new Date(clock).toISOString() }]);
   assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 7);
-  assert.equal(await agent.backfillLeadRights(1), true);
+  assert.equal(await agent.backfillLeadRights(1), false);
   assert.equal((await getVerification(db, 'lead', 1, true)).evidence.length, 1);
 });
 

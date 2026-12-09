@@ -61,6 +61,24 @@ export function linkedMusicBrainz(subject, kind) {
   }
   return null;
 }
+export function musicBrainzRightsTarget(subject, { publicOnly = false } = {}) {
+  const kind = subject.segment === 'b2b' ? 'label' : 'artist';
+  if (kind === 'label' && subject.business_type !== 'label') return null;
+  const id = linkedMusicBrainz(subject, kind);
+  const stageName = subject.artist?.trim();
+  const discovered = publicOnly && subject.discovery_payload ? JSON.parse(subject.discovery_payload) : null;
+  const isPublicStageName = stageName && (!publicOnly || normalized(stageName) !== normalized(subject.name));
+  let name = (isPublicStageName ? stageName : '') ||
+    (kind === 'label' ? subject.name?.trim() : '');
+  if (discovered) {
+    const spelling = value => normalizeSearch(value ?? '').replace(/\s+/g, ' ');
+    const publicName = discovered.artist ?? discovered.name;
+    name = spelling(subject.artist) === spelling(publicName) && spelling(subject.name) === spelling(discovered.name)
+      ? publicName : '';
+  }
+  if (!id && (!name || !/^[A-Z]{2}$/.test(subject.country ?? ''))) return null;
+  return { kind, id, name, country: subject.country };
+}
 const candidate = (source, id, name, url, detail = '') => typeof id === 'string' && id && typeof name === 'string' && name
   ? [{ source, id, name, url, detail: String(detail).slice(0, 160) }] : [];
 
@@ -233,14 +251,12 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const id = linkedMusicBrainz(subject, 'artist');
         return id ? candidate('musicbrainz', id, subject.artist || subject.name, mbLink(id))[0] : null;
       },
-      async rightsLookup(subject, spend) {
-        const kind = subject.segment === 'b2b' ? 'label' : 'artist';
-        if (kind === 'label' && subject.business_type !== 'label') return [];
-        let id = linkedMusicBrainz(subject, kind);
+      async rightsLookup(subject, spend, options) {
+        const target = musicBrainzRightsTarget(subject, options);
+        if (!target) return [];
+        let { id } = target;
+        const { kind, name, country } = target;
         if (!id) {
-          const name = subject.artist?.trim() || (kind === 'label' ? subject.name?.trim() : '');
-          const { country } = subject;
-          if (!name || !/^[A-Z]{2}$/.test(country ?? '')) return [];
           const query = kind + ':"' + name.replace(/["\\]/g, ' ') + '" AND country:' + country;
           const found = await musicbrainz(kind, { query, limit: 6 }, spend);
           const matches = (found[kind + 's'] ?? []).filter(row => row.country === country && normalized(row.name) === normalized(name));

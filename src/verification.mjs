@@ -1,6 +1,19 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
-import { linkedMusicBrainz, resolveVerification, verificationSources } from './verification-sources.mjs';
+import { linkedMusicBrainz, musicBrainzRightsTarget, resolveVerification, verificationSources } from './verification-sources.mjs';
+
+const hasMusicBrainzRights = `EXISTS (SELECT 1 FROM verification_evidence
+  WHERE kind = 'lead' AND target = CAST(leads.id AS TEXT) AND source = 'musicbrainz' AND field = 'musicbrainz_rights')`;
+const discoveryPayloadForBackfill = `(SELECT b.payload FROM bdr_candidates b JOIN bdr_discovery_runs d ON d.id = b.run_id
+  JOIN activity a ON a.lead = b.lead AND a.event = 'bdr_discovery_approved:' || b.id
+  WHERE b.lead = leads.id AND b.status = 'approved' AND a.at >= leads.created
+  ORDER BY a.at DESC, a.id DESC LIMIT 1) AS discovery_payload`;
+export const readBackfillLeads = db => db.prepare(`SELECT id, name, artist, segment, business_type, country, links, enrichment_sources,
+  ipi, CASE WHEN ${hasMusicBrainzRights} THEN 1 ELSE 0 END AS has_rights, ${discoveryPayloadForBackfill}
+  FROM leads WHERE is_demo = 0 ORDER BY id`).all();
+const readUnverifiedLead = (db, id) => db.prepare(`SELECT leads.*, ${discoveryPayloadForBackfill}
+  FROM leads WHERE id = ? AND is_demo = 0 AND NOT ${hasMusicBrainzRights}`).get(id);
+export const backfillRightsOptions = { publicOnly: true };
 
 export const verificationSchema = `
 CREATE TABLE IF NOT EXISTS agent_sources (
@@ -299,13 +312,13 @@ export function createVerification({ read, write, adapters, currentWeights, with
     const job = { kind: 'lead', target: String(id), source: 'musicbrainz' };
     const adapter = adapters.musicbrainz;
     if (!adapter?.available || !adapter.rightsLookup) throw new Error('MusicBrainz não configurado.');
-    const lead = await read(db => findTarget(db, job));
-    if (!lead) return false;
-    const evidence = await adapter.rightsLookup(lead, spend);
+    const lead = await read(db => readUnverifiedLead(db, id));
+    if (!lead || !musicBrainzRightsTarget(lead, backfillRightsOptions)) return false;
+    const evidence = await adapter.rightsLookup(lead, spend, backfillRightsOptions);
     if (!evidence.length) return false;
     return write(async db => {
-      const current = await findTarget(db, job);
-      if (!current || ['name', 'artist', 'country', 'segment', 'business_type', 'links', 'enrichment_sources']
+      const current = await readUnverifiedLead(db, id);
+      if (!current || ['name', 'artist', 'country', 'segment', 'business_type', 'links', 'enrichment_sources', 'discovery_payload']
         .some(field => lead[field] !== current[field])) return false;
       await persist(db, job, evidence, iso(now()));
       return true;

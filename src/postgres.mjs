@@ -107,10 +107,11 @@ function adapter(client) {
   };
 }
 
-export async function openPostgres(connectionString) {
+export async function openPostgres(connectionString, { readOnly = false } = {}) {
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 5000 });
   pool.on('error', error => console.error('Conexão PostgreSQL interrompida:', error.code ?? error.name));
   async function withConnection(work, write = false, migrate = false) {
+    if (readOnly && write) throw new Error('PostgreSQL connection is read-only.');
     const client = await pool.connect();
     try {
       await client.query(write ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -132,7 +133,7 @@ export async function openPostgres(connectionString) {
     }
   }
   try {
-    await withConnection(async (db, client) => {
+    if (!readOnly) await withConnection(async (db, client) => {
       await client.query(schema);
       const columns = await db.prepare(`SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = 'handa' AND table_name IN ('agent_sources', 'bdr_chats', 'bdr_discovery_runs')`).all();
