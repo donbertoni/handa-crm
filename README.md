@@ -71,6 +71,29 @@ commission. Blank values use the standard rates; the Partner rate cannot exceed
 the effective Handa fee. Approval is recorded, and only new receipts use the
 new terms. Existing receipts retain their recorded rates.
 
+**Human-approved SDR.** Admin and Gestor create first-contact, follow-up, or
+reply drafts on a lead and review them in **Aprovações**. No message is sent by
+the app. Approval unlocks copy, email, or WhatsApp; staff opens the external
+client and records the send separately. The worker creates one follow-up
+draft after four days by default, unless a reply has been logged. Staff selects
+the reply classification; the inbound message is never requested or sent to
+Gemini. The model receives only public prospect signals and the versioned
+SDR instructions for the lead's market. The Gestor profile market defaults
+their Performance view when it is enabled.
+
+New Handa-sourced leads default to Handa direct (zero Partner commission
+under the current Handa fee, 20% by default). Staff can explicitly hand them
+off at the configured Handa-supplied rate (8% by default), subject to existing
+signing ownership and approved B2B split terms. Legacy leads and receipts
+keep their existing rates unless staff changes a lead's route for future
+receipts.
+
+Staff can check up to two already identified official homepage URLs per
+lead per UTC day for explicitly listed professional contacts. Checks respect
+robots.txt and a separate daily budget. Results retain their source and date
+as publicly listed, never verified. Staff must confirm a result before SDR
+use, and existing manual contacts take precedence.
+
 **BDR batch ingest (Admin only).** Sign in with an Admin session, then send
 `POST /api/bdr/ingest` or use **Prospecção inicial → Sugestões BDR → Importar sugestões**.
 Send a JSON array (or an object with an `items` array), a raw UTF-8 CSV with

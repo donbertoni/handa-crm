@@ -7,6 +7,7 @@ import { bdrSchema } from './bdr.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
 import { meetingSchema } from './meetings.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
+import { sdrSchema } from './sdr.mjs';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS users (
@@ -15,6 +16,7 @@ const schema = `
     email TEXT UNIQUE, password_hash TEXT, active INTEGER NOT NULL DEFAULT 0, must_change INTEGER NOT NULL DEFAULT 1
   );
   ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT CHECK(locale IN ('pt-BR', 'es', 'en'));
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS market TEXT;
   UPDATE users SET role = CASE role WHEN 'manager' THEN 'admin' ELSE 'partner' END WHERE role IN ('manager', 'rep');
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK(id = 1), rate INTEGER NOT NULL
@@ -22,6 +24,7 @@ const schema = `
   ALTER TABLE settings ADD COLUMN IF NOT EXISTS handa_fee_pct INTEGER NOT NULL DEFAULT 2000;
   ALTER TABLE settings ADD COLUMN IF NOT EXISTS handa_supplied_pct INTEGER NOT NULL DEFAULT 800;
   ALTER TABLE settings ADD COLUMN IF NOT EXISTS enabled_markets TEXT;
+  ALTER TABLE settings ADD COLUMN IF NOT EXISTS sdr_followup_days INTEGER NOT NULL DEFAULT 4;
   ${assessmentSchema}
   ${bdrSchema}
   ${verificationSchema}
@@ -60,6 +63,8 @@ const schema = `
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS created TEXT;
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS fee_pct INTEGER;
   ALTER TABLE leads ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'));
+  ALTER TABLE leads ADD COLUMN IF NOT EXISTS handa_route TEXT CHECK(handa_route IN ('direct', 'handoff'));
+  ${sdrSchema}
   ${Object.entries({ ...segmentFields, ...splitFields }).map(([name, type]) => `ALTER TABLE leads ADD COLUMN IF NOT EXISTS ${name} ${type};`).join('\n')}
   ${enrichmentFields.map(name => `ALTER TABLE leads ADD COLUMN IF NOT EXISTS ${name} ${audienceFields.some(([key]) => key === name) ? 'BIGINT' : 'TEXT'};`).join('\n')}
   CREATE TABLE IF NOT EXISTS sessions (

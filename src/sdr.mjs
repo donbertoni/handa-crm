@@ -1,0 +1,225 @@
+import { randomUUID } from 'node:crypto';
+import { HttpError } from './auth.mjs';
+import { marketCode } from './domain.mjs';
+import { latestInstruction, redactTranscript } from './meetings.mjs';
+
+export const sdrTables = {
+  sdr_drafts: ['id', 'lead', 'kind', 'parent', 'status', 'language', 'classification', 'subject', 'body', 'model',
+    'instruction_version', 'channel', 'destination', 'created_at', 'created_by', 'sent_at', 'sent_by'],
+  sdr_events: ['id', 'draft', 'actor', 'event', 'at', 'details'],
+  sdr_contacts: ['id', 'lead', 'kind', 'value', 'source_url', 'listed_at', 'confirmed_by', 'confirmed_at'],
+  sdr_contact_checks: ['lead', 'day'],
+};
+export const sdrSchema = `
+CREATE TABLE IF NOT EXISTS sdr_drafts (
+  id TEXT PRIMARY KEY, lead BIGINT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, parent TEXT REFERENCES sdr_drafts(id) ON DELETE CASCADE, status TEXT NOT NULL,
+  language TEXT NOT NULL, classification TEXT, subject TEXT NOT NULL, body TEXT NOT NULL, model TEXT,
+  instruction_version INTEGER NOT NULL, channel TEXT, destination TEXT, created_at TEXT NOT NULL,
+  created_by BIGINT REFERENCES users(id), sent_at TEXT, sent_by BIGINT REFERENCES users(id), UNIQUE (parent, kind)
+);
+CREATE INDEX IF NOT EXISTS sdr_drafts_lead ON sdr_drafts(lead, created_at);
+CREATE TABLE IF NOT EXISTS sdr_events (
+  id TEXT PRIMARY KEY, draft TEXT NOT NULL REFERENCES sdr_drafts(id) ON DELETE CASCADE,
+  actor BIGINT REFERENCES users(id), event TEXT NOT NULL, at TEXT NOT NULL, details TEXT
+);
+CREATE TABLE IF NOT EXISTS sdr_contacts (
+  id TEXT PRIMARY KEY, lead BIGINT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  value TEXT NOT NULL, source_url TEXT NOT NULL, listed_at TEXT NOT NULL, confirmed_by BIGINT REFERENCES users(id),
+  confirmed_at TEXT, UNIQUE (lead, kind, value)
+);
+CREATE TABLE IF NOT EXISTS sdr_contact_checks (
+  lead BIGINT NOT NULL REFERENCES leads(id) ON DELETE CASCADE, day TEXT NOT NULL, PRIMARY KEY (lead, day)
+);`;
+
+const bad = (message, status = 400) => { throw new HttpError(status, message); };
+const classifications = ['interested', 'not_now', 'no'];
+const languageFor = market => market === 'BR' ? 'pt-BR' : market === 'HT' ? 'en' : 'es';
+const instant = () => new Date().toISOString();
+const text = (value, max) => typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
+const normalizeContact = (kind, value) => {
+  if (kind === 'email') return /^[^@\s?&#:/]+@[^@\s?&#:/]+\.[^@\s?&#:/]+$/.test(value ?? '') ? value : null;
+  return typeof value === 'string' && /^\+[1-9]\d{7,14}$/.test(value.replace(/[\s().-]/g, '')) ? value.replace(/\D/g, '') : null;
+};
+const audit = (db, draft, actor, event, details = null) => db.prepare(
+  'INSERT INTO sdr_events (id, draft, actor, event, at, details) VALUES (?, ?, ?, ?, ?, ?)')
+  .run(randomUUID(), draft, actor, event, instant(), details == null ? null : JSON.stringify(details));
+
+export function createSdr({ read, write, generate, collect, now = Date.now }) {
+  let running = false;
+  async function config(db) {
+    return db.prepare('SELECT sdr_followup_days FROM settings WHERE id = 1').get();
+  }
+  async function getLead(db, id) {
+    const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+    return lead ?? bad('Lead não encontrado.', 404);
+  }
+  const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
+  async function list(db, lead) {
+    const drafts = await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead);
+    const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
+      LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead);
+    return { drafts, events, contacts: await contacts(db, lead) };
+  }
+  async function prepare(db, id, kind, parent, classification) {
+    const lead = await getLead(db, id);
+    const country = marketCode(lead.country);
+    if (!country) bad('Defina o mercado do lead antes de gerar um rascunho.');
+    if (!['first_contact', 'follow_up', 'reply'].includes(kind)) bad('Tipo de rascunho inválido.');
+    if (kind === 'reply' && !classifications.includes(classification)) bad('Classifique a resposta recebida.');
+    if (kind !== 'first_contact') {
+      const sent = await db.prepare("SELECT * FROM sdr_drafts WHERE id = ? AND lead = ? AND status = 'sent' AND kind IN ('first_contact', 'follow_up')").get(parent, id);
+      if (!sent) bad('Registre o envio antes de criar uma ação de acompanhamento.');
+      parent = kind === 'reply' ? sent.id : sent.kind === 'first_contact' ? sent.id : bad('Já existe um acompanhamento.', 409);
+    } else parent = null;
+    if (await db.prepare("SELECT 1 FROM sdr_drafts WHERE lead = ? AND kind = 'reply' LIMIT 1").get(id)) {
+      bad('Uma resposta já foi registrada.', 409);
+    }
+    const previous = kind === 'first_contact'
+      ? await db.prepare("SELECT 1 FROM sdr_drafts WHERE lead = ? AND kind = 'first_contact' AND status <> 'discarded'").get(id)
+      : await db.prepare('SELECT 1 FROM sdr_drafts WHERE parent = ? AND kind = ?').get(parent, kind);
+    if (previous) bad('Já existe um rascunho para esta ação.', 409);
+    const instruction = await latestInstruction(db, 'sdr:' + country);
+    return { lead, country, language: languageFor(country), instruction, parent,
+      classification: kind === 'reply' ? classification : null };
+  }
+  async function draft(id, kind, parent, classification, actor) {
+    const data = await read(db => prepare(db, id, kind, parent, classification));
+    const { lead, country, language, instruction } = data;
+    const clean = (value, max) => {
+      const result = redactTranscript(text(value, max) ?? '');
+      return result.includes('[') ? null : result || null;
+    };
+    const publicName = clean(lead.segment === 'b2b' ? lead.name : lead.artist, 250);
+    let output;
+    try {
+      output = await generate?.({ kind, classification: data.classification, language, country, publicName,
+        genre: clean(lead.genre, 250), segment: lead.segment, businessType: lead.business_type,
+        publicSignals: { catalogTracks: lead.tracks, catalogReleases: lead.catalog_release_count,
+          rosterSize: lead.roster_size, distributionMarkets: lead.distribution_markets, youtubeViews: lead.youtube_views } }, instruction.instruction);
+    } catch {}
+    const subject = text(output?.subject, 160), body = text(output?.body, 5000);
+    if ((!subject || !body) && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
+    return write(async db => {
+      const fresh = await prepare(db, id, kind, parent, classification);
+      if (fresh.country !== country) bad('O mercado do lead mudou. Tente novamente.', 409);
+      const key = randomUUID();
+      await db.prepare(`INSERT INTO sdr_drafts
+        (id, lead, kind, parent, status, language, classification, subject, body, model, instruction_version, created_at, created_by)
+        VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(key, id, kind, fresh.parent, language, data.classification, subject ?? '', body ?? '', output?.model ?? null, instruction.version, instant(), actor);
+      await audit(db, key, actor, kind === 'reply' ? 'reply_logged' : 'generated', data.classification);
+      if (kind === 'reply') {
+        const canceled = await db.prepare("UPDATE sdr_drafts SET status = 'discarded' WHERE lead = ? AND kind = 'follow_up' AND status IN ('draft', 'approved') RETURNING id").all(id);
+        for (const row of canceled) await audit(db, row.id, actor, 'discard');
+      }
+      return { id: key };
+    });
+  }
+  async function decide(db, lead, row, input, actor) {
+    const action = input.action;
+    if (action === 'sent') {
+      if (row.status !== 'approved') bad('Aprove o rascunho antes de registrar o envio.', 409);
+      const changed = await db.prepare("UPDATE sdr_drafts SET status = 'sent', sent_at = ?, sent_by = ? WHERE id = ? AND status = 'approved'")
+        .run(instant(), actor, row.id);
+      if (!(changed.changes ?? changed.rowCount)) bad('Este rascunho já foi alterado.', 409);
+    } else if (action === 'discard') {
+      if (!['draft', 'approved'].includes(row.status)) bad('Este rascunho já foi alterado.', 409);
+      const changed = await db.prepare("UPDATE sdr_drafts SET status = 'discarded' WHERE id = ? AND status = ?").run(row.id, row.status);
+      if (!(changed.changes ?? changed.rowCount)) bad('Este rascunho já foi alterado.', 409);
+    } else if (action === 'edit' || action === 'approve') {
+      if (row.status !== 'draft') bad('Este rascunho já foi alterado.', 409);
+      const subject = text(input.subject ?? row.subject, 160);
+      const body = text(input.body ?? row.body, 5000);
+      if (!subject || !body) bad('Preencha o assunto e a mensagem.');
+      let destination = null;
+      if (action === 'approve') {
+        if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');
+        if (input.channel !== 'copy') {
+          const kind = input.channel === 'email' ? 'email' : 'phone';
+          const manual = kind === 'email' ? lead.email : lead.phone;
+          const confirmed = await db.prepare('SELECT value FROM sdr_contacts WHERE lead = ? AND kind = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id LIMIT 1').get(lead.id, kind);
+          destination = normalizeContact(kind, manual || confirmed?.value);
+          if (!destination) bad('Não há contato válido para este canal.');
+        }
+      }
+      const changed = await db.prepare("UPDATE sdr_drafts SET subject = ?, body = ?, status = ?, channel = ?, destination = ? WHERE id = ? AND status = 'draft' AND subject = ? AND body = ?")
+        .run(subject, body, action === 'approve' ? 'approved' : 'draft', action === 'approve' ? input.channel : null,
+          destination, row.id, row.subject, row.body);
+      if (!(changed.changes ?? changed.rowCount)) bad('Este rascunho já foi alterado.', 409);
+      if (action === 'approve' && (subject !== row.subject || body !== row.body)) await audit(db, row.id, actor, 'edit', { subject, body });
+    } else bad('Ação SDR inválida.');
+    await audit(db, row.id, actor, action, action === 'edit' ? { subject: input.subject ?? row.subject, body: input.body ?? row.body } : null);
+    return { id: row.id };
+  }
+  async function tick() {
+    if (!generate || running) return;
+    running = true;
+    try {
+      const due = await read(async db => {
+        const { sdr_followup_days: days } = await config(db);
+        return db.prepare(`SELECT d.id, d.lead FROM sdr_drafts d WHERE d.status = 'sent' AND d.kind = 'first_contact' AND d.sent_at <= ?
+          AND NOT EXISTS (SELECT 1 FROM sdr_drafts n WHERE n.lead = d.lead AND (n.kind = 'reply' OR (n.parent = d.id AND n.kind = 'follow_up')))
+          ORDER BY d.sent_at LIMIT 5`).all(new Date(now() - days * 86400000).toISOString());
+      });
+      for (const item of due) {
+        try { await draft(item.lead, 'follow_up', item.id, null, null); } catch (error) {
+          if (!(error instanceof HttpError)) throw error;
+        }
+      }
+    } finally { running = false; }
+  }
+  async function route(user, method, path, input) {
+    if (user.role !== 'admin' && user.role !== 'gestor') bad('Acesso negado.', 403);
+    if (path === '/api/sdr/settings') {
+      if (user.role !== 'admin') bad('Acesso negado.', 403);
+      if (method === 'GET') return read(config);
+      if (method !== 'PATCH' || !Number.isInteger(input.days) || input.days < 1 || input.days > 60) bad('Informe de 1 a 60 dias.');
+      return write(async db => {
+        await db.prepare('UPDATE settings SET sdr_followup_days = ? WHERE id = 1').run(input.days);
+        return config(db);
+      });
+    }
+    if (path === '/api/sdr/queue' && method === 'GET') return read(db => db.prepare(`SELECT d.id, d.lead, d.kind, d.status, d.subject,
+      COALESCE(NULLIF(l.artist, ''), l.name) AS name FROM sdr_drafts d JOIN leads l ON l.id = d.lead
+      WHERE d.status IN ('draft', 'approved') ORDER BY d.created_at, d.id`).all());
+    const match = path.match(/^\/api\/sdr\/leads\/([1-9]\d*)(?:\/(contacts|drafts)\/?([\w-]+)?)?$/);
+    const id = Number(match?.[1]), section = match?.[2], key = match?.[3];
+    if (!Number.isSafeInteger(id)) bad('Lead não encontrado.', 404);
+    if (!section && method === 'GET') return read(async db => { await getLead(db, id); return list(db, id); });
+    if (section === 'drafts' && !key && method === 'POST') return draft(id, input.kind, input.parent ?? null, input.classification, user.id);
+    if (section === 'drafts' && key && method === 'PATCH') return write(async db => {
+      const lead = await getLead(db, id);
+      const row = await db.prepare('SELECT * FROM sdr_drafts WHERE id = ? AND lead = ?').get(key, id);
+      if (!row) bad('Rascunho não encontrado.', 404);
+      return decide(db, lead, row, input, user.id);
+    });
+    if (section === 'contacts' && key && method === 'PATCH') return write(async db => {
+      const row = await db.prepare('SELECT id FROM sdr_contacts WHERE id = ? AND lead = ?').get(key, id);
+      if (!row) bad('Contato não encontrado.', 404);
+      await db.prepare('UPDATE sdr_contacts SET confirmed_by = ?, confirmed_at = ? WHERE id = ?').run(user.id, instant(), key);
+      return { id: key };
+    });
+    if (section === 'contacts' && !key && method === 'POST') {
+      const links = await write(async db => {
+        await getLead(db, id);
+        const found = await db.prepare(`SELECT url FROM verification_evidence WHERE kind = 'lead' AND target = ?
+          AND source IN ('musicbrainz', 'youtube') AND field = 'official_website' GROUP BY url ORDER BY MAX(verified_at) DESC, url LIMIT 2`).all(String(id));
+        if (!found.length) return [];
+        const attempt = await db.prepare(`INSERT INTO sdr_contact_checks (lead, day) VALUES (?, ?)
+          ON CONFLICT (lead, day) DO NOTHING RETURNING lead`).get(id, new Date(now()).toISOString().slice(0, 10));
+        return attempt ? found : [];
+      });
+      const found = collect ? await collect([...new Set(links.map(row => row.url))]) : [];
+      return write(async db => {
+        await getLead(db, id);
+        for (const row of found) await db.prepare(`INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at)
+          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (lead, kind, value) DO NOTHING`)
+          .run(randomUUID(), id, row.kind, row.value, row.source, instant());
+        return contacts(db, id);
+      });
+    }
+    bad('Ação SDR inválida.', 404);
+  }
+  return { route, tick };
+}

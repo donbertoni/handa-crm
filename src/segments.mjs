@@ -34,6 +34,7 @@ export function leadSegment(input) {
 
 export function receiptTerms(lead, rates) {
   const fee = (lead.segment === 'b2b' ? lead.deal_fee_pct : null) ?? rates.handa_fee_pct;
+  if (lead.origin === 'handa' && lead.handa_route === 'direct') return { fee, partner: 0 };
   const standard = lead.origin === 'partner' ? rates.partner_sourced_pct : rates.handa_supplied_pct;
   return { fee, partner: Math.min(fee, (lead.segment === 'b2b' ? lead.deal_partner_pct : null) ?? standard) };
 }

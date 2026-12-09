@@ -8,7 +8,7 @@ const derive = promisify(scrypt);
 const hour = 60 * 60 * 1000;
 const lifetime = 12 * hour;
 const cookieName = 'handa_session';
-const publicFields = 'id, name, email, role, active, must_change, locale';
+const publicFields = 'id, name, email, role, active, must_change, locale, market';
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const temporary = () => randomBytes(18).toString('base64url');
@@ -63,7 +63,7 @@ export async function readSession(db, req) {
   const token = cookieToken(req);
   if (!token || !/^[a-zA-Z0-9_-]{43}$/.test(token)) return null;
   const tokenHash = digest(token);
-  const user = await db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change, u.locale
+  const user = await db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.must_change, u.locale, u.market
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`).get(tokenHash, Date.now());
   return user ? { user, tokenHash } : null;
@@ -116,8 +116,14 @@ export async function changeInitialPassword(db, req, user, { password }, trustPr
   return { user: await readUser(db, user.id), cookie: await issueSession(db, req, user.id, trustProxy) };
 }
 
-export async function manageUsers(db, manager, method, path, input) {
+export async function manageUsers(db, manager, method, path, input, markets = []) {
   const admin = manager.role === 'admin';
+  const marketFor = (role, current = null) => {
+    if (role !== 'gestor') return null;
+    const market = input.market === undefined ? current : input.market || null;
+    if (market !== null && market !== current && !markets.includes(market)) throw new HttpError(400, 'Mercado inválido.');
+    return market;
+  };
   const profileEdit = method === 'PATCH' && input.active !== false;
   if (!admin && !(manager.role === 'gestor' && (method === 'GET' || profileEdit))) {
     throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
@@ -132,8 +138,8 @@ export async function manageUsers(db, manager, method, path, input) {
     if (!['partner', 'gestor', 'admin'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
     if (await db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     const password = temporary();
-    const { id } = await db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)
-      VALUES (?, ?, ?, 1, ?, 1) RETURNING id`).get(name, email, input.role, hashPassword(password));
+    const { id } = await db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change, market)
+      VALUES (?, ?, ?, 1, ?, 1, ?) RETURNING id`).get(name, email, input.role, hashPassword(password), marketFor(input.role));
     return { user: await readUser(db, id), temporaryPassword: password };
   }
   const match = path.match(/^\/api\/users\/([1-9]\d*)(?:\/(reset-password))?$/);
@@ -162,7 +168,8 @@ export async function manageUsers(db, manager, method, path, input) {
       throw new HttpError(409, 'Reatribua os leads deste Partner antes de alterar o perfil.');
     }
     const sessionRevoked = email !== target.email || role !== target.role;
-    await db.prepare('UPDATE users SET name = ?, email = ?, role = ? WHERE id = ?').run(name, email, role, target.id);
+    await db.prepare('UPDATE users SET name = ?, email = ?, role = ?, market = ? WHERE id = ?')
+      .run(name, email, role, marketFor(role, target.market), target.id);
     if (sessionRevoked) await revoke(db, target.id);
     return { user: await readUser(db, target.id), sessionRevoked };
   }
