@@ -3,7 +3,13 @@ name: Handa verification tick
 on:
   schedule:
     - cron: "17 * * * *"
+    - cron: "43 6 * * *"
   workflow_dispatch:
+    inputs:
+      discovery:
+        description: Run daily BDR discovery instead of verification
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -12,13 +18,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Wake the verification queue
+      - name: Wake the agent
         env:
           APP_URL: ${{ vars.APP_URL || 'https://handa-crm.onrender.com' }}
           HANDA_AGENT_TOKEN: ${{ secrets.HANDA_AGENT_TOKEN }}
+          DISCOVERY: ${{ github.event.schedule == '43 6 * * *' || inputs.discovery }}
         run: |
           if [ -z "$HANDA_AGENT_TOKEN" ]; then
             echo "Verification tick secret not configured; skipping."
             exit 0
           fi
-          curl -fsS --max-time 45 --request POST --header "Authorization: Bearer $HANDA_AGENT_TOKEN" -- "${APP_URL%/}/api/agent/tick"
+          endpoint=tick
+          if [ "$DISCOVERY" = "true" ]; then endpoint=discovery; fi
+          curl -fsS --max-time 45 --request POST --header "Authorization: Bearer $HANDA_AGENT_TOKEN" -- "${APP_URL%/}/api/agent/$endpoint"

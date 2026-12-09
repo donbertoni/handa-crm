@@ -69,6 +69,12 @@ export function createVerificationSources({ env = process.env, request = fetch, 
   const adapters = {
     youtube: {
       available: Boolean(env.YOUTUBE_API_KEY),
+      async discover({ country, term, market }, spend) {
+        const result = await youtube('search', { part: 'snippet', type: 'video', videoCategoryId: '10', maxResults: 10,
+          q: [term || (country === 'BR' ? 'música independente' : 'música independiente'), market].join(' '), regionCode: country }, spend, 100);
+        return (result.items ?? []).flatMap(row => candidate('youtube', row.snippet?.channelId,
+          row.snippet?.channelTitle?.replace(/ - Topic$/, ''), ytLink(row.snippet?.channelId)));
+      },
       async search(name, spend) {
         const result = await youtube('search', { part: 'snippet', type: 'channel', maxResults: 5, q: name }, spend, 100);
         return (result.items ?? []).flatMap(row => candidate('youtube', row.id?.channelId, row.snippet?.title, ytLink(row.id?.channelId)));
@@ -84,10 +90,12 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return item && candidate('youtube', item.id, item.snippet?.title, ytLink(item.id))[0];
       },
       async fetch(identity, spend) {
-        const result = await youtube('channels', { part: 'statistics', id: identity.id }, spend, youtubeDetailUnits);
+        const result = await youtube('channels', { part: 'statistics,snippet', id: identity.id }, spend, youtubeDetailUnits);
         const stats = result.items?.[0]?.statistics;
         if (!stats) return [];
         return [...numberMetric('youtube_views', stats.viewCount, identity.url),
+          ...(/^[A-Z]{2}$/.test(result.items[0].snippet?.country ?? '') ?
+            metric('artist_country', result.items[0].snippet.country, identity.url) : []),
           ...(stats.hiddenSubscriberCount ? [] : numberMetric('youtube_subscribers', stats.subscriberCount, identity.url))];
       },
     },
@@ -111,9 +119,16 @@ export function createVerificationSources({ env = process.env, request = fetch, 
     },
     musicbrainz: {
       available: Boolean(env.MUSICBRAINZ_USER_AGENT),
+      async discover({ country, term }, spend) {
+        const tag = term.replace(/[^\p{L}\p{N} -]/gu, ' ').trim();
+        const result = await musicbrainz('artist', { query: 'country:' + country + (tag ? ' AND tag:"' + tag + '"' : ''), limit: 6 }, spend);
+        return (result.artists ?? []).filter(row => row.country === country).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id))
+          .map(identity => ({ ...identity, country })));
+      },
       async search(name, spend) {
         const result = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '"', limit: 6 }, spend);
-        return (result.artists ?? []).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id), [row.country, row.disambiguation].filter(Boolean).join(' · ')));
+        return (result.artists ?? []).flatMap(row => candidate('musicbrainz', row.id, row.name, mbLink(row.id),
+          [row.country, row.disambiguation].filter(Boolean).join(' · ')).map(identity => ({ ...identity, country: row.country })));
       },
       async fetch(identity, spend) {
         const first = await musicbrainz('release-group', { artist: identity.id, limit: 100 }, spend);

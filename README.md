@@ -33,6 +33,22 @@ unknown and never substitute for publishing ownership or measured U.S. listeners
 OpenRouter is used for ICP only; meeting audits continue to use Gemini and still
 require the existing Fireflies encryption setting for Fireflies imports.
 
+**Daily BDR discovery.** The app checks for unrun markets on startup and every
+five minutes while awake. The same Actions workflow also calls
+`POST /api/agent/discovery` daily at 06:43 UTC with `HANDA_AGENT_TOKEN`.
+Runs are scoped to one attempt per enabled market per UTC day. The agent rotates
+search seeds from high-scoring leads' genres, searches YouTube Music-category
+videos and MusicBrainz artists, deduplicates against leads and suggestions,
+and studies matched artist profiles across the enabled sources. Market labels
+come from source profile data, not merely from the search region.
+Discovery uses at most a quarter of each daily source budget, and discovery
+plus chat together can use at most half, reserving the rest for verification.
+Only verified Alta (70+) candidates enter **Sugestões BDR**; ICP scoring is
+deterministic and the model adds reasons from public scoring signals when
+available. Admins can lower the overall cap (default 10 per UTC day, 0 pauses
+discovery) and view market run history in **Configurações**. Admin/Gestor must
+still approve each suggestion.
+
 **BDR batch ingest (Admin only).** Sign in with an Admin session, then send
 `POST /api/bdr/ingest` or use **Prospecção inicial → Sugestões BDR → Importar sugestões**.
 Send a JSON array (or an object with an `items` array), a raw UTF-8 CSV with

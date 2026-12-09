@@ -13,6 +13,7 @@ import { duplicateIds, importFields, importPayload, readImport } from './src/imp
 import { assessment, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { bdrLeadFields, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
   leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
@@ -668,6 +669,7 @@ export function createApp(store, {
   verificationAdapters = createVerificationSources(),
   agentToken = process.env.HANDA_AGENT_TOKEN,
   verificationInterval = 15000,
+  discoveryInterval = 300000,
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(trustProxy);
@@ -746,6 +748,9 @@ export function createApp(store, {
   };
   const bdrChat = createBdrChat({ read: withDatabase, write, adapters: verificationAdapters, verification,
     currentWeights, enabledMarkets, evaluate, model: gemini?.model, queueBdr });
+  const discovery = createBdrDiscovery({ read: withDatabase, write, adapters: verificationAdapters, verification,
+    currentWeights, enabledMarkets, evaluate: gemini ? evaluate : null, queueBdr });
+  const runDiscovery = () => void discovery.tick().catch(error => console.error('Falha interna: discovery:', error.code ?? error.name));
   let bdrScoring = false, bdrRequested = false;
   function queueBdr() {
     if (!gemini) return;
@@ -928,12 +933,13 @@ export function createApp(store, {
         if (apiRequests.count(ip, Date.now()) >= 300) {
           throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
         }
-        if (path === '/api/agent/tick' && method === 'POST') {
+        if (['/api/agent/tick', '/api/agent/discovery'].includes(path) && method === 'POST') {
           if (!agentTokenMatches(agentToken, req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1])) {
             res.setHeader('WWW-Authenticate', 'Bearer');
             throw new HttpError(401, 'Token do agente ausente ou inválido.');
           }
-          runVerification();
+          if (path === '/api/agent/discovery') runDiscovery();
+          else runVerification();
           return send(202, { queued: true });
         }
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
@@ -996,11 +1002,16 @@ export function createApp(store, {
           if (session.user.must_change || session.user.role !== 'admin') forbid();
           if (method === 'PATCH') {
             const input = await body(req, maxBodyBytes);
-            if (!Object.hasOwn(verificationSources, input.source) || typeof input.enabled !== 'boolean') bad('Dados inválidos.');
-            const budget = integer(input.budget, verificationSources[input.source], 'Orçamento diário de unidades');
-            await verification.configure(input.source, input.enabled, budget);
+            if (Object.hasOwn(input, 'dailyCap')) {
+              if (!Number.isInteger(input.dailyCap) || input.dailyCap < 0 || input.dailyCap > maxDiscoveryCap) bad('Dados inválidos.');
+              await discovery.configure(input.dailyCap);
+            } else {
+              if (!Object.hasOwn(verificationSources, input.source) || typeof input.enabled !== 'boolean') bad('Dados inválidos.');
+              const budget = integer(input.budget, verificationSources[input.source], 'Orçamento diário de unidades');
+              await verification.configure(input.source, input.enabled, budget);
+            }
           }
-          return send(200, await verification.settings());
+          return send(200, { ...await verification.settings(), discovery: await discovery.settings() });
         }
         const meetingImport = method === 'POST' && path.match(/^\/api\/leads\/([1-9]\d*)\/meetings$/);
         if (meetingImport || path === '/api/fireflies/settings') {
@@ -1108,6 +1119,11 @@ export function createApp(store, {
   if (verificationInterval > 0 && Object.values(verificationAdapters).some(adapter => adapter.available)) {
     let timer;
     server.once('listening', () => { timer = setInterval(runVerification, verificationInterval); timer.unref(); runVerification(); });
+    server.once('close', () => clearInterval(timer));
+  }
+  if (discoveryInterval > 0 && Object.values(verificationAdapters).some(adapter => adapter.available && adapter.discover)) {
+    let timer;
+    server.once('listening', () => { timer = setInterval(runDiscovery, discoveryInterval); timer.unref(); runDiscovery(); });
     server.once('close', () => clearInterval(timer));
   }
   return server;

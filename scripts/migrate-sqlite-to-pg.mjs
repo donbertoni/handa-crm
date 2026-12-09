@@ -26,19 +26,21 @@ export const tables = {
   fireflies_config: ['id', 'ciphertext', 'delete_after'],
   meetings: ['id', 'lead', 'author', 'transcript', 'analysis', 'playbook', 'instruction_version', 'created', 'source', 'external_id', 'delete_state', 'next_attempt'],
   meeting_delete_attempts: ['id', 'meeting', 'at', 'state'],
-  agent_sources: ['source', 'enabled', 'budget', 'day', 'used', 'chat_used'],
+  agent_sources: ['source', 'enabled', 'budget', 'day', 'used', 'chat_used', 'discovery_used'],
   verification_jobs: ['kind', 'target', 'source', 'next_at', 'status', 'error', 'last_run', 'claim'],
   verification_evidence: ['id', 'kind', 'target', 'source', 'field', 'value', 'url', 'verified_at', 'method'],
   bdr_chats: ['owner', 'transcript', 'quota_day', 'quota_used'],
+  bdr_discovery_config: ['id', 'daily_cap'],
+  bdr_discovery_runs: ['id', 'day', 'country', 'started', 'finished', 'status', 'found', 'duplicate', 'below_threshold', 'queued', 'issues'],
 };
 
 const nonSerialTables = ['prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
-  'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats'];
+  'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats', 'bdr_discovery_config', 'bdr_discovery_runs'];
 const snapshotOrder = { agent_sources: 'source', verification_jobs: 'kind, target, source', bdr_chats: 'owner' };
 const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions', ...nonSerialTables]);
 const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
-  ['agent_sources.chat_used', 0], ['bdr_chats.quota_day', null], ['bdr_chats.quota_used', 0],
+  ['agent_sources.chat_used', 0], ['agent_sources.discovery_used', 0], ['bdr_chats.quota_day', null], ['bdr_chats.quota_used', 0],
   ['settings.enabled_markets', null],
   ['document_versions.activated_at', null],
   ['onboarding_invites.gov_pdf', null],

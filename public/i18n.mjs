@@ -14,6 +14,17 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'País do artista': ['País del artista', 'Artist country'],
+  'Descoberta diária BDR': ['Descubrimiento diario BDR', 'Daily BDR discovery'],
+  'Limite diário de sugestões': ['Límite diario de sugerencias', 'Daily suggestion limit'],
+  'Defina 0 para pausar a descoberta.': ['Establece 0 para pausar el descubrimiento.', 'Set to 0 to pause discovery.'],
+  'Histórico de descoberta': ['Historial de descubrimiento', 'Discovery history'],
+  'Nenhuma descoberta registrada.': ['No hay registros de descubrimiento.', 'No discovery runs recorded.'],
+  'Concluída': ['Completada', 'Completed'],
+  'Interrompida': ['Interrumpida', 'Interrupted'],
+  'Encontrados: {found} · Duplicados: {duplicate} · Sem qualificação: {below} · Na fila: {queued} · Ocorrências: {issues}':
+    ['Encontrados: {found} · Duplicados: {duplicate} · No aptos: {below} · En cola: {queued} · Incidencias: {issues}',
+      'Found: {found} · Duplicates: {duplicate} · Not qualified: {below} · Queued: {queued} · Issues: {issues}'],
   'Token do agente ausente ou inválido.': ['Token del agente ausente o no válido.', 'Missing or invalid agent token.'],
   'Sem dados para pontuar': ['Sin datos para puntuar', 'Not enough data to score'],
   'Inscritos no YouTube': ['Suscriptores de YouTube', 'YouTube subscribers'],

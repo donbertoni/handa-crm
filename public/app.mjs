@@ -554,7 +554,7 @@ function icpBadge(lead) {
 
 const prospectNumbers = ['youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
 const verificationSources = { youtube: 'YouTube', spotify: 'Spotify', musicbrainz: 'MusicBrainz', lastfm: 'Last.fm', bandsintown: 'Bandsintown' };
-const verificationFields = { youtube_views: 'Visualizações no YouTube', youtube_subscribers: 'Inscritos no YouTube',
+const verificationFields = { artist_country: 'País do artista', youtube_views: 'Visualizações no YouTube', youtube_subscribers: 'Inscritos no YouTube',
   spotify_followers: 'Seguidores no Spotify', spotify_popularity: 'Popularidade no Spotify', spotify_genres: 'Gêneros no Spotify',
   musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',
   catalog_start_year: 'Ano do primeiro lançamento', lastfm_listeners: 'Ouvintes no Last.fm',
@@ -733,7 +733,21 @@ function verificationSettings() {
     </form></article>`).join('')}
     ${status.errors.length ? `<h3>${t("Falhas recentes")}</h3><ul>${status.errors.map(row => `<li>${e(verificationSources[row.source])}
       · ${t(verificationStates[row.error === 'budget' ? 'deferred' : 'error'])} · ${e(at(row.last_run))}</li>`).join('')}</ul>` : ''}
+    ${status.discovery ? discoverySettings(status.discovery) : ''}
     </section>`;
+}
+
+function discoverySettings({ dailyCap, maxCap, runs }) {
+  const statuses = { running: 'Em andamento', completed: 'Concluída', error: 'Interrompida' };
+  return `<article><h3>${t("Descoberta diária BDR")}</h3><form data-form="discovery-settings">
+    ${field('dailyCap', t("Limite diário de sugestões"), dailyCap, 'number', `min="0" max="${e(maxCap)}" step="1" required`)}
+    <p>${t("Defina 0 para pausar a descoberta.")}</p>
+    <button class="secondary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p>
+    </form><h4>${t("Histórico de descoberta")}</h4>
+    ${runs.length ? `<ul>${runs.map(run => `<li><strong>${e(countryName(run.country))}</strong> · ${e(at(run.started))}
+      · ${t(statuses[run.status])}<br>${e(t("Encontrados: {found} · Duplicados: {duplicate} · Sem qualificação: {below} · Na fila: {queued} · Ocorrências: {issues}",
+      { found: run.found, duplicate: run.duplicate, below: run.below_threshold, queued: run.queued, issues: run.issues }))}</li>`).join('')}</ul>`
+      : `<p>${t("Nenhuma descoberta registrada.")}</p>`}</article>`;
 }
 
 const agentLabels = { icp: 'Avaliador ICP', meeting: 'Auditor de reuniões' };
@@ -1376,6 +1390,11 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'verification-settings') {
       state.verificationStatus = await api('agent/settings', 'PATCH', { source: id, enabled: data.enabled === 'on', budget: Number(data.budget) });
+      if (state.page === 'settings') render();
+      return;
+    }
+    if (key === 'discovery-settings') {
+      state.verificationStatus = await api('agent/settings', 'PATCH', { dailyCap: Number(data.dailyCap) });
       if (state.page === 'settings') render();
       return;
     }

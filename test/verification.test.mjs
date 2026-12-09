@@ -24,6 +24,7 @@ test('SQLite upgrades existing verification tables and preserves previous usage 
   for (let i = 0; i < 2; i++) {
     const db = openDb(path);
     assert.deepEqual({ ...db.prepare('SELECT used, chat_used FROM agent_sources').get() }, { used: 110, chat_used: 0 });
+    assert.equal(db.prepare('SELECT discovery_used FROM agent_sources').get().discovery_used, 0);
     assert.deepEqual({ ...db.prepare('SELECT transcript, quota_day, quota_used FROM bdr_chats').get() }, { transcript: '{}', quota_day: null, quota_used: 0 });
     db.close();
   }
@@ -206,6 +207,12 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const a = await login('a'), b = await login('b'), admin = await login('admin');
   await call('bdr/chat', { status: 401 });
   await call('agent/settings', { cookie: a, status: 403 });
+  await call('agent/settings', { cookie: a, method: 'PATCH', data: { dailyCap: 0 }, status: 403 });
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 11 }, status: 400 });
+  assert.equal((await call('agent/settings', { cookie: admin, method: 'PATCH', data: { dailyCap: 3 } })).result.discovery.dailyCap, 3);
+  await call('agent/discovery', { method: 'POST', status: 401 });
+  await call('agent/discovery', { method: 'POST', authorization: 'Bearer wrong', status: 401 });
+  await call('agent/discovery', { method: 'POST', authorization: 'Bearer fixture-token', status: 202 });
   await call('bdr', { cookie: a, status: 403 });
   await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'private@example.test', country: 'BR' }, status: 400 });
   const { result: search } = await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'Public Artist', country: 'BR' } });
