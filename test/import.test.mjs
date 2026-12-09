@@ -9,7 +9,7 @@ test('import parses BOM, both CSV delimiters, multiline cells and trilingual hea
   assert.deepEqual(parseCsv(Buffer.from('Artist,Phone\n"Banda, duo",123')), [['Artist', 'Phone'], ['Banda, duo', '123']]);
   assert.deepEqual(autoMap(['Artista', 'Correo electrónico', 'Nome completo', 'Notes']), { artist: 0, email: 1, name: 2, notes: 3 });
   assert.deepEqual(duplicateIds([{ id: 1, artist: 'Água Viva' }, { id: 2, email: 'A@example.test' }],
-    { artist: 'agua-viva', email: 'a@example.test' }), [1, 2]);
+    { artist: 'agua-viva', email: 'a@example.test' }), [2]);
   assert.deepEqual(importPayload(['TIER B', 'JOSE', 12.5], { tier: 0, rep: 1, estimate: 2 }, {},
     [{ id: 1, name: 'José' }], 'pt-BR'), { tier: 'B', rep: 1, estimate: 1250 });
 });
@@ -24,10 +24,19 @@ test('CSV limits stop at the first oversized row, column, cell or file', () => {
 
 test('duplicate names match across legal and stage name columns in either direction', () => {
   const leads = [{ id: 1, name: 'Luísa Melo', artist: 'The River' }, { id: 2, name: 'Rita Ramos', artist: 'A Névoa' }];
-  assert.deepEqual(duplicateIds(leads, { name: 'a nevoa', artist: 'luisa-melo' }), [1, 2]);
+  assert.deepEqual(duplicateIds([{ id: 1, name: 'Luísa Melo' }, ...leads.slice(1)],
+    { name: 'a nevoa', artist: 'luisa-melo' }), [1]);
   assert.deepEqual(duplicateIds(leads, { name: 'the river' }), [1]);
-  assert.deepEqual(duplicateIds(leads, { artist: 'rita ramos' }), [2]);
+  assert.deepEqual(duplicateIds(leads, { artist: 'a nevoa' }), [2]);
   assert.deepEqual(duplicateIds(leads, { name: '--', artist: '' }), []);
+});
+
+test('distinct stage names or emails prevent duplicate updates even when names overlap', () => {
+  const leads = [{ id: 1, name: 'Ana Silva', artist: 'Sun', email: 'sun@example.test' }];
+  assert.deepEqual(duplicateIds(leads, { name: 'Ana Silva', artist: 'Moon', email: 'moon@example.test' }), []);
+  assert.deepEqual(duplicateIds(leads, { name: 'Ana Silva', artist: 'Moon' }), []);
+  assert.deepEqual(duplicateIds(leads, { artist: 'Sun', email: 'moon@example.test' }), []);
+  assert.deepEqual(duplicateIds(leads, { artist: 'Moon', email: 'SUN@example.test' }), [1]);
 });
 
 function xlsx(rows) {
