@@ -1,4 +1,4 @@
-import { audienceFields, canReview, commission, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, commission, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -37,7 +37,7 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
 const scoreFilters = { icpFilter: '', icpMinimum: '', icpSort: -1 };
-const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', segment: '', ...scoreFilters };
+const state = { page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '', ...scoreFilters };
 let navigation = 0;
 
 const paths = {
@@ -176,14 +176,23 @@ const segmentChoices = () => [['', t("Todos os segmentos")], ...segments];
 const businessTypes = [['label', 'Gravadora'], ['distributor', 'Distribuidora'], ['catalog_owner', 'Titular de catálogo / editora'], ['music_fund', 'Fundo musical']];
 const segmentBadge = row => `<span class="pill">${row.segment === 'b2b' ? 'B2B' : 'B2C'}</span>`;
 
+function segmentSwitch() {
+  return `<div class="segment-switch" role="group" aria-label="${t("Segmento")}">
+    ${[['', t("Todos")], ['b2c', t("B2C (individuais)")], ['b2b', t("B2B (corporativos)")]].map(([segment, label]) =>
+      `<button type="button" class="secondary" data-action="filter-segment" data-segment="${segment}" aria-pressed="${state.segment === segment}">${e(label)}</button>`).join('')}
+  </div>`;
+}
+
 function filters(board = false) {
+  const genres = [...new Set(state.data.leads.map(lead => lead.genre?.trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, locale));
+  if (state.genre && !genres.includes(state.genre)) state.genre = '';
   return `<div class="filters">
     <label class="search">${icon('search')}<input id="search" type="search" value="${e(state.search)}" placeholder="${t("Buscar por artista, IPI, sociedade ou contato")}" aria-label="${t("Buscar leads")}"></label>
     ${board ? '' : `<select id="stage-filter" aria-label="${t("Filtrar por etapa")}">${options([['', t("Todas as etapas")], ...translated(stages)], state.stage)}</select>`}
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
-    <select id="segment-filter" aria-label="${t("Segmento")}">${options(segmentChoices(), state.segment)}</select>
     <select id="country-filter" aria-label="${t("Filtrar por país")}">${options([['', t("Todos os países")], ...countries()], state.country)}</select>
-    <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
+    <select id="genre-filter" aria-label="${t("Gênero")}">${options([['', t("Todos os gêneros")], ...genres.map(genre => [genre, genre])], state.genre)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
     <select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
       ...Object.entries(icpBands).map(([key, label]) => [key, t(label) + (icpRanges[key] ? ' · ' + icpRanges[key] : '')])], state.icpFilter)}</select>
@@ -207,7 +216,7 @@ function matching(board = false) {
   const query = normalizeSearch(state.search);
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, countryName(l.country), l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
-    (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
+    (!state.tier || l.tier === state.tier) && (!state.genre || l.genre?.trim() === state.genre) &&
     (!state.country || marketCode(l.country) === state.country) && (!state.segment || (l.segment ?? 'b2c') === state.segment) &&
     (!state.icpFilter || icpBand(l) === state.icpFilter) &&
     (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
@@ -230,7 +239,7 @@ function followUps() {
 function leads() {
   const actions = isAdmin() ? `<div class="lead-actions">${addLead()}<button class="secondary" data-page="import">${t("Importar leads")}</button></div>` : addLead();
   return title(t("Relacionamento"), isManager() ? t("Leads") : t("Meus leads"), t("Organize os contatos e acompanhe o histórico de cada artista."), actions) +
-    (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
+    segmentSwitch() + (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
 }
 
 function leadResults() {
@@ -240,15 +249,13 @@ function leadResults() {
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
   <th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small></td><td>${icpBadge(l)}</td><td>${e(countryName(l.country) || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
-const rankLabel = lead => lead.spreadsheet_rank ? `<small>${t("Classificação na planilha")}: ${e(lead.spreadsheet_rank)}</small>` : '';
-
 function funnel() {
   return title(t("Relacionamento"), isManager() ? t("Funil comercial") : t("Meu funil"), t("Acompanhe cada artista da prospecção ao pagamento da comissão."), addLead()) +
-    (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="${t("Etapas do funil")}">${boardResults()}</div>`;
+    segmentSwitch() + (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="${t("Etapas do funil")}">${boardResults()}</div>`;
 }
 
 const canMove = lead => canEdit() && (isAdmin() || (!hasSignedContract(lead.stage) && lead.signing_status !== 'pending'));
@@ -266,7 +273,7 @@ function boardResults() {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
       ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${segmentBadge(l)}${tierBadge(l.tier)}
-        ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([countryName(l.country), l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
+        ${signingBadge(l)}${icpBadge(l)}<small>${e([countryName(l.country), l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
         ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
         ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
     </section>`;
@@ -939,7 +946,7 @@ async function readDocumentFile(file) {
 function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
-  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '', country: '', segment: '',
+  Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
     prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
     performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null });
@@ -1214,7 +1221,7 @@ document.addEventListener('change', async event => {
     }
     return;
   }
-  if (['stage-filter', 'rep-filter', 'tier-filter', 'rank-filter', 'country-filter', 'segment-filter'].includes(target.id)) {
+  if (['stage-filter', 'rep-filter', 'tier-filter', 'genre-filter', 'country-filter'].includes(target.id)) {
     state[target.id.split('-')[0]] = target.value;
     refreshResults();
   } else if (target.name === 'status' && target.form?.dataset.form === 'recovery') {
@@ -1293,6 +1300,14 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'sdr') { await showSdr(id); return; }
     if (action === 'sdr-copy') { await navigator.clipboard.writeText(button.dataset.message); return; }
+    if (action === 'filter-segment') {
+      state.segment = button.dataset.segment;
+      for (const option of button.parentElement.querySelectorAll('button')) {
+        option.setAttribute('aria-pressed', String(option === button));
+      }
+      refreshResults();
+      return;
+    }
     if (action === 'meetings') {
       await showMeetings(id);
       return;
