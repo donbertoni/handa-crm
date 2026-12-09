@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openDb } from '../src/db.mjs';
+import { spreadsheetRankFromNotes } from '../src/domain.mjs';
 
 const sources = ['50 Targets Brasil', '50 Targets Emergentes Brasil'];
 
@@ -17,11 +18,12 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
       throw new Error('Há recebimentos reais; a reinicialização não foi aplicada.');
     }
     const tiers = leads.map(lead => {
-      const group = /^Grupo \/ nicho:\s*(Tier [1-4]|G[1-4])\b/im.exec(lead.notes)?.[1];
+      const group = spreadsheetRankFromNotes(lead.notes);
       const source = mapping[lead.source];
       const tier = typeof source === 'string' ? source : source?.[group];
       if (tier !== 'A' && tier !== 'B') throw new Error('Falta o mapeamento TIER A/B para ' + lead.source + (group ? ' / ' + group : '') + '.');
-      return [tier, lead.id];
+      if (!group) throw new Error('Falta a classificação na planilha para um lead de ' + lead.source + '.');
+      return [tier, group, lead.id];
     });
     const demo = db.prepare(`SELECT id, name,
       email IS NULL AND active = 0 AND must_change = 1 AND password_hash IS NULL
@@ -32,7 +34,7 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
       DELETE FROM recoveries WHERE lead IN (SELECT id FROM leads WHERE is_demo = 1);
       DELETE FROM leads WHERE is_demo = 1;
     `);
-    const update = db.prepare("UPDATE leads SET tier = ?, stage = 'new', workflow_stage = 'prospecting', commission_rep = NULL WHERE id = ?");
+    const update = db.prepare("UPDATE leads SET tier = ?, spreadsheet_rank = ?, stage = 'new', workflow_stage = 'prospecting', commission_rep = NULL WHERE id = ?");
     for (const args of tiers) update.run(...args);
     for (const { id, removable } of demo) {
       if (!removable) continue;

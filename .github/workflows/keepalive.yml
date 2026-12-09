@@ -9,7 +9,6 @@ permissions: {}
 
 jobs:
   ping:
-    if: github.event_name == 'workflow_dispatch' || github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

@@ -103,7 +103,7 @@ function migrateLeads(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
   const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
-    commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))" };
+    commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT' };
   for (const [name, definition] of Object.entries(columns)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE leads ADD COLUMN ${name} ${definition}`);
   }

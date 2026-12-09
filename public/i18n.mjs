@@ -185,6 +185,8 @@ const messages = {
   'Estimativa da Handa (US$)': ['Estimación de Handa (US$)', 'Handa estimate (US$)'],
   'Origem do lead': ['Origen del prospecto', 'Lead source'],
   'Tier': ['Nivel', 'Tier'],
+  'Classificação na planilha': ['Clasificación en la hoja', 'Spreadsheet rank'],
+  'Todas as classificações da planilha': ['Todas las clasificaciones de la hoja', 'All spreadsheet ranks'],
   'Não classificado': ['Sin clasificar', 'Unclassified'],
   'Próximo contato': ['Próximo contacto', 'Next follow-up'],
   'Nota do próximo contato': ['Nota del próximo contacto', 'Next follow-up note'],

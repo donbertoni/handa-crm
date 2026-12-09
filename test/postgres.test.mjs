@@ -70,6 +70,7 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   db.prepare('UPDATE users SET email = ?, password_hash = ?, active = 1 WHERE id = 1').run('move@example.test', hashPassword('senha da migração'));
   db.exec("INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, tier) VALUES (109, 'Artista migrado', '', '', '', '', '', '', '', '', '', 1, '', 'new', 'B')");
   const data = await snapshot(db);
+  data.leads[0].spreadsheet_rank = 'G3';
   assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);

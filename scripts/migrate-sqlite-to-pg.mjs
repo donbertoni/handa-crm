@@ -10,15 +10,16 @@ export const tables = {
   settings: ['id', 'rate'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
-    'next_contact', 'contact_note', 'commission_rep', 'tier'],
+    'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank'],
   activity: ['id', 'lead', 'author', 'body', 'at'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference'],
 };
 
-export async function snapshot(db, { hasLocale = true } = {}) {
+export async function snapshot(db, { hasLocale = true, hasSpreadsheetRank = true } = {}) {
   const data = {};
   for (const [table, columns] of Object.entries(tables)) {
-    const selection = table === 'users' && !hasLocale ? columns.map(column => column === 'locale' ? 'NULL AS locale' : column) : columns;
+    const selection = columns.map(column => (column === 'locale' && !hasLocale) ||
+      (column === 'spreadsheet_rank' && !hasSpreadsheetRank) ? 'NULL AS ' + column : column);
     data[table] = await db.prepare('SELECT ' + selection.join(', ') + ' FROM ' + table + ' ORDER BY id').all();
   }
   return data;
@@ -40,7 +41,8 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     }
     for (const [table, columns] of Object.entries(tables)) {
       const insert = db.prepare('INSERT INTO ' + table + ' (' + columns.join(', ') + ') VALUES (' + columns.map(() => '?').join(', ') + ')');
-      for (const row of data[table]) await insert.run(...columns.map(column => column === 'locale' ? row.locale ?? null : row[column]));
+      for (const row of data[table]) await insert.run(...columns.map(column =>
+        ['locale', 'spreadsheet_rank'].includes(column) ? row[column] ?? null : row[column]));
       if (table !== 'settings') {
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }
@@ -55,7 +57,8 @@ async function readSqlite(path) {
   try {
     db.exec('BEGIN');
     const hasLocale = db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'locale');
-    return await snapshot(db, { hasLocale });
+    const hasSpreadsheetRank = db.prepare('PRAGMA table_info(leads)').all().some(column => column.name === 'spreadsheet_rank');
+    return await snapshot(db, { hasLocale, hasSpreadsheetRank });
   } finally {
     db.close();
   }

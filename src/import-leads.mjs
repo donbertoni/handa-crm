@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openDb } from './db.mjs';
-import { normalizeSearch, tiers } from './domain.mjs';
+import { normalizeSearch, spreadsheetRankFromNotes, tiers } from './domain.mjs';
 
 export function importLeads(db, source, rows) {
   const manager = db.prepare("SELECT id FROM users WHERE role = 'manager' AND name = ?").get('João Bertoni');
@@ -13,8 +13,8 @@ export function importLeads(db, source, rows) {
     const seen = new Set(db.prepare('SELECT name, artist FROM leads').all()
       .flatMap(row => [row.name, row.artist]).map(normalizeSearch).filter(Boolean));
     const add = db.prepare(`INSERT INTO leads
-      (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, workflow_stage, tier)
-      VALUES (?, ?, ?, ?, 'Brasil', '', '', '', ?, ?, ?, ?, 'new', 'prospecting', ?)`);
+      (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, workflow_stage, tier, spreadsheet_rank)
+      VALUES (?, ?, ?, ?, 'Brasil', '', '', '', ?, ?, ?, ?, 'new', 'prospecting', ?, ?)`);
     const log = db.prepare('INSERT INTO activity (lead, author, body) VALUES (?, ?, ?)');
     let imported = 0;
     let duplicates = 0;
@@ -27,7 +27,8 @@ export function importLeads(db, source, rows) {
         duplicates++;
         continue;
       }
-      const added = add.run(name, name, row.email ?? '', row.phone ?? '', row.links ?? '', source, manager.id, row.notes ?? '', row.tier ?? null);
+      const added = add.run(name, name, row.email ?? '', row.phone ?? '', row.links ?? '', source, manager.id,
+        row.notes ?? '', row.tier ?? null, spreadsheetRankFromNotes(row.notes));
       log.run(added.lastInsertRowid, manager.id, 'Artista importado de ' + source + '.');
       seen.add(key);
       imported++;

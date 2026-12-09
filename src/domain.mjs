@@ -15,6 +15,9 @@ export const hasSignedContract = stage =>
 
 export const statuses = [['expected', 'Previsto'], ['pending', 'Pendente'], ['paid', 'Pago']];
 export const tiers = [['A', 'TIER A'], ['B', 'TIER B']];
+export const spreadsheetRanks = ['Tier 1', 'Tier 2', 'Tier 3', 'Tier 4', 'G1', 'G2', 'G3', 'G4'];
+export const spreadsheetRankFromNotes = (notes = '') =>
+  /^Grupo \/ nicho:[ \t]*(Tier [1-4]|G[1-4])\b/m.exec(notes)?.[1] ?? null;
 export const commission = (cents, basisPoints = 1000) =>
   Number((BigInt(cents) * BigInt(basisPoints) + 5000n) / 10000n);
 
