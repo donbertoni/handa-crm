@@ -425,12 +425,17 @@ const performanceMetrics = [['leads', 'Leads', 'number'], ['conversion', 'Conver
 const performanceValue = (value, format) => value == null ? '—' : format === 'percent'
   ? new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(value)
   : format === 'money' ? 'US$\u00a0' + amountFormat.format(value / 100) : new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value);
-function performance() {
+function performanceColumns() {
   const { partners, team } = state.performance;
-  const f = state.performanceFilters ?? {};
   const comparison = state.performanceComparison ?? partners.slice(0, 4).map(row => row.id);
   const selected = partners.filter(row => !isManager() || comparison.includes(row.id));
   const columns = team ? [...selected, { ...team, name: t("Média anônima da equipe") }] : selected;
+  return { comparison, selected, columns };
+}
+function performance() {
+  const { partners } = state.performance;
+  const f = state.performanceFilters ?? {};
+  const { comparison, selected, columns } = performanceColumns();
   const perfTable = (metrics, rows) => `<div class="table-wrap" tabindex="0"><table>
     <thead><tr><th scope="col">${t("Indicador")}</th>${columns.map(row => `<th scope="col">${e(row.name)}</th>`).join('')}</tr></thead>
     <tbody>${metrics.map(([key, label, format]) => `<tr><th scope="row">${t(label)}</th>${rows.map(row => `<td>${e(performanceValue(row?.[key], format))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
@@ -1101,7 +1106,7 @@ document.addEventListener('click', async event => {
     }
     if (action === 'performance-export') {
       downloadCsv('handa-performance.csv', [[t("Partner"), ...performanceMetrics.map(([, label]) => t(label))],
-        ...state.performance.partners.map(row => [row.name, ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
+        ...performanceColumns().columns.map(row => [row.name, ...performanceMetrics.map(([key, , format]) => performanceValue(row[key], format))])]);
       return;
     }
     if (action === 'document-download') {

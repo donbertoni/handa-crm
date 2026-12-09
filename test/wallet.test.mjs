@@ -105,7 +105,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       getElementById: node, addEventListener: (name, listener) => listeners.set(name, listener),
       createElement: () => ({ click() { download = { url: this.href, filename: this.download }; } }),
     } });
-    globalThis.FormData = class { constructor(form) { return Object.entries(form.values); } };
+    globalThis.FormData = class {
+      constructor(form) { this.form = form; }
+      [Symbol.iterator]() { return Object.entries(this.form.values)[Symbol.iterator](); }
+      getAll(key) { return this.form.values[key]; }
+    };
     globalThis.fetch = async (path, { method }) => {
       if (path === '/api/users' && method === 'POST') {
         reps.push(rep);
@@ -117,7 +121,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/leads/10': { lead: leadDetail, activity: [] },
         '/api/alerts': [{ lead: 10, artist: 'Artista recém-enviado', created: '2026-03-10T12:00:00.000Z',
           flags: [{ 'pt-BR': 'Revisar promessas' }] }],
-        '/api/performance?': { partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] }] },
+        '/api/performance?': { partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
+          { id: 7, name: 'Selecionado', stages: [], months: [] },
+          { id: 8, name: 'Não selecionado', stages: [], months: [] }] },
         '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
           analysis: { summary: { 'pt-BR': 'Resumo de teste' }, critiques: {}, suggestions: {}, flags: [] } }],
         '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
@@ -198,6 +204,13 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'performance' });
     assert.match(node('main').innerHTML, /US\$\s123,45/);
     assert.doesNotMatch(node('main').innerHTML, /&lt;span/);
+    const compare = { querySelector: () => ({}), dataset: { form: 'performance-compare' }, values: { partner: ['5', '7'] } };
+    await listeners.get('submit')({ target: { closest: () => compare }, preventDefault() {} });
+    await click({ action: 'performance-export' });
+    assert.equal(download.filename, 'handa-performance.csv');
+    const performanceCsv = await (await originalFetch(download.url)).text();
+    assert.match(performanceCsv, /"Nova representante"[\s\S]*"Selecionado"/);
+    assert.doesNotMatch(performanceCsv, /Não selecionado/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.FormData = originalFormData;
