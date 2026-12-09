@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { audienceFields, canReview, commission, enrichmentFields, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
-import { icpLeadTypes } from './icp.mjs';
+import { icpLeadTypes, legacyIcpScore } from './icp.mjs';
+import { onboardingSchema } from './onboarding.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -13,6 +14,7 @@ export function viewLead({ stage, workflow_stage, commission_rep, ...lead }, man
   const workflow = workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting');
   return {
     ...lead,
+    ...(legacyIcpScore(lead) && !lead.icp_pending_revision ? { icp_pending_revision: 'formula' } : {}),
     ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null } : {}),
     stage: workflow,
     legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,
@@ -65,6 +67,13 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
+    db.exec(onboardingSchema('INTEGER'));
+    if (!db.prepare('PRAGMA table_info(document_versions)').all().some(column => column.name === 'activated_at')) {
+      db.exec('ALTER TABLE document_versions ADD COLUMN activated_at TEXT');
+    }
+    if (!db.prepare('PRAGMA table_info(onboarding_invites)').all().some(column => column.name === 'gov_pdf')) {
+      db.exec('ALTER TABLE onboarding_invites ADD COLUMN gov_pdf TEXT');
+    }
     migrateUsers(db);
     migrateLeads(db);
     const settingsColumns = new Set(db.prepare('PRAGMA table_info(settings)').all().map(column => column.name));

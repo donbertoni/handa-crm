@@ -132,19 +132,43 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     leads.push({ id: 10, name: 'Artista recém-enviado', rep: rep.id, stage: 'splits_confirmed', signing_status: 'pending',
       updated: '2026-03-10 12:00:00', signing_requested_at: '2026-03-10 12:00:00',
       icp_score: 76, icp_reasons: '["streaming","catalog"]' });
+    leads.unshift({ id: 11, name: 'Artista sem evidência', rep: rep.id, stage: 'prospecting',
+      updated: '2026-03-11 12:00:00', icp_score: 0, icp_reasons: '["insufficient"]' });
+    leads.unshift({ id: 12, name: 'Artista em avaliação', rep: rep.id, stage: 'prospecting', tier: 'B',
+      updated: '2026-03-11 12:00:00', icp_score: 50, icp_reasons: '["streaming"]' });
     await click({ page: 'approvals' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
     await click({ page: 'leads' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
-    for (const [locale, label, reasons] of [
-      ['en', 'ICP score', 'Streaming audience · Music catalog'],
-      ['es', 'Puntuación ICP', 'Audiencia en plataformas · Catálogo musical'],
-      ['pt-BR', 'Pontuação ICP', 'Audiência nas plataformas · Catálogo musical'],
+    assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*Artista sem evidência[\s\S]*Evidência insuficiente/);
+    for (const [locale, label, reasons, band] of [
+      ['en', 'ICP score', 'Streaming audience · Music catalog', 'High'],
+      ['es', 'Puntuación ICP', 'Audiencia en plataformas · Catálogo musical', 'Alta'],
+      ['pt-BR', 'Pontuação ICP', 'Audiência nas plataformas · Catálogo musical', 'Alta'],
     ]) {
       await listeners.get('change')({ target: { dataset: { locale: '' }, value: locale } });
-      assert.ok(node('main').innerHTML.includes(`title="${reasons}" aria-label="${label}: 76/100 · ${reasons}">76</span>`));
+      assert.ok(node('main').innerHTML.includes(`title="${reasons}" aria-label="${label}: 76/100 · ${band} · ${reasons}">76/100 · ${band}</span>`));
     }
-    leadDetail = { ...leads[0], stage: 'signed', commission_rep: rep.id };
+    const filter = (id, value) => listeners.get('change')({ target: { dataset: {}, id, value } });
+    const minimum = value => listeners.get('input')({ target: { hasAttribute: () => false, id: 'icp-minimum', value } });
+    assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*Artista em avaliação[\s\S]*Artista sem evidência/);
+    await click({ action: 'icp-sort' });
+    assert.match(node('results').innerHTML, /Artista em avaliação[\s\S]*Artista recém-enviado[\s\S]*Artista sem evidência/);
+    await filter('icp-filter', 'medium');
+    assert.match(node('results').innerHTML, /50\/100 · Média/);
+    minimum('51');
+    assert.doesNotMatch(node('results').innerHTML, /Artista em avaliação/);
+    minimum('40');
+    await filter('tier-filter', 'A');
+    assert.doesNotMatch(node('results').innerHTML, /Artista em avaliação/);
+    await filter('tier-filter', '');
+    assert.match(node('results').innerHTML, /Artista em avaliação/);
+    minimum('');
+    await filter('icp-filter', '');
+    await click({ page: 'funnel' });
+    assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*>76\/100 · Alta<\/span>/);
+    assert.match(node('main').innerHTML, /Artista em avaliação[\s\S]*Artista sem evidência/);
+    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id };
     await click({ action: 'edit', id: '10' });
     assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);
     assert.match(node('dialog').innerHTML, /A comissão continua com Nova representante/);

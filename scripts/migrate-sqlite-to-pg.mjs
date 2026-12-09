@@ -16,10 +16,17 @@ export const tables = {
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
+  document_versions: ['id', 'kind', 'label', 'pdf', 'sha256', 'created_at', 'created_by', 'activated_at'],
+  onboarding_invites: ['id', 'code_hash', 'expires_at', 'created_at', 'created_by', 'revoked_at', 'used_at', 'gov_hash', 'gov_agreement', 'gov_details_hash', 'gov_pdf'],
+  onboarding_submissions: ['id', 'invite', 'agreement', 'playbook', 'name', 'cpf', 'email', 'phone', 'method', 'pdf', 'pdf_hash', 'receipt',
+    'signature', 'submitted_at', 'status', 'reason', 'reviewed_at', 'reviewed_by', 'account'],
 };
 
+const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions']);
 const addedFields = new Set(['locale', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
+  ['document_versions.activated_at', null],
+  ['onboarding_invites.gov_pdf', null],
   ['recoveries.created', null], ['recoveries.fee_pct', null], ['leads.origin', 'handa'],
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
   ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),
@@ -28,7 +35,7 @@ const optionalFields = new Map([
 export async function snapshot(db, { columnsByTable = {} } = {}) {
   const data = {};
   for (const [table, columns] of Object.entries(tables)) {
-    if (table === 'icp_proposals' && columnsByTable[table]?.size === 0) {
+    if (optionalTables.has(table) && columnsByTable[table]?.size === 0) {
       data[table] = [];
       continue;
     }
@@ -52,7 +59,7 @@ function snapshotValue(row, column, table) {
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const snapshotFingerprint = data => 'v3:' + hash(Object.entries(tables)
-  .filter(([table]) => table !== 'icp_proposals' || data.icp_proposals?.length)
+  .filter(([table]) => !optionalTables.has(table) || data[table]?.length)
   .map(([table, columns]) => {
     const fields = columns.filter(column => !optionalFields.has(table + '.' + column) ||
       data[table].some(row => snapshotValue(row, column, table) !== optionalFields.get(table + '.' + column)));
@@ -65,7 +72,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
     throw new Error('Use um banco com gerente ativo e leads reais classificados.');
   }
   const fingerprint = snapshotFingerprint(data);
-  const rowsFor = table => table === 'icp_proposals' ? data[table] ?? [] : data[table];
+  const rowsFor = table => optionalTables.has(table) ? data[table] ?? [] : data[table];
   return store.withConnection(async (db, client) => {
     const imported = await db.prepare("SELECT fingerprint FROM imports WHERE name = 'initial-snapshot'").get();
     if (imported?.fingerprint === fingerprint) return { alreadyImported: true };

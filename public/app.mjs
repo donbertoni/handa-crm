@@ -33,7 +33,8 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
-const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '' };
+const scoreFilters = { icpFilter: '', icpMinimum: '', icpSort: -1 };
+const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', ...scoreFilters };
 let navigation = 0;
 
 const paths = {
@@ -46,6 +47,7 @@ const paths = {
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
   icp: '<path d="m3 17 6-6 4 4 7-8m-5 0h5v5"/>',
+  documents: '<path d="M6 3h9l4 4v14H6zM9 12h7m-7 4h7"/>',
   import: '<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
@@ -104,9 +106,9 @@ function pages() {
   return isManager() ? [
     ['dashboard', t("Visão geral")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
     ['approvals', t("Aprovações")], ['reports', t("Relatórios")],
-    ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")],
+    ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")], ['documents', t("Documentação")],
     ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
-  ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")]];
+  ] : [['funnel', t("Meu funil")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['documents', t("Documentação")]];
 }
 
 function render() {
@@ -124,7 +126,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, icp: icpPage, users, import: importPage })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, leads, wallet, approvals, reports, settings, icp: icpPage, documents, users, import: importPage })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -170,23 +172,33 @@ function filters(board = false) {
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
     <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
-    ${board ? '' : `<select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
-      ['80', '80–100'], ['50', '50–100'], ['unscored', t("Sem pontuação")]], state.icpFilter ?? '')}</select>`}
+    <select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
+      ...Object.entries(icpBands).map(([key, label]) => [key, t(label) + (icpRanges[key] ? ' · ' + icpRanges[key] : '')])], state.icpFilter)}</select>
+    <label class="icp-minimum">${t("Nota mínima")} <input id="icp-minimum" type="number" min="0" max="100" step="1" value="${e(state.icpMinimum)}"></label>
     <span id="result-count" class="muted">${artistCount(matching(board).length)}</span>
   </div>`;
 }
 
-const currentIcpScore = lead => lead.icp_pending_revision ? null : lead.icp_score;
+const icpReasons = lead => JSON.parse(lead.icp_reasons ?? '[]');
+const insufficientIcp = lead => icpReasons(lead).includes('insufficient');
+const currentIcpScore = lead => lead.icp_pending_revision || insufficientIcp(lead) ? null : lead.icp_score;
+const icpBands = { high: 'Alta', medium: 'Média', low: 'Baixa', insufficient: 'Evidência insuficiente', unscored: 'Sem nota' };
+const icpRanges = { high: '70–100', medium: '40–69', low: '0–39' };
+const icpBand = lead => {
+  const score = currentIcpScore(lead);
+  return score == null ? insufficientIcp(lead) && !lead.icp_pending_revision ? 'insufficient' : 'unscored'
+    : score >= 70 ? 'high' : score >= 40 ? 'medium' : 'low';
+};
 
 function matching(board = false) {
   const query = normalizeSearch(state.search);
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
     (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
-    (board || !state.icpFilter || (state.icpFilter === 'unscored' ? currentIcpScore(l) == null :
-      currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpFilter))));
-  if (!board && state.icpSort) rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
-    state.icpSort * (currentIcpScore(a) - currentIcpScore(b)));
+    (!state.icpFilter || icpBand(l) === state.icpFilter) &&
+    (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
+  rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
+    (board ? -1 : state.icpSort) * (currentIcpScore(a) - currentIcpScore(b)));
   return rows;
 }
 
@@ -204,16 +216,17 @@ function followUps() {
 function leads() {
   const actions = isAdmin() ? `<div class="lead-actions">${addLead()}<button class="secondary" data-page="import">${t("Importar leads")}</button></div>` : addLead();
   return title(t("Relacionamento"), isManager() ? t("Leads") : t("Meus leads"), t("Organize os contatos e acompanhe o histórico de cada artista."), actions) +
-    (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
+    prospectingAssistant() + (isManager() ? '' : followUps()) + filters() + `<section id="results" class="panel table-panel">${leadResults()}</section>`;
 }
 
 function leadResults() {
   const rows = matching();
   if (!rows.length) return empty(t("Nenhum lead encontrado."));
-  return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th><th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
+  return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th>
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
+  <th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${icpBadge(l)}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -239,7 +252,7 @@ function boardResults() {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
       ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}
-        ${rankLabel(l)}${signingBadge(l)}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
+        ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
         ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
         ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
     </section>`;
@@ -450,15 +463,61 @@ const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos 
   ['independent', t("Editora independente")], ['major', t("Grande editora")]];
 const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda")], ['stable', t("Estável")], ['growing', t("Em crescimento")]];
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
-  ownership: 'Titularidade editorial', growth: 'Crescimento recente', insufficient: 'Dados insuficientes' };
-const icpReasonText = lead => JSON.parse(lead.icp_reasons ?? '[]').map(reason => t(icpLabels[reason])).join(' · ');
+  ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes' };
+const icpReasonText = lead => icpReasons(lead).map(reason => t(icpLabels[reason])).join(' · ');
+const icpEvidenceFields = {
+  youtubeViews: 'Visualizações no YouTube', spotifyMonthlyListeners: 'Ouvintes mensais no Spotify',
+  usListeners: 'Ouvintes nos EUA', usShareBps: 'Parcela do público nos EUA (%)', usPotential: 'Potencial nos EUA',
+  catalogTracks: 'Número de faixas no catálogo', catalogAgeYears: 'Ano do primeiro lançamento',
+  publishingOwnership: 'Titularidade editorial', audienceGrowth: 'Crescimento recente', tier: 'Tier',
+  spreadsheetRank: 'Classificação na planilha',
+};
+function icpEvidenceText(evidence) {
+  if (!evidence) return [];
+  const confidence = t("Confiança") + ': ' + t(icpBands[evidence.confidence]) + ' (' + evidence.coverage + '%)';
+  return [confidence, ...(evidence.missing.length ? [t("O que verificar") + ': ' +
+    evidence.missing.map(key => t(icpEvidenceFields[key])).join(', ')] : [])];
+}
 
 function icpBadge(lead) {
-  if (lead.icp_score == null) return '—';
-  const reasons = icpReasonText(lead);
-  const label = `${t("Pontuação ICP")}: ${lead.icp_score}/100${reasons ? ' · ' + reasons : ''}`;
-  return `<span class="pill" role="group" tabindex="0"${reasons ? ` title="${e(reasons)}"` : ''} aria-label="${e(label)}">${lead.icp_score}</span>` +
+  const band = icpBand(lead);
+  const score = lead.icp_pending_revision && lead.icp_pending_revision !== 'formula' && !insufficientIcp(lead)
+    ? lead.icp_score : currentIcpScore(lead);
+  const text = lead.icp_pending_revision ? (score != null ? `${score}/100` : t("Sem nota"))
+    : (score != null ? `${score}/100 · ` : '') + t(icpBands[band]);
+  const tooltip = [icpReasonText(lead), ...icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'))].filter(Boolean).join(' · ');
+  const label = [`${t("Pontuação ICP")}: ${text}`, tooltip].filter(Boolean).join(' · ');
+  return `<span class="pill icp-${band}" role="group" tabindex="0"${tooltip ? ` title="${e(tooltip)}"` : ''} aria-label="${e(label)}">${e(text)}</span>` +
     (lead.icp_pending_revision ? `<small>${t("Pontuação desatualizada")}</small>` : '');
+}
+
+const prospectNumbers = ['youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
+function prospectingAssistant() {
+  const draft = state.prospectDraft ?? {};
+  return `<details class="panel document-section" ${state.prospectResult ? 'open' : ''}><summary><strong>${t("Assistente de prospecção Gemini")}</strong></summary>
+    <p>${t("Avalie um artista por sinais públicos. Não informe nomes, contatos, links ou contratos.")}</p>
+    <form data-form="prospect"><div class="form-grid">
+      ${select('tier', t("Tier"), [['', t("Não definido")], ...tiers], draft.tier ?? '')}
+      ${field('genre', t("Gênero musical"), draft.genre, 'text', 'maxlength="60"')}
+      ${field('country', t("País"), draft.country, 'text', 'maxlength="60"')}
+      ${audienceFields.map(([key, label]) => field(key, t(label), draft[key], 'number', key === 'us_share_bps' ? 'min="0" max="100" step="0.01"' : 'min="0" step="1"')).join('')}
+      ${field('tracks', t("Número de faixas no catálogo"), draft.tracks, 'number', 'min="0" max="1000000" step="1"')}
+      ${field('catalog_start_year', t("Ano do primeiro lançamento"), draft.catalog_start_year, 'number', 'min="1900" step="1"')}
+      ${select('us_potential', t("Potencial nos EUA"), usPotentialOptions(), draft.us_potential ?? '')}
+      ${select('publishing_ownership', t("Titularidade editorial"), publishingOptions(), draft.publishing_ownership ?? '')}
+      ${select('audience_growth', t("Crescimento recente"), growthOptions(), draft.audience_growth ?? '')}
+    </div><button class="primary">${t("Avaliar potencial")}</button><p class="form-error" role="alert"></p></form>
+    ${state.prospectResult ? `<div role="status">${assessmentResult(state.prospectResult)}
+      ${canEdit() ? `<button class="secondary" data-action="prospect-create">${t("Criar lead a partir da avaliação")}</button>` : ''}</div>` : ''}
+  </details>`;
+}
+function assessmentResult(result) {
+  if (result.unscored) return `<p>${t("Sem pontuação")}</p>`;
+  const verdict = { high: 'Alta aderência', medium: 'Aderência moderada', low: 'Baixa aderência', insufficient: 'Evidência insuficiente' };
+  return `<p><strong>${result.score == null ? '' : result.score + '/100 · '}${t(verdict[result.verdict])}</strong>
+    ${result.stale ? `<small> · ${t("Pontuação desatualizada")}</small>` : ''}</p>
+    <p>${result.reasons.map(reason => t(icpLabels[reason])).join(' · ')}</p>
+    ${icpEvidenceText(result.evidence).map(line => `<p>${e(line)}</p>`).join('')}`;
 }
 
 async function loadIcp() { state.icp = await api('icp'); }
@@ -493,11 +552,66 @@ function settings() {
     </section>`;
 }
 
+const documentKinds = { partner_agreement: 'Contrato do Partner', playbook: 'Playbook do Partner', artist_contract_template: 'Modelo de contrato do artista' };
+const documentButton = (id, kind, label) => `<button type="button" class="secondary" data-action="document-download" data-kind="${kind}" data-id="${id}">${label}</button>`;
+const documentList = (label, rows) => `<section class="panel document-section"><h2>${t(label)}</h2>${rows.join('') || empty(t("Nenhum registro."))}</section>`;
+function documents() {
+  const { versions, submissions, invites } = state.documents;
+  return title(t("Área de trabalho"), t("Documentação"), t("Consulte os documentos e acompanhe as assinaturas.")) +
+    (isManager() ? `<section class="panel document-section"><h2>${t("Nova versão")}</h2><form data-form="document-upload">
+      ${select('kind', t("Tipo de documento"), Object.entries(documentKinds).map(([id, label]) => [id, t(label)]), 'partner_agreement')}
+      ${field('label', t("Título"), '', 'text', 'required maxlength="160"')}
+      ${field('pdf', 'PDF', '', 'file', 'required accept="application/pdf,.pdf"')}
+      <button class="primary">${t("Enviar PDF")}</button><p class="form-error" role="alert"></p></form></section>` : '') +
+    documentList("Versões dos documentos", versions.map(item => `<article><div><strong>${e(item.label)}</strong><p>${t(documentKinds[item.kind])} · v${item.id}</p>
+      <small class="document-hash">SHA-256: ${e(item.sha256)}</small></div>${documentButton(item.id, 'versions', t("Baixar PDF"))}</article>`)) +
+    (isManager() ? `<section class="panel document-section"><h2>${t("Convites de Partner")}</h2>
+      <p><a href="/onboarding" target="_blank" rel="noopener noreferrer">${t("Abrir página de cadastro")}</a></p>
+      <form data-form="document-invite">${field('days', t("Validade em dias (1–30)"), 7, 'number', 'required min="1" max="30"')}
+      <button class="primary">${t("Gerar código")}</button><p class="form-error" role="alert"></p></form>
+      ${invites.map(invite => `<article><div>#${invite.id} · ${t(invite.used_at ? "Usado" : invite.revoked_at ? "Revogado" :
+        Date.parse(invite.expires_at) <= Date.now() ? "Expirado" : "Ativo")} · ${e(timestamp.format(new Date(invite.expires_at)))}</div>
+        ${!invite.used_at && !invite.revoked_at ? `<button class="secondary" data-action="document-revoke" data-id="${invite.id}">${t("Revogar")}</button>` : ''}</article>`).join('')}
+      </section>` : '') +
+    documentList("Assinaturas do Partner", submissions.map(item => `<article><div><strong>${e(item.name)}</strong><p>${e(item.email)} · ${item.method === 'gov' ? 'Gov.br' : t("Assinatura no app")} ·
+      ${t({ pending: 'Pendente', approved: 'Aprovada', rejected: 'Rejeitada' }[item.status])}</p>
+      ${item.reason ? `<p>${e(item.reason)}</p>` : ''}</div><div class="lead-actions">
+      ${documentButton(item.id, 'submissions', t("Baixar PDF assinado"))}
+      ${documentButton(item.id, 'receipt', t("Baixar recibo"))}
+      ${documentButton(item.agreement, 'versions', t("Contrato do Partner"))}
+      ${documentButton(item.playbook, 'versions', t("Playbook do Partner"))}
+      ${isManager() && item.status === 'pending' ? `<button class="primary" data-action="document-review" data-id="${item.id}">${t("Revisar assinatura")}</button>` : ''}
+      ${isAdmin() && item.status === 'approved' && !item.account ? `<button class="primary" data-action="document-activate" data-id="${item.id}">${t("Ativar conta")}</button>` : ''}
+      </div></article>`));
+}
+async function reloadDocuments() {
+  state.documents = await api('documents');
+  if (state.page === 'documents') render();
+}
+function downloadDocument(contents, mime, filename) {
+  const url = URL.createObjectURL(new Blob([contents], { type: mime }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function readDocumentFile(file) {
+  if (!file?.size || file.size > 5 * 1024 * 1024) throw new Error(t("Selecione um PDF de até 5 MB."));
+  const reader = new FileReader();
+  return new Promise((resolve, reject) => {
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(new Error(t("O arquivo não pôde ser lido.")));
+    reader.readAsDataURL(file);
+  });
+}
+
 function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
-    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, icpFilter: '', icpSort: 0 });
+    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
+    prospectDraft: null, prospectResult: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -664,16 +778,16 @@ async function showDetail(id) {
   if (lead.us_potential) pairs.push([t("Potencial nos EUA"), e(Object.fromEntries(usPotentialOptions())[lead.us_potential])]);
   if (lead.us_audience) pairs.push([t("Sinais de público nos EUA"), e(lead.us_audience)]);
   if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
-  if (lead.icp_score != null) {
-    const labels = icpReasonText(lead);
-    pairs.push([t("Pontuação ICP"), `${lead.icp_score}/100 · ${e(labels)}<br><small>${e(lead.icp_model)} · v${lead.icp_version}${lead.icp_pending_revision ? ' · ' + t("Pontuação desatualizada") : ''}</small>`]);
-  }
+  const evidence = icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'));
+  pairs.push([t("Pontuação ICP"), [icpBadge(lead), e(icpReasonText(lead)), ...evidence.map(e),
+    lead.icp_model ? `<small>${e(lead.icp_model)} · v${e(lead.icp_version)}</small>` : ''].filter(Boolean).join('<br>')]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${signingButton(lead)}
+    ${lead.icp_reasons ? `<button class="secondary" data-action="icp-explain" data-id="${id}">${t("Explicar esta nota")}</button>` : ''}
     ${isManager() ? `<button class="secondary" data-action="icp-score" data-id="${id}">${t("Pontuar lead")}</button>` : ''}
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
@@ -717,8 +831,9 @@ document.addEventListener('input', event => {
     }
     return;
   }
-  if (event.target.id !== 'search') return;
-  state.search = event.target.value;
+  if (event.target.id === 'search') state.search = event.target.value;
+  else if (event.target.id === 'icp-minimum') state.icpMinimum = event.target.value;
+  else return;
   refreshResults();
 });
 
@@ -770,17 +885,19 @@ document.addEventListener('click', async event => {
     const page = button.dataset.page || pages()[0][0];
     const request = ++navigation;
     try {
-      const [data, users, report, icp] = await Promise.all([
+      const [data, users, report, icp, docs] = await Promise.all([
         api('bootstrap'),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
         page === 'icp' ? api('icp') : null,
+        page === 'documents' ? api('documents') : null,
       ]);
       if (request !== navigation) return;
       state.data = data;
       if (users) state.users = users;
       if (report) state.report = report;
       if (icp) state.icp = icp;
+      if (docs) state.documents = docs;
       state.page = page;
       render();
       main.focus({ preventScroll: true });
@@ -791,6 +908,52 @@ document.addEventListener('click', async event => {
   }
   const { action, id, lead } = button.dataset;
   try {
+    if (action === 'icp-explain') {
+      const result = await api('icp/explain/' + id);
+      showDialog(t("Explicar esta nota"), `<div class="form-content">${assessmentResult(result)}</div>`);
+      return;
+    }
+    if (action === 'prospect-create') {
+      const draft = { ...state.prospectDraft };
+      for (const key of prospectNumbers) draft[key] = draft[key] === '' ? null : Number(draft[key]);
+      draft.us_share_bps = draft.us_share_bps == null ? null : Math.round(draft.us_share_bps * 100);
+      leadForm(draft);
+      return;
+    }
+    if (action === 'document-download') {
+      const { kind } = button.dataset;
+      const file = await api(kind === 'prepared' ? `documents/submissions/${id}/prepared`
+        : `documents/${kind === 'receipt' ? 'submissions' : kind}/${id}`);
+      if (kind === 'receipt') downloadDocument(JSON.stringify({ ...file.receipt, pdfSha256: file.pdfSha256 }, null, 2), 'application/json', 'handa-receipt.json');
+      else downloadDocument(Uint8Array.from(atob(file.pdf), c => c.charCodeAt(0)), 'application/pdf', 'handa-' + kind + '-' + id + '.pdf');
+      return;
+    }
+    if (action === 'document-revoke') {
+      if (confirm(t("Revogar este convite?"))) { await api('documents/invites/' + id, 'DELETE'); await reloadDocuments(); }
+      return;
+    }
+    if (action === 'document-review') {
+      const item = state.documents.submissions.find(row => row.id === Number(id));
+      showDialog(t("Revisar assinatura"), `<form class="dialog-form" data-form="document-review" data-id="${id}"><div class="form-content">
+        ${item.method === 'gov' ? `<p><a href="https://validar.iti.gov.br/" target="_blank" rel="noopener noreferrer">${t("Validar PDF no ITI")}</a></p>
+          <p><strong>${t(!item.hasPrepared ? "PDF preparado original indisponível" : item.contentMatches
+            ? "Base idêntica ao PDF preparado" : "Conteúdo diferente do PDF preparado")}</strong></p>
+          ${item.hasTrailingBytes ? `<p>${t("Contém revisões posteriores.")}</p>` : ''}
+          <p>${t("Confirme no validador do ITI que não há alterações após a assinatura.")}</p>
+          <p>${documentButton(item.id, 'prepared', t(item.hasPrepared ? "Baixar PDF preparado" : "Baixar PDF reconstruído para comparação"))}</p>
+          <label class="check-line"><input type="checkbox" name="verified"> ${t("Confirmei a assinatura e a identidade do Partner no ITI.")}</label>
+          <label class="check-line"><input type="checkbox" name="confirmContent"> ${t("Comparei o conteúdo e confirmei no ITI que não há alterações após a assinatura.")}</label>` : ''}
+        ${select('decision', t("Decisão"), [['approve', t("Aprovar")], ['reject', t("Rejeitar")]], 'approve')}
+        ${textarea('reason', t("Motivo da rejeição"), '', 500)}</div>${actions(t("Salvar"))}</form>`);
+      return;
+    }
+    if (action === 'document-activate') {
+      const row = state.documents.submissions.find(item => item.id === Number(id));
+      const result = await api('documents/submissions/' + id, 'PATCH', { decision: 'activate' });
+      temporaryPassword({ ...result, user: { name: row.name, email: row.email } });
+      await reloadDocuments();
+      return;
+    }
     if (action === 'logout') {
       await api('logout', 'POST', {});
       showAuth();
@@ -894,6 +1057,34 @@ document.addEventListener('submit', async event => {
     if (key === 'login' || key === 'change-password') {
       const { user } = await api(key, 'POST', data);
       await enter(user);
+      return;
+    }
+    if (key === 'document-upload') {
+      await api('documents/versions', 'POST', { kind: data.kind, label: data.label, pdf: await readDocumentFile(data.pdf) });
+      await reloadDocuments();
+      return;
+    }
+    if (key === 'prospect') {
+      const payload = { ...data };
+      for (const key of prospectNumbers) if (key in payload) payload[key] = payload[key] === '' ? null : Number(payload[key]);
+      if (payload.us_share_bps != null) payload.us_share_bps = Math.round(payload.us_share_bps * 100);
+      state.prospectResult = await api('icp/assess', 'POST', payload);
+      state.prospectDraft = data;
+      if (state.page === 'leads') render();
+      return;
+    }
+    if (key === 'document-invite') {
+      const result = await api('documents/invites', 'POST', { days: Number(data.days) });
+      showDialog(t("Código de convite"), `<div class="form-content"><p>${t("Copie o código agora. Ele não será exibido novamente.")}</p>
+        <p><a href="/onboarding">${t("Abrir página de cadastro")}</a></p><code class="document-hash">${e(result.code)}</code></div>`);
+      await reloadDocuments();
+      return;
+    }
+    if (key === 'document-review') {
+      await api('documents/submissions/' + id, 'PATCH', { ...data, verified: data.verified === 'on',
+        confirmContent: data.confirmContent === 'on' });
+      dialog.close();
+      await reloadDocuments();
       return;
     }
     if (key === 'new-user' || key === 'reset-user') {
