@@ -35,7 +35,7 @@ const missing = () => { throw new HttpError(404, 'Registro não encontrado.'); }
 const stageName = id => stages.find(([value]) => value === id)?.[1];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
-  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier'];
+  'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier', 'origin'];
 const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -99,7 +99,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const reviewer = canReview(user.role);
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite) {
+  const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -117,7 +118,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     db.prepare('INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, user.id, body, event, from, to, partner, requested);
   const touch = id => db.prepare('UPDATE leads SET updated = ? WHERE id = ?').run(timestamp(), id);
-  const rate = async () => (await db.prepare('SELECT rate FROM settings WHERE id = 1').get()).rate;
+  const rates = () => db.prepare('SELECT rate, rate AS partner_sourced_pct, handa_fee_pct, handa_supplied_pct FROM settings WHERE id = 1').get();
+  const validateOrigin = value => ['handa', 'partner'].includes(value) ? value : bad('Origem do lead inválida.');
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
   if (is('GET', 'bootstrap')) {
@@ -136,7 +138,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
       recoveries: recoveries.map(row => viewRecovery(row, user)),
       commissionTotals,
-      rate: await rate(),
+      ...await rates(),
     };
   }
   if (is('GET', 'reports')) {
@@ -243,10 +245,20 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   }
   if (is('GET', 'settings') || settingsWrite) {
     if (!reviewer) forbid();
-    if (!settingsWrite) return { rate: await rate() };
-    const value = integer(input.rate, 10000, 'Percentual');
-    await db.prepare('UPDATE settings SET rate = ? WHERE id = 1').run(value);
-    return { rate: value };
+    const previous = await rates();
+    if (!settingsWrite) return previous;
+    const fee = integer(input.handa_fee_pct ?? previous.handa_fee_pct, 10000, 'Percentual');
+    const sourced = integer(input.partner_sourced_pct ?? input.rate ?? previous.partner_sourced_pct, 10000, 'Percentual');
+    const supplied = integer(input.handa_supplied_pct ?? previous.handa_supplied_pct, 10000, 'Percentual');
+    if (sourced > fee || supplied > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
+    await db.prepare('UPDATE settings SET rate = ?, handa_fee_pct = ?, handa_supplied_pct = ? WHERE id = 1').run(sourced, fee, supplied);
+    return rates();
+  }
+  if (originWrite) {
+    if (!reviewer) forbid();
+    const lead = await getLead(Number(path.split('/')[3]));
+    await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(validateOrigin(input.origin), timestamp(), lead.id);
+    return { id: lead.id };
   }
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
@@ -280,6 +292,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (field in input) next[field] = input[field];
     }
     if (!manager && 'rep' in input && input.rep !== user.id) forbid();
+    if (!reviewer && 'origin' in input) forbid();
+    next.origin = old ? next.origin : manager ? (input.origin ?? 'handa') : 'partner';
     next.rep = manager ? await getRep(next.rep) : user.id;
     if (old?.signing_status === 'pending' && next.rep !== old.rep) {
       throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
@@ -296,6 +310,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         return value == null ? null : integer(value, field === 'tracks' ? 1000000 : 1000000000000, 'Valor');
       }
       if (field === 'rep') return next.rep;
+      if (field === 'origin') return validateOrigin(next.origin);
       if (field === 'next_contact') return date(next[field], 'Data do próximo contato');
       if (field === 'tier') {
         if (next.tier == null || next.tier === '') return null;
@@ -320,14 +335,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const matchFields = ['name', 'artist', 'email'];
       const incoming = Object.fromEntries(matchFields.map(field => [field, normalizeSearch(values[leadFields.indexOf(field)])]));
       const changedIdentity = !old || matchFields.some(field => incoming[field] !== normalizeSearch(old[field]));
-      if (input.force !== true && changedIdentity) {
-        const possible = manager ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
+      if ((!old && !manager) || (input.force !== true && changedIdentity)) {
+        const possible = manager || !old ? await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? ORDER BY id').all(old?.id ?? 0)
           : await db.prepare('SELECT id, name, artist, email FROM leads WHERE id != ? AND rep = ? ORDER BY id').all(old?.id ?? 0, user.id);
         const duplicate = possible.find(other =>
           (incoming.email && incoming.email === normalizeSearch(other.email)) ||
           [other.name, other.artist].some(value => value && [incoming.name, incoming.artist].includes(normalizeSearch(value))));
         if (duplicate) {
-          throw new HttpError(409, 'Já existe um artista parecido.', { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
+          throw new HttpError(409, 'Já existe um artista parecido.', !old && !manager ? {} :
+            { existing: { id: duplicate.id, name: duplicate.artist || duplicate.name } });
         }
       }
       const id = old ? old.id : (await db.prepare('INSERT INTO leads (' + savedLeadFields.join(',') + ') VALUES (' +
@@ -399,8 +415,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         await db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS NOT DISTINCT FROM ? AND id != ?').get(lead.id, amount, recovered, other)) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
-      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
-        .get(lead.id, commission_rep, amount, recovered, due, input.status, await rate(), ...payment, timestamp())).id;
+      const currentRates = existing ? null : await rates();
+      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+        .get(lead.id, commission_rep, amount, recovered, due, input.status,
+          lead.origin === 'partner' ? currentRates.partner_sourced_pct : currentRates.handa_supplied_pct,
+          currentRates.handa_fee_pct, ...payment, timestamp())).id;
       if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');

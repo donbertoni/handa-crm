@@ -59,7 +59,7 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   const { result: overview } = await call('bootstrap', { cookie });
   assert.equal(overview.leads[0].commission_rep, user.user.id);
   assert.equal(overview.recoveries[0].amount, body.amount);
-  assert.equal(overview.commissionTotals.pending, 100000000000);
+  assert.equal(overview.commissionTotals.pending, 80000000000);
   const { result: detail } = await call('leads/' + lead.id, { cookie });
   assert.equal(detail.activity[0].authorName, 'João Bertoni');
 });

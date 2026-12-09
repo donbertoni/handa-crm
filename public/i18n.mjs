@@ -14,6 +14,19 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Taxa da Handa (%)': ['Tarifa de Handa (%)', 'Handa fee (%)'],
+  'Lead trazido pelo Partner (%)': ['Lead aportado por el Partner (%)', 'Partner-sourced lead (%)'],
+  'Lead indicado pela Handa (%)': ['Lead asignado por Handa (%)', 'Handa-supplied lead (%)'],
+  'Indicado pela Handa': ['Asignado por Handa', 'Handa-supplied'],
+  'Trazido pelo Partner': ['Aportado por el Partner', 'Partner-sourced'],
+  'Origem para comissão': ['Origen para la comisión', 'Commission source'],
+  'Salvar origem': ['Guardar origen', 'Save source'],
+  'Origem do lead inválida.': ['Origen del lead no válido.', 'Invalid lead origin.'],
+  'A comissão não pode ultrapassar a taxa da Handa.': ['La comisión no puede superar la tarifa de Handa.', 'Commission cannot exceed the Handa fee.'],
+  'A Handa cobra {fee}% do valor total recuperado. Desse valor total, você recebe {sourced}% se trouxe o lead ou {supplied}% se a Handa indicou o lead. A Handa fica com o restante da própria taxa.': ['Handa cobra el {fee}% del total recuperado. De ese total, recibes el {sourced}% si aportaste el lead o el {supplied}% si te lo asignó Handa. Handa conserva el resto de su tarifa.', 'Handa charges {fee}% of the total recovered. From that total, you receive {sourced}% if you sourced the lead or {supplied}% if Handa supplied it. Handa keeps the remainder of its fee.'],
+  'Exemplo: de {total} recuperados, a taxa da Handa é {fee}.': ['Ejemplo: de {total} recuperados, la tarifa de Handa es {fee}.', 'Example: on {total} recovered, the Handa fee is {fee}.'],
+  'Lead trazido pelo Partner: {partner} para você, {handa} para a Handa.': ['Lead aportado por el Partner: {partner} para ti, {handa} para Handa.', 'Partner-sourced lead: {partner} for you, {handa} for Handa.'],
+  'Lead indicado pela Handa: {partner} para você, {handa} para a Handa.': ['Lead asignado por Handa: {partner} para ti, {handa} para Handa.', 'Handa-supplied lead: {partner} for you, {handa} for Handa.'],
   'Cada célula CSV deve ter até 5.000 caracteres.': ['Cada celda CSV puede tener hasta 5.000 caracteres.', 'Each CSV cell can contain up to 5,000 characters.'],
   'Resolva a assinatura pendente antes de trocar o responsável.': ['Resuelve la firma pendiente antes de cambiar el responsable.', 'Resolve the pending signature before changing the assignee.'],
   'A comissão para novos recebimentos é de {rate}% do valor que a Handa recupera para o artista. O valor aparece quando um recebimento é registrado.': ['La comisión para nuevos cobros es del {rate}% del importe que Handa recupera para el artista. El importe aparece al registrar un cobro.', 'The commission on new recoveries is {rate}% of the amount Handa recovers for the artist. The amount appears when a recovery is recorded.'],
@@ -399,6 +412,8 @@ export function translate(locale, key, values = {}) {
 }
 
 const errorCodes = {
+  'Origem do lead inválida.': 'invalid_lead_origin',
+  'A comissão não pode ultrapassar a taxa da Handa.': 'commission_above_fee',
   'Cada célula CSV deve ter até 5.000 caracteres.': 'import_cell_limit',
   'Resolva a assinatura pendente antes de trocar o responsável.': 'signing_pending_reassignment',
   'Selecione um arquivo CSV ou XLSX.': 'import_invalid_file_type',

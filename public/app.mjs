@@ -1,4 +1,4 @@
-import { canReview, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
+import { canReview, commission, csvText, formatDateEntry, hasSignedContract, localCalendarDay, normalizeSearch, parseDateEntry, parseUSD, saoPauloDate, spreadsheetRanks, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -237,7 +237,7 @@ function boardResults() {
 function wallet() {
   const manager = isManager();
   const admin = isAdmin();
-  const { recoveries, leads, rate, commissionTotals } = state.data;
+  const { recoveries, leads, commissionTotals, handa_fee_pct: fee = 2000, partner_sourced_pct: sourced = 1000, handa_supplied_pct: supplied = 800 } = state.data;
   const recoveryHint = admin && !leads.some(lead => hasSignedContract(lead.stage))
     ? t("Disponível quando um lead chegar a Contrato assinado.") : '';
   const sum = status => commissionTotals[status];
@@ -252,11 +252,19 @@ function wallet() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const commissionNote = t("A comissão para novos recebimentos é de {rate}% do valor que a Handa recupera para o artista. O valor aparece quando um recebimento é registrado.", { rate: number.format(rate / 100) });
+  const commissionNote = t("A Handa cobra {fee}% do valor total recuperado. Desse valor total, você recebe {sourced}% se trouxe o lead ou {supplied}% se a Handa indicou o lead. A Handa fica com o restante da própria taxa.", {
+    fee: number.format(fee / 100), sourced: number.format(sourced / 100), supplied: number.format(supplied / 100),
+  });
+  const example = 1000000;
+  const feeAmount = commission(example, fee);
+  const splitExample = rate => ({
+    partner: 'US$ ' + amountFormat.format(commission(example, rate) / 100),
+    handa: 'US$ ' + amountFormat.format((feeAmount - commission(example, rate)) / 100),
+  });
   const columns = [t("Artista"), ...(manager ? [t("Comissão de")] : []), t("Valor recuperado / previsto"), t("Comissão"),
     t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(admin ? [t("Ações")] : [])];
   const rowCells = row => row.limited ? [
-    `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b>`, '—', '—', '—', '—',
+    `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`, '—', '—', '—', '—',
   ] : [
     `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [e(repName(row.rep))] : []), money(row.amount),
     `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`,
@@ -273,7 +281,10 @@ function wallet() {
     admin ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : manager ? t("Acompanhe os recebimentos e repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
     admin ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
       ${recoveryHint ? `<p id="recovery-entry-hint">${e(recoveryHint)}</p>` : ''}</div>` : '') +
-    (manager ? '' : `<aside class="commission-note">${icon('wallet')} <p><strong>${t("Como sua comissão funciona")}</strong>${commissionNote}</p></aside>`) +
+    (manager ? '' : `<aside class="commission-note">${icon('wallet')} <div><p><strong>${t("Como sua comissão funciona")}</strong>${e(commissionNote)}</p>
+      <p>${e(t("Exemplo: de {total} recuperados, a taxa da Handa é {fee}.", { total: 'US$ ' + amountFormat.format(example / 100), fee: 'US$ ' + amountFormat.format(feeAmount / 100) }))}</p>
+      <ul><li>${e(t("Lead trazido pelo Partner: {partner} para você, {handa} para a Handa.", splitExample(sourced)))}</li>
+      <li>${e(t("Lead indicado pela Handa: {partner} para você, {handa} para a Handa.", splitExample(supplied)))}</li></ul></div></aside>`) +
     (state.data.signedContracts?.length ? `<section class="panel signed-contracts"><div class="panel-heading"><h2>${t("Contratos assinados")}</h2></div>
       <ul class="due-list">${state.data.signedContracts.map(contract => `<li><span><strong>${e(contract.artist)}</strong><small>${signedLabel(state.data.user.name)}</small></span>
       ${contract.signed_at ? `<time>${date(contract.signed_at.slice(0, 10))}</time>` : ''}</li>`).join('')}</ul></section>` : '') +
@@ -420,10 +431,13 @@ function importPage() {
       ${summary(result)}${table(result)}</section>` : '');
 }
 
+const rateFields = [['handa_fee_pct', 'Taxa da Handa (%)'], ['partner_sourced_pct', 'Lead trazido pelo Partner (%)'], ['handa_supplied_pct', 'Lead indicado pela Handa (%)']];
+const originOptions = () => [['handa', t("Indicado pela Handa")], ['partner', t("Trazido pelo Partner")]];
+
 function settings() {
   return title(t("Administração"), t("Configurações"), t("Gerencie o percentual aplicado às novas comissões.")) +
     `<section class="panel settings"><h2>${t("Comissão dos representantes")}</h2><p>${t("O percentual incide sobre o valor recuperado para o artista, não sobre a taxa da Handa. Alterações não afetam os recebimentos já registrados.")}</p>
-      <form data-form="settings" novalidate><label class="field">${t("Percentual (%)")}<input name="rate" type="number" min="0" max="100" step="0.01" required value="${state.data.rate / 100}"></label>
+      <form data-form="settings" novalidate>${rateFields.map(([key, label]) => field(key, t(label), state.data[key] / 100, 'number', 'min="0" max="100" step="0.01" required')).join('')}
       <button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form>
     </section>`;
 }
@@ -520,6 +534,7 @@ function leadForm(lead = {}) {
     ${field('tracks', t("Número de faixas no catálogo"), lead.tracks, 'number', 'min="0" max="1000000" step="1"')}
     ${amountField('estimate', t("Estimativa da Handa (US$)"), lead.estimate)}
     ${field('source', t("Origem do lead"), lead.source, 'text', 'maxlength="250"')}
+    ${isAdmin() ? select('origin', t("Origem para comissão"), originOptions(), lead.origin ?? 'handa') : ''}
     ${canMove(lead) ? select('stage', t("Etapa"), stageOptions(lead), lead.stage || 'prospecting') : ''}
     ${select('tier', t("Tier"), [['', t("Não classificado")], ...tiers], lead.tier ?? '')}
     ${dateField('next_contact', t("Próximo contato"), lead.next_contact)}
@@ -565,6 +580,7 @@ async function showDetail(id) {
     [t("Atualizado em"), at(lead.updated)], [t("Plataformas / links"), linkList(lead.links)], [t("Notas"), e(lead.notes)]];
   if (lead.legacyStage) pairs.push([t("Etapa antes da migração"), e(lead.legacyStage)]);
   if (lead.tier) pairs.push([t("Tier"), tierBadge(lead.tier)]);
+  if (lead.origin) pairs.push([t("Origem para comissão"), e(Object.fromEntries(originOptions())[lead.origin])]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
@@ -574,6 +590,8 @@ async function showDetail(id) {
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
   </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: lead.signing_reason }))}</p>` : ''}
+  ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
+    <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
@@ -846,8 +864,14 @@ document.addEventListener('submit', async event => {
       dialog.close();
     }
     if (key === 'settings') {
-      if (!data.rate) throw new Error(t("Informe um percentual de 0 a 100."));
-      await api('settings', 'PATCH', { rate: Math.round(Number(data.rate) * 100) });
+      if (rateFields.some(([key]) => data[key] === '' || !Number.isFinite(Number(data[key])))) throw new Error(t("Informe um percentual de 0 a 100."));
+      await api('settings', 'PATCH', Object.fromEntries(rateFields.map(([key]) => [key, Math.round(Number(data[key]) * 100)])));
+    }
+    if (key === 'origin') {
+      await api('leads/' + id + '/origin', 'PATCH', data);
+      await refresh();
+      await showDetail(id);
+      return;
     }
     await refresh();
     toast(({ lead: t("Lead salvo."), note: t("Nota adicionada."), recovery: t("Recebimento salvo."), settings: t("Configuração salva."),
