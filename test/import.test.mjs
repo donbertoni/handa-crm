@@ -22,6 +22,14 @@ test('CSV limits stop at the first oversized row, column, cell or file', () => {
   assert.throws(() => parseCsv(Buffer.alloc(5 * 1024 * 1024 + 1)), { status: 413 });
 });
 
+test('duplicate names match across legal and stage name columns in either direction', () => {
+  const leads = [{ id: 1, name: 'Luísa Melo', artist: 'The River' }, { id: 2, name: 'Rita Ramos', artist: 'A Névoa' }];
+  assert.deepEqual(duplicateIds(leads, { name: 'a nevoa', artist: 'luisa-melo' }), [1, 2]);
+  assert.deepEqual(duplicateIds(leads, { name: 'the river' }), [1]);
+  assert.deepEqual(duplicateIds(leads, { artist: 'rita ramos' }), [2]);
+  assert.deepEqual(duplicateIds(leads, { name: '--', artist: '' }), []);
+});
+
 function xlsx(rows) {
   const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';

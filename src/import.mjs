@@ -185,9 +185,11 @@ export function importPayload(row, mapping, defaults, owners, locale) {
   return fields;
 }
 
-const artistKey = lead => normalizeSearch(lead.artist || lead.name || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const namesFor = lead => [lead.name, lead.artist].filter(Boolean)
+  .map(value => normalizeSearch(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).filter(Boolean);
 const emailKey = lead => (lead.email ?? '').trim().toLowerCase();
 export function duplicateIds(leads, candidate) {
-  const artist = artistKey(candidate), email = emailKey(candidate);
-  return leads.filter(lead => (artist && artistKey(lead) === artist) || (email && emailKey(lead) === email)).map(lead => lead.id);
+  const names = new Set(namesFor(candidate)), email = emailKey(candidate);
+  return leads.filter(lead => namesFor(lead).some(name => names.has(name)) ||
+    (email && emailKey(lead) === email)).map(lead => lead.id);
 }
