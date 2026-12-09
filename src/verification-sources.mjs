@@ -196,7 +196,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         if (kind === 'label' && subject.business_type !== 'label') return [];
         let id = linkedMusicBrainz(subject, kind);
         if (!id) {
-          const name = subject.artist || subject.name;
+          const name = subject.artist?.trim();
           const { country } = subject;
           if (!name || !/^[A-Z]{2}$/.test(country ?? '')) return [];
           const query = kind + ':"' + name.replace(/["\\]/g, ' ') + '" AND country:' + country;
