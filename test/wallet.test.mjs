@@ -50,6 +50,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.match(node('main').innerHTML, /Data não registrada/);
     assert.match(node('main').innerHTML, /Pendente · a receber/);
     assert.match(node('main').innerHTML, /Previsto · estimativa/);
+    await listeners.get('click')({ target: { closest: () => ({ classList: { contains: () => false }, dataset: { action: 'logout' } }) } });
+    assert.match(node('auth').innerHTML, /class="brand"><svg[^>]+aria-hidden="true"/);
   } finally {
     Map.groupBy = original;
     globalThis.fetch = originalFetch;

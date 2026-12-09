@@ -50,6 +50,12 @@ const paths = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/>',
 };
+const brandMark = `<svg width="40" height="40" viewBox="0 0 192 192" aria-hidden="true" focusable="false">
+  <rect width="192" height="192" rx="52" fill="#19573f"/>
+  <g fill="none" stroke="#80b5a0" stroke-width="2"><circle cx="96" cy="96" r="57"/><circle cx="96" cy="96" r="52"/></g>
+  <path d="M89 115V67l35-10v48" fill="none" stroke="#eafff2" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#eafff2"><ellipse cx="79" cy="117" rx="15" ry="10" transform="rotate(-22 79 117)"/><ellipse cx="114" cy="106" rx="15" ry="10" transform="rotate(-22 114 106)"/></g>
+</svg>`;
 const icon = key => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[key]}</svg>`;
 const options = (choices, current) => choices.map(([id, label]) =>
   `<option value="${e(id)}"${String(id) === String(current) ? ' selected' : ''}>${e(label)}</option>`).join('');
@@ -275,7 +281,7 @@ function showAuth(user = null, message = '') {
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
-  auth.innerHTML = `<section class="panel auth-card"><div class="brand"><img src="/icon-192.png" width="40" height="40" alt=""><span><b>Handa<span class="brand-dot">.</span></b><small>${t("CRM · América Latina")}</small></span></div>
+  auth.innerHTML = `<section class="panel auth-card"><div class="brand">${brandMark}<span><b>Handa<span class="brand-dot">.</span></b><small>${t("CRM · América Latina")}</small></span></div>
     <h1>${user ? t("Defina sua senha") : t("Entre no Handa CRM")}</h1>
     ${languagePicker()}
     <p>${user ? e(t("Olá, {name}. Troque a senha temporária para continuar.", { name: user.name })) : t("Use o e-mail e a senha da sua conta.")}</p>
