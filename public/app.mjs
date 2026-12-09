@@ -106,7 +106,7 @@ function dashboard() {
       <section class="panel"><div class="panel-heading"><div><h2>Leads por etapa</h2><p>Distribuição em todo o funil comercial.</p></div><button class="secondary" data-page="funnel">Ver funil ${icon('arrow')}</button></div>
       <div class="bars">${stages.map(([stage, label]) => {
         const total = leads.filter(l => l.stage === stage).length;
-        return `<div class="bar-row"><span><i class="dot stage-${stage}"></i>${label}</span><div class="bar"><div class="stage-${stage}" style="width:${total / count * 100}%"></div></div><b>${total}</b></div>`;
+        return `<div class="bar-row"><span><i class="dot stage-${stage}"></i>${label}</span><svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="stage-${stage}" width="${total / count * 100}" height="8"/></svg><b>${total}</b></div>`;
       }).join('')}</div></section>
       <section class="panel"><div class="panel-heading"><div><h2>Comissões da equipe</h2><p>Por representante e situação do pagamento.</p></div></div>
       <div class="rep-list">${reps.map(rep => {

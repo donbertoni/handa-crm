@@ -6,7 +6,14 @@ import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
 import { getRecoveries, legacyStageFor, openDb, viewLead } from './src/db.mjs';
 import { hasSignedContract, normalizeSearch, stages, statuses } from './src/domain.mjs';
-import { clientIp } from './src/request.mjs';
+import { clientIp, counters } from './src/request.mjs';
+
+const securityHeaders = {
+  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+};
 
 const publicFiles = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -49,12 +56,14 @@ function date(value, label) {
   return value;
 }
 
-async function body(req) {
+async function body(req, maxBytes) {
+  const tooLarge = () => new HttpError(413, 'O tamanho da solicitação excede o limite permitido.');
+  if (Number(req.headers['content-length']) > maxBytes) throw tooLarge();
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 64000) throw new HttpError(413, 'Dados muito extensos.');
+    if (size > maxBytes) throw tooLarge();
     chunks.push(chunk);
   }
   try {
@@ -239,14 +248,21 @@ function api(db, user, method, path, input) {
   missing();
 }
 
-export function createApp(db, { trustProxy = process.env.TRUST_PROXY === '1' } = {}) {
+export function createApp(db, {
+  trustProxy = process.env.TRUST_PROXY === '1',
+  maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
+} = {}) {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(db, trustProxy);
+  const apiRequests = counters(5 * 60 * 1000);
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
   return createServer(async (req, res) => {
+    for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
     const send = (status, data, cookie) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+        ...([413, 429].includes(status) ? { Connection: 'close' } : {}),
         ...(cookie ? { 'Set-Cookie': cookie } : {}) });
       res.end(JSON.stringify(data));
     };
@@ -254,13 +270,17 @@ export function createApp(db, { trustProxy = process.env.TRUST_PROXY === '1' } =
       const path = new URL(req.url, 'http://localhost').pathname;
       const { method } = req;
       if (path.startsWith('/api/')) {
+        const ip = clientIp(req, trustProxy);
+        if (apiRequests.count(ip, Date.now()) >= 300) {
+          throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
+        }
         const hasBody = ['POST', 'PATCH'].includes(method);
         if (hasBody && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
-        const input = hasBody ? await body(req) : {};
+        const input = hasBody ? await body(req, maxBodyBytes) : {};
         if (path === '/api/login' && method === 'POST') {
-          const result = await login(req, input, clientIp(req, trustProxy));
+          const result = await login(req, input, ip);
           return send(200, { user: result.user }, result.cookie);
         }
         const session = readSession(db, req);

@@ -31,6 +31,18 @@ O servidor escuta em `127.0.0.1` por padrão. Use `HOST=0.0.0.0` somente quando 
 
 Use `TRUST_PROXY=1` somente quando o acesso ao Node passar exclusivamente por um proxy confiável que acrescente o IP do cliente à direita em `X-Forwarded-For` e controle `X-Forwarded-Proto`. Caso contrário, o limite usa o IP da conexão e ignora esses cabeçalhos. O login limita a 5 tentativas por e-mail e IP e a 120 por IP em 15 minutos.
 
+A API limita cada IP a 300 solicitações por janela de 5 minutos. Corpos JSON acima de 100 KiB são rejeitados; use `MAX_BODY_BYTES` para mudar esse limite em bytes. Os limites são locais ao processo. Em produção, use um volume persistente e privado para o SQLite e aplique limites adicionais no proxy conforme necessário.
+
+## Backup do banco
+
+`node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.
+
+Exemplo de cron diário (ajuste os caminhos absolutos para o host):
+
+```cron
+0 3 * * * HANDA_DB=/srv/handa/data/handa.db BACKUP_DIR=/srv/handa/backups BACKUP_RETENTION=7 /usr/bin/node /srv/handa/app/scripts/backup.mjs
+```
+
 ## Importação privada de planilhas
 
 O importador usa Python e `pypdf`, além do Node.js 24. Execute apenas contra um banco privado autorizado:

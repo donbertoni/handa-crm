@@ -48,8 +48,6 @@ nav { display: grid; gap: 5px; }
 .demo strong, .demo small { display: block; }
 .demo small { margin-top: 4px; font-size: 11px; }
 .demo i, .eyebrow i { display: inline-block; flex: none; width: 7px; height: 7px; margin-top: 4px; border-radius: 50%; background: #32885f; }
-.footer-link { justify-self: start; font-size: 11px; color: var(--text-muted); margin-left: 10px; text-decoration: none; }
-.footer-link:hover { text-decoration: underline; }
 .topbar { background: var(--surface); border-bottom: 1px solid var(--border); min-height: 72px; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 11px clamp(16px, 3vw, 40px); }
 .breadcrumb { color: var(--text-muted); font-size: 13px; }
 .breadcrumb span { margin-inline: 7px; color: #839187; }
@@ -102,8 +100,8 @@ main { max-width: 1640px; margin-inline: auto; padding: clamp(23px, 3vw, 42px) c
 .bar-row { display: grid; align-items: center; grid-template-columns: minmax(130px, 48%) 1fr 18px; gap: 11px; font-size: 12px; }
 .bar-row > span { display: flex; align-items: center; gap: 8px; }
 .bar-row b { text-align: right; font-variant-numeric: tabular-nums; }
-.bar { background: #eff2ef; height: 8px; border-radius: 20px; overflow: hidden; }
-.bar > div { height: 100%; background: var(--stage-dot); border-radius: inherit; }
+.bar { display: block; width: 100%; background: #eff2ef; height: 8px; border-radius: 20px; overflow: hidden; }
+.bar rect { fill: var(--stage-dot); }
 .dot { width: 8px; height: 8px; display: inline-block; flex: none; background: var(--stage-dot); border-radius: 50%; }
 .stage-new { --stage-dot: #7292ac; --stage-bg: #e7f0f7; --stage-fg: #30556f; }
 .stage-contacted { --stage-dot: #7275af; --stage-bg: #edecfa; --stage-fg: #4b467b; }
@@ -237,7 +235,6 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
   .sidebar-bottom { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 0; gap: 4px; }
   .demo { padding: 4px; border: none; background: none; gap: 5px; }
   .demo small { display: none; }
-  .footer-link { margin-left: 0; }
   .topbar { min-height: 55px; justify-content: flex-end; }
   .breadcrumb { display: none; }
   .page-heading { margin-bottom: 18px; }
