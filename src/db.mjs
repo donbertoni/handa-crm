@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { audienceFields, canReview, commission, enrichmentFields, hasSignedContract, spreadsheetRankFromNotes } from './domain.mjs';
 import { icpLeadTypes } from './icp.mjs';
+import { onboardingSchema } from './onboarding.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -65,6 +66,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
+    db.exec(onboardingSchema('INTEGER'));
     migrateUsers(db);
     migrateLeads(db);
     const settingsColumns = new Set(db.prepare('PRAGMA table_info(settings)').all().map(column => column.name));

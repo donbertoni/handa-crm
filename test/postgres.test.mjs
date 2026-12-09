@@ -51,6 +51,11 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   const first = await call('login', { body: { email, password: initial } });
   await call('bootstrap', { cookie: first.cookie, status: 403 });
   const { cookie } = await call('change-password', { cookie: first.cookie, body: { password: 'senha definitiva da fixture' } });
+  await store.withConnection(async db => {
+    await db.prepare('UPDATE settings SET rate = rate WHERE id = 1').run();
+    const statuses = await Promise.all(Array.from({ length: 4 }, () => call('icp', { cookie })));
+    assert.ok(statuses.every(({ result }) => result.queued === 0));
+  }, true);
   const { result: user } = await call('users', { cookie, body: { role: 'partner', name: 'Rep teste', email: 'rep@example.test' }, status: 201 });
   const { result: lead } = await call('leads', { cookie, body: { name: 'Artista Postgres', rep: user.user.id, stage: 'signed', tier: 'A' }, status: 201 });
   const body = { lead: lead.id, amount: 999999999999, status: 'pending', recovered: '2024-02-01' };
@@ -88,7 +93,8 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   const data = await snapshot(db);
   data.leads[0].notes = 'Grupo / nicho: G3';
   const derived = { ...data, leads: [{ ...data.leads[0], spreadsheet_rank: 'G3' }] };
-  assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2 });
+  assert.deepEqual(await importSnapshot(store, data), { users: 1, settings: 1, leads: 1, activity: 0, recoveries: 0, icp_proposals: 2,
+    document_versions: 0, onboarding_invites: 0, onboarding_submissions: 0 });
   assert.deepEqual(await importSnapshot(store, data), { alreadyImported: true });
   const restored = await store.withConnection(snapshot);
   assert.equal(JSON.stringify(restored), JSON.stringify(derived));

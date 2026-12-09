@@ -5,7 +5,7 @@ import { dictionaries, errorCode, locales, preferredLocale, translate } from '..
 import { parseDateEntry, parseUSD, stages, statuses } from '../src/domain.mjs';
 
 test('interface e erros têm traduções em português, espanhol e inglês', async () => {
-  const app = await readFile(new URL('../public/app.mjs', import.meta.url), 'utf8');
+  const app = (await Promise.all(['app.mjs', 'onboarding.mjs'].map(file => readFile(new URL('../public/' + file, import.meta.url), 'utf8')))).join('\n');
   const required = [
     ...Array.from(app.matchAll(/\bt\("([^"]+)"(?:\)|,)/g), match => match[1]),
     ...[...stages, ...statuses].map(([, label]) => label),

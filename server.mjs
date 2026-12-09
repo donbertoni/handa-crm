@@ -10,7 +10,8 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, normali
 import { clientIp, counters } from './src/request.mjs';
 import { buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
-import { createGemini, initialWeights, learningSummary, scoringSignal } from './src/icp.mjs';
+import { assessment, createGemini, enoughEvidence, initialWeights, learningSummary, scoringResult, scoringSignal } from './src/icp.mjs';
+import { documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
@@ -22,6 +23,8 @@ const securityHeaders = {
 
 const publicFiles = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/onboarding': ['onboarding.html', 'text/html; charset=utf-8'],
+  '/onboarding.mjs': ['onboarding.mjs', 'text/javascript; charset=utf-8'],
   '/app.mjs': ['app.mjs', 'text/javascript; charset=utf-8'],
   '/domain.mjs': ['domain.mjs', 'text/javascript; charset=utf-8'],
   '/i18n.mjs': ['i18n.mjs', 'text/javascript; charset=utf-8'],
@@ -490,6 +493,7 @@ export function createApp(store, {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
   const login = createLogin(trustProxy);
   const apiRequests = counters(5 * 60 * 1000);
+  const inviteRequests = counters(5 * 60 * 1000);
   let sqliteQueue = Promise.resolve();
   function withDatabase(work, write) {
     if (store.withConnection) return store.withConnection(work, write);
@@ -502,8 +506,10 @@ export function createApp(store, {
     return row ? { version: row.id, weights: JSON.parse(row.weights) } : { version: 0, weights: initialWeights };
   };
   const pendingScores = new Set();
-  let scoring = false, activeScore = null, failedScores = 0, proposing = false;
+  let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
   const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
+  const evaluate = async (signals, weights) => enoughEvidence(signals)
+    ? scoringResult(await gemini.score(signals, weights), signals, weights) : { score: null, reasons: ['insufficient'] };
   function queueScores(ids) {
     if (!gemini || !ids.size) return;
     for (const id of ids) pendingScores.add(id);
@@ -521,7 +527,7 @@ export function createApp(store, {
             return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision, ...await currentWeights(db) } : null;
           });
           if (!data) continue;
-          const result = await gemini.score(data.signals, data.weights);
+          const result = await evaluate(data.signals, data.weights);
           await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
             icp_scored_at = ?, icp_pending_revision = NULL WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
             .run(result.score, JSON.stringify(result.reasons), gemini.model, data.version, timestamp(), id, data.revision), true);
@@ -532,6 +538,29 @@ export function createApp(store, {
     })().finally(() => { scoring = false; });
   }
   async function icpRoute(user, method, path, input) {
+    const explanation = path.match(/^\/api\/icp\/explain\/([1-9]\d*)$/);
+    if (method === 'GET' && explanation) {
+      const id = integer(Number(explanation[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
+      const lead = await withDatabase(db => db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
+      if (!lead || (!canReview(user.role) && lead.rep !== user.id)) missing();
+      if (!lead.icp_reasons) return [200, { unscored: true }];
+      return [200, { ...assessment(scoringSignal(viewLead(lead)), { score: lead.icp_score, reasons: JSON.parse(lead.icp_reasons) }),
+        version: lead.icp_version, stale: Boolean(lead.icp_pending_revision) }];
+    }
+    if (method === 'POST' && path === '/api/icp/assess') {
+      if (!gemini) throw new HttpError(503, 'A pontuação ICP não está disponível.');
+      if (assessing) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
+      assessing = true;
+      try {
+        const signals = scoringSignal(Object.fromEntries([
+          'genre', 'country', 'youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'us_potential',
+          'tracks', 'catalog_start_year', 'publishing_ownership', 'audience_growth',
+        ].map(field => [field, input[field]])));
+        const { weights, version } = await withDatabase(currentWeights);
+        const result = await evaluate(signals, weights).catch(() => { throw new HttpError(503, 'A pontuação ICP não está disponível.'); });
+        return [200, { ...assessment(signals, result), version }];
+      } finally { assessing = false; }
+    }
     if (!canReview(user.role)) forbid();
     if (method === 'GET' && path === '/api/icp') {
       return [200, await withDatabase(async db => ({
@@ -601,6 +630,7 @@ export function createApp(store, {
     : new URL('./dist/', import.meta.url);
   return createServer(async (req, res) => {
     let locale = preferredLocale(req.headers['accept-language']);
+    let operation;
     for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
     const send = (status, data, cookie) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Language': locale, 'Cache-Control': 'no-store',
@@ -630,6 +660,29 @@ export function createApp(store, {
           throw new HttpError(415, 'Envie os dados em formato JSON.');
         }
         const importing = path === '/api/leads/import' && method === 'POST';
+        const onboarding = path.match(/^\/api\/onboarding\/(open|prepare|submit)$/);
+        if (onboarding && method === 'POST') {
+          if (inviteRequests.count(ip, Date.now()) >= 25) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
+          const input = await body(req, onboarding[1] === 'submit' ? Math.ceil(maxDocumentBytes / 3) * 4 + 4096 : maxBodyBytes);
+          const work = db => publicOnboarding(db, onboarding[1], input, { ip, agent: String(req.headers['user-agent'] ?? '').slice(0, 250) });
+          return send(200, await withDatabase(db => onboarding[1] === 'open' ? work(db) : transaction(db, () => work(db)), onboarding[1] !== 'open'));
+        }
+        if (path === '/api/documents' || path.startsWith('/api/documents/')) {
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (method !== 'GET' && !canReview(session.user.role)) forbid();
+          const input = hasBody ? await body(req, path === '/api/documents/versions' ? Math.ceil(maxDocumentBytes / 3) * 4 + 4096 : maxBodyBytes) : {};
+          return send(200, await withDatabase(async db => {
+            const session = await readSession(db, req);
+            if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+            locale = session.user.locale ?? locale;
+            if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+            return method === 'GET' ? documentRoute(db, session.user, method, path, input)
+              : transaction(db, () => documentRoute(db, session.user, method, path, input));
+          }, method !== 'GET'));
+        }
         if (importing) {
           await withDatabase(async db => {
             const session = await readSession(db, req);
@@ -648,10 +701,12 @@ export function createApp(store, {
           return send(200, { user: result.user }, result.cookie);
         }
         if (path === '/api/icp' || path.startsWith('/api/icp/')) {
+          if (method === 'GET' && path === '/api/icp') operation = 'GET /api/icp: session';
           const session = await withDatabase(db => readSession(db, req));
           if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
           locale = session.user.locale ?? locale;
           if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (operation) operation = 'GET /api/icp: status';
           return send(...await icpRoute(session.user, method, path, input));
         }
         const scoreIds = new Set();
@@ -686,11 +741,12 @@ export function createApp(store, {
       }
       const file = publicFiles.get(path);
       if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
+      if (path === '/onboarding') res.setHeader('Content-Security-Policy', securityHeaders['Content-Security-Policy'] + '; frame-src blob:');
       const bytes = await readFile(typeof staticRoot === 'string' ? resolve(staticRoot, file[0]) : new URL(file[0], staticRoot));
       res.writeHead(200, { 'Content-Type': file[1], 'Content-Length': bytes.length });
       res.end(method === 'HEAD' ? undefined : bytes);
     } catch (error) {
-      if (!(error instanceof HttpError)) console.error('Falha interna:', error.code ?? error.name);
+      if (!(error instanceof HttpError)) console.error('Falha interna:', ...(operation ? [operation] : []), error.code ?? error.name);
       const key = error.messageKey ?? 'Não foi possível concluir a ação.';
       const values = error.field ? { field: translate(locale, error.field) } : {};
       send(error.status ?? 500, { error: translate(locale, key, values), code: errorCode(key), ...error.details });

@@ -39,6 +39,37 @@ export function scoringSignal(lead, year = new Date().getUTCFullYear()) {
   };
 }
 
+const minimumSignalGroups = 2;
+export const signalGroups = signals => ({
+  usAudience: signals.usListeners != null || signals.usShareBps != null || signals.usPotential != null,
+  streaming: signals.youtubeViews != null || signals.spotifyMonthlyListeners != null,
+  catalog: signals.catalogTracks != null || signals.catalogAgeYears != null,
+  ownership: signals.publishingOwnership != null,
+  growth: signals.audienceGrowth != null,
+});
+const strongSignals = signals => [
+  ...(signals.youtubeViews >= 10_000_000 || signals.spotifyMonthlyListeners >= 100_000 ? ['streaming'] : []),
+  ...(signals.usListeners >= 10_000 || signals.usShareBps >= 1500 ? ['usAudience'] : []),
+  ...(signals.catalogTracks >= 100 && signals.catalogAgeYears >= 3 ? ['catalog'] : []),
+];
+export function enoughEvidence(signals) {
+  return Object.values(signalGroups(signals)).filter(Boolean).length >= minimumSignalGroups || strongSignals(signals).length > 0;
+}
+export function scoringResult(result, signals, weights) {
+  if (result.reasons.includes('insufficient')) return { score: null, reasons: ['insufficient'] };
+  if (!signals || !weights) return result;
+  const strong = strongSignals(signals);
+  if (strong.length !== 1 || Object.values(signalGroups(signals)).filter(Boolean).length !== 1) return result;
+  const key = strong[0];
+  const partial = Math.round(weights[key] / 2);
+  return result.score < partial ? { score: partial, reasons: [key] } : result;
+}
+export function assessment(signals, result) {
+  const { score, reasons } = scoringResult(result);
+  return { score, reasons, verdict: score == null ? 'insufficient' : score >= 70 ? 'high' : score >= 50 ? 'medium' : 'low',
+    verify: Object.entries(signalGroups(signals)).filter(([, measured]) => !measured).map(([key]) => key) };
+}
+
 export function learningSummary(leads) {
   const metrics = {
     usAudience: s => s.usPotential === 'high' || s.usShareBps >= 1500 || s.usListeners >= 10000,
@@ -111,7 +142,7 @@ export function createGemini({ key, model = 'gemini-3.5-flash-lite', request = f
   return {
     model,
     async score(signals, weights) {
-      const result = await call('Rate 0–100 the fit for mechanical royalty recovery using the supplied weights. Favor US/international streaming, older and larger catalogs, songwriter-owned or independent publishing, and recent growth. Unknown signals are not zero; be conservative and do not invent facts. Return up to three reason codes for the strongest evidenced factors, or insufficient if the profile lacks evidence.', { signals, weights }, scoreSchema);
+      const result = await call('Rate 0–100 the fit for mechanical royalty recovery using the supplied weights. Favor US/international streaming, older and larger catalogs, songwriter-owned or independent publishing, and recent growth. Credit evidenced factors independently; never assume unknown factors are negative. A single strong measured signal earns nonzero partial credit on its own (for example, at least 10 million YouTube views indicates strong streaming and earns a share of the streaming weight even if every other factor is unknown). Do not infer US audience or ownership from streaming. Return up to three reason codes for the strongest evidenced factors, or insufficient only when the profile lacks usable evidence.', { signals, weights }, scoreSchema);
       if (safeNumber(result.score, 100) == null || !Array.isArray(result.reasons) || !result.reasons.length ||
         result.reasons.length > 3 || result.reasons.some(reason => !icpReasons.includes(reason))) throw new Error('Invalid Gemini score');
       return { score: result.score, reasons: [...new Set(result.reasons)] };

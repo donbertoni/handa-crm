@@ -132,10 +132,13 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     leads.push({ id: 10, name: 'Artista recém-enviado', rep: rep.id, stage: 'splits_confirmed', signing_status: 'pending',
       updated: '2026-03-10 12:00:00', signing_requested_at: '2026-03-10 12:00:00',
       icp_score: 76, icp_reasons: '["streaming","catalog"]' });
+    leads.unshift({ id: 11, name: 'Artista sem evidência', rep: rep.id, stage: 'prospecting',
+      updated: '2026-03-11 12:00:00', icp_score: 0, icp_reasons: '["insufficient"]' });
     await click({ page: 'approvals' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
     await click({ page: 'leads' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
+    assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*Artista sem evidência[\s\S]*Evidência insuficiente/);
     for (const [locale, label, reasons] of [
       ['en', 'ICP score', 'Streaming audience · Music catalog'],
       ['es', 'Puntuación ICP', 'Audiencia en plataformas · Catálogo musical'],
@@ -144,7 +147,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       await listeners.get('change')({ target: { dataset: { locale: '' }, value: locale } });
       assert.ok(node('main').innerHTML.includes(`title="${reasons}" aria-label="${label}: 76/100 · ${reasons}">76</span>`));
     }
-    leadDetail = { ...leads[0], stage: 'signed', commission_rep: rep.id };
+    await click({ page: 'funnel' });
+    assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*>76<\/span>/);
+    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id };
     await click({ action: 'edit', id: '10' });
     assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);
     assert.match(node('dialog').innerHTML, /A comissão continua com Nova representante/);

@@ -1,3 +1,15 @@
+.onboarding { width: min(61rem, calc(100% - 2rem)); margin: 2rem auto; padding: clamp(1rem, 4vw, 2rem); }
+.onboarding header, .document-section article { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; }
+.onboarding iframe { display: block; width: 100%; height: min(52vh, 26rem); border: 1px solid #d8ddd8; }
+.onboarding canvas { display: block; width: min(100%, 600px); height: auto; border: 1px solid #84958b; background: white; touch-action: none; margin-block: .75rem; }
+.onboarding form, .document-section form { display: grid; gap: .75rem; max-width: 48rem; margin-block: 1rem; }
+.onboarding section { margin-block: 1.25rem; }
+.onboarding label { display: grid; gap: .25rem; }
+.onboarding .check-line, .check-line { display: flex; align-items: center; gap: .5rem; }
+.check-line input { width: auto; }
+.document-section { padding: 1.25rem; margin-block: 1rem; }
+.document-section article { border-top: 1px solid #d8ddd8; padding-block: .75rem; }
+.document-hash { overflow-wrap: anywhere; }
 :root {
   --bg: #f7f8f5;
   --surface: #fff;
