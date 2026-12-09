@@ -432,6 +432,11 @@ function performanceColumns() {
 }
 function applyPerformance(result, filters = {}) {
   if (result.country !== state.performance?.country) state.performanceComparison = null;
+  else if (state.performanceComparison) {
+    const eligible = new Set(result.partners.map(row => row.id));
+    const selected = state.performanceComparison.filter(id => eligible.has(id));
+    state.performanceComparison = selected.length ? selected : null;
+  }
   state.performance = result;
   const { from, to } = filters;
   state.performanceFilters = Object.fromEntries(Object.entries({ from, to, country: result.country }).filter(([, value]) => value));

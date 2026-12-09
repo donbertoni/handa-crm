@@ -99,6 +99,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const leads = [];
   const markets = ['BR', 'MX'];
   const performanceRequests = [];
+  let selectedPartnerInBrazil = true;
   let leadDetail;
   let download;
   const node = id => {
@@ -143,6 +144,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
           flags: [{ 'pt-BR': 'Revisar promessas' }] }],
         '/api/performance?': { country: 'BR', partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
           { id: 7, name: 'Selecionado', stages: [], months: [] },
+          { id: 8, name: 'Não selecionado', stages: [], months: [] }] },
+        '/api/performance?country=BR': { country: 'BR', partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
+          ...(selectedPartnerInBrazil ? [{ id: 7, name: 'Selecionado', stages: [], months: [] }] : []),
           { id: 8, name: 'Não selecionado', stages: [], months: [] }] },
         '/api/performance?country=MX': { country: 'MX', partners: [{ id: 9, name: 'Partner MX', stages: [], months: [] }] },
         '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
@@ -235,6 +239,15 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     const performanceCsv = await (await originalFetch(download.url)).text();
     assert.match(performanceCsv, /"Nova representante"[\s\S]*"Selecionado"/);
     assert.doesNotMatch(performanceCsv, /Não selecionado/);
+    selectedPartnerInBrazil = false;
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /data-form="performance-compare"/);
+    assert.match(node('main').innerHTML, /<th scope="col">Nova representante<\/th>/);
+    assert.doesNotMatch(node('main').innerHTML, /value="7"/);
+    selectedPartnerInBrazil = true;
+    await click({ page: 'performance' });
+    assert.match(node('main').innerHTML, /value="7" > Selecionado/);
+    assert.doesNotMatch(node('main').innerHTML, /<th scope="col">Selecionado<\/th>/);
     const market = { querySelector: () => ({}), dataset: { form: 'performance-filters' }, values: { from: '', to: '', country: 'MX' } };
     await listeners.get('submit')({ target: { closest: () => market }, preventDefault() {} });
     assert.match(node('main').innerHTML, /<option value="MX" selected>México<\/option>/);
