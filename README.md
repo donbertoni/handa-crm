@@ -4,9 +4,10 @@ Protótipo em português para acompanhar leads de direitos musicais na América 
 
 ## Como executar
 
-Requisito: Node.js 24 LTS (inclui SQLite). Não há dependências externas.
+Requisito: Node.js 24 LTS (inclui SQLite). O pacote `pg` dá suporte ao PostgreSQL.
 
 ```sh
+npm ci
 npm run build
 npm test
 npm run start
