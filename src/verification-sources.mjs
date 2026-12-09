@@ -67,10 +67,15 @@ export function musicBrainzRightsTarget(subject, { publicOnly = false } = {}) {
   const id = linkedMusicBrainz(subject, kind);
   const stageName = subject.artist?.trim();
   const discovered = publicOnly && subject.discovery_payload ? JSON.parse(subject.discovery_payload) : null;
-  const isPublicStageName = stageName && (!publicOnly || normalized(stageName) !== normalized(subject.name) ||
-    (discovered && normalized(stageName) === normalized(discovered.artist ?? discovered.name)));
-  const name = (isPublicStageName ? stageName : '') ||
+  const isPublicStageName = stageName && (!publicOnly || normalized(stageName) !== normalized(subject.name));
+  let name = (isPublicStageName ? stageName : '') ||
     (kind === 'label' ? subject.name?.trim() : '');
+  if (discovered) {
+    const spelling = value => normalizeSearch(value ?? '').replace(/\s+/g, ' ');
+    const publicName = discovered.artist ?? discovered.name;
+    name = spelling(subject.artist) === spelling(publicName) && spelling(subject.name) === spelling(discovered.name)
+      ? publicName : '';
+  }
   if (!id && (!name || !/^[A-Z]{2}$/.test(subject.country ?? ''))) return null;
   return { kind, id, name, country: subject.country };
 }
