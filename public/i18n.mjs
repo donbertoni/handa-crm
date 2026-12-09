@@ -14,6 +14,12 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  'Alta': ['Alta', 'High'],
+  'Média': ['Media', 'Medium'],
+  'Baixa': ['Baja', 'Low'],
+  'Sem nota': ['Sin puntuación', 'Unscored'],
+  'Nota mínima': ['Puntuación mínima', 'Minimum score'],
+  'Confiança': ['Confianza', 'Confidence'],
   'Base idêntica ao PDF preparado': ['Base idéntica al PDF preparado', 'Base identical to the prepared PDF'],
   'Contém revisões posteriores.': ['Contiene revisiones posteriores.', 'Contains later revisions.'],
   'Confirme no validador do ITI que não há alterações após a assinatura.': ['Confirma en el validador del ITI que no hay cambios posteriores a la firma.', 'Confirm in the ITI validator that there are no changes after signing.'],

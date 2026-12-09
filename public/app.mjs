@@ -33,7 +33,8 @@ const e = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 const names = Object.fromEntries(stages);
-const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '' };
+const scoreFilters = { icpFilter: '', icpMinimum: '', icpSort: -1 };
+const state = { page: '', search: '', stage: '', rep: '', tier: '', rank: '', ...scoreFilters };
 let navigation = 0;
 
 const paths = {
@@ -171,8 +172,9 @@ function filters(board = false) {
     <select id="tier-filter" aria-label="${t("Filtrar por tier")}">${options([['', t("Todos os tiers")], ...tiers], state.tier)}</select>
     <select id="rank-filter" aria-label="${t("Classificação na planilha")}">${options([['', t("Todas as classificações da planilha")], ...spreadsheetRanks.map(rank => [rank, rank])], state.rank)}</select>
     ${isManager() ? `<select id="rep-filter" aria-label="${t("Filtrar por representante")}">${options([['', t("Todos os representantes")], ...repOptions()], state.rep)}</select>` : ''}
-    ${board ? '' : `<select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
-      ['80', '80–100'], ['50', '50–100'], ['insufficient', t("Evidência insuficiente")], ['unscored', t("Sem pontuação")]], state.icpFilter ?? '')}</select>`}
+    <select id="icp-filter" aria-label="${t("Filtrar por pontuação ICP")}">${options([['', t("Todas as pontuações")],
+      ...Object.entries(icpBands).map(([key, label]) => [key, t(label) + (icpRanges[key] ? ' · ' + icpRanges[key] : '')])], state.icpFilter)}</select>
+    <label class="icp-minimum">${t("Nota mínima")} <input id="icp-minimum" type="number" min="0" max="100" step="1" value="${e(state.icpMinimum)}"></label>
     <span id="result-count" class="muted">${artistCount(matching(board).length)}</span>
   </div>`;
 }
@@ -180,18 +182,23 @@ function filters(board = false) {
 const icpReasons = lead => JSON.parse(lead.icp_reasons ?? '[]');
 const insufficientIcp = lead => icpReasons(lead).includes('insufficient');
 const currentIcpScore = lead => lead.icp_pending_revision || insufficientIcp(lead) ? null : lead.icp_score;
+const icpBands = { high: 'Alta', medium: 'Média', low: 'Baixa', insufficient: 'Evidência insuficiente', unscored: 'Sem nota' };
+const icpRanges = { high: '70–100', medium: '40–69', low: '0–39' };
+const icpBand = lead => {
+  const score = currentIcpScore(lead);
+  return score == null ? insufficientIcp(lead) && !lead.icp_pending_revision ? 'insufficient' : 'unscored'
+    : score >= 70 ? 'high' : score >= 40 ? 'medium' : 'low';
+};
 
 function matching(board = false) {
   const query = normalizeSearch(state.search);
   const rows = state.data.leads.filter(l => (!query || [l.name, l.artist, l.country, l.email, l.phone, l.ipi, l.society].some(value => normalizeSearch(value).includes(query))) &&
     (board || !state.stage || l.stage === state.stage) && (!state.rep || String(l.rep) === state.rep) &&
     (!state.tier || l.tier === state.tier) && (!state.rank || l.spreadsheet_rank === state.rank) &&
-    (board || !state.icpFilter || (state.icpFilter === 'unscored' ? currentIcpScore(l) == null && !insufficientIcp(l) :
-      state.icpFilter === 'insufficient' ? insufficientIcp(l) :
-      currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpFilter))));
-  if (!board && state.icpSort) rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
-    state.icpSort * (currentIcpScore(a) - currentIcpScore(b)));
-  if (!board && !state.icpSort) rows.sort((a, b) => Number(insufficientIcp(a)) - Number(insufficientIcp(b)));
+    (!state.icpFilter || icpBand(l) === state.icpFilter) &&
+    (state.icpMinimum === '' || (currentIcpScore(l) != null && currentIcpScore(l) >= Number(state.icpMinimum))));
+  rows.sort((a, b) => (Number(currentIcpScore(a) == null) - Number(currentIcpScore(b) == null)) ||
+    (board ? -1 : state.icpSort) * (currentIcpScore(a) - currentIcpScore(b)));
   return rows;
 }
 
@@ -215,10 +222,11 @@ function leads() {
 function leadResults() {
   const rows = matching();
   if (!rows.length) return empty(t("Nenhum lead encontrado."));
-  return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th><th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
+  return `<div class="table-wrap"><table><thead><tr><th>${t("Artista")}</th>
   <th${state.icpSort ? ` aria-sort="${state.icpSort === -1 ? 'descending' : 'ascending'}"` : ''}><button class="text-button" data-action="icp-sort">${t("Pontuação ICP")}${state.icpSort ? state.icpSort === -1 ? ' ↓' : ' ↑' : ''}</button></th>
+  <th>${t("País")}</th><th>${t("Etapa")}</th>${isManager() ? `<th>${t("Representante")}</th>` : ''}
   <th>${t("Estimativa")}</th><th>${t("Atualizado em")}</th></tr></thead><tbody>
-  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${icpBadge(l)}</td><td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
+  ${rows.map(l => `<tr><td><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}<small>${e(l.artist && l.artist !== l.name ? l.name : l.email)}</small>${rankLabel(l)}</td><td>${icpBadge(l)}</td><td>${e(l.country || '—')}</td><td>${stageBadge(l.stage)}</td>${isManager() ? `<td>${e(repName(l.rep))}</td>` : ''}<td>${money(l.estimate)}</td><td>${date(l.updated.slice(0, 10))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -244,7 +252,7 @@ function boardResults() {
     const items = rows.filter(l => l.stage === stage);
     return `<section class="lane"><h2><i class="dot stage-${stage}"></i>${t(label)}<span>${items.length}</span></h2>
       ${items.map(l => `<article class="lead-card"><button class="text-button row-title" data-action="detail" data-id="${l.id}">${e(l.artist || l.name)}</button>${tierBadge(l.tier)}
-        ${rankLabel(l)}${signingBadge(l)}${l.icp_reasons || l.icp_score != null ? icpBadge(l) : ''}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
+        ${rankLabel(l)}${signingBadge(l)}${icpBadge(l)}<small>${e([l.country, l.genre].filter(Boolean).join(' · ') || t("Sem detalhes"))}</small><strong>${money(l.estimate)}</strong>
         ${canMove(l) ? `<select aria-label="${e(t("Mover {name} para outra etapa", { name: l.artist || l.name }))}" data-move="${l.id}">${options([['', t("Mover para…")], ...stageOptions(l).filter(([id]) => id !== stage)], '')}</select>` : ''}
         ${signingButton(l)}</article>`).join('') || empty(t("Sem leads"))}
     </section>`;
@@ -455,16 +463,30 @@ const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos 
   ['independent', t("Editora independente")], ['major', t("Grande editora")]];
 const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda")], ['stable', t("Estável")], ['growing', t("Em crescimento")]];
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
-  ownership: 'Titularidade editorial', growth: 'Crescimento recente', insufficient: 'Dados insuficientes' };
+  ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes' };
 const icpReasonText = lead => icpReasons(lead).map(reason => t(icpLabels[reason])).join(' · ');
+const icpEvidenceFields = {
+  youtubeViews: 'Visualizações no YouTube', spotifyMonthlyListeners: 'Ouvintes mensais no Spotify',
+  usListeners: 'Ouvintes nos EUA', usShareBps: 'Parcela do público nos EUA (%)', usPotential: 'Potencial nos EUA',
+  catalogTracks: 'Número de faixas no catálogo', catalogAgeYears: 'Ano do primeiro lançamento',
+  publishingOwnership: 'Titularidade editorial', audienceGrowth: 'Crescimento recente', tier: 'Tier',
+  spreadsheetRank: 'Classificação na planilha',
+};
+function icpEvidenceText(evidence) {
+  if (!evidence) return [];
+  const confidence = t("Confiança") + ': ' + t(icpBands[evidence.confidence]) + ' (' + evidence.coverage + '%)';
+  return [confidence, ...(evidence.missing.length ? [t("O que verificar") + ': ' +
+    evidence.missing.map(key => t(icpEvidenceFields[key])).join(', ')] : [])];
+}
 
 function icpBadge(lead) {
-  if (insufficientIcp(lead)) return `<span class="pill stage-verified">${t("Evidência insuficiente")}</span>` +
-    (lead.icp_pending_revision ? `<small>${t("Pontuação desatualizada")}</small>` : '');
-  if (lead.icp_score == null) return '—';
-  const reasons = icpReasonText(lead);
-  const label = `${t("Pontuação ICP")}: ${lead.icp_score}/100${reasons ? ' · ' + reasons : ''}`;
-  return `<span class="pill" role="group" tabindex="0"${reasons ? ` title="${e(reasons)}"` : ''} aria-label="${e(label)}">${lead.icp_score}</span>` +
+  const band = icpBand(lead);
+  const score = lead.icp_pending_revision && !insufficientIcp(lead) ? lead.icp_score : currentIcpScore(lead);
+  const text = lead.icp_pending_revision ? (score != null ? `${score}/100` : t("Sem nota"))
+    : (score != null ? `${score}/100 · ` : '') + t(icpBands[band]);
+  const tooltip = [icpReasonText(lead), ...icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'))].filter(Boolean).join(' · ');
+  const label = [`${t("Pontuação ICP")}: ${text}`, tooltip].filter(Boolean).join(' · ');
+  return `<span class="pill icp-${band}" role="group" tabindex="0"${tooltip ? ` title="${e(tooltip)}"` : ''} aria-label="${e(label)}">${e(text)}</span>` +
     (lead.icp_pending_revision ? `<small>${t("Pontuação desatualizada")}</small>` : '');
 }
 
@@ -474,6 +496,7 @@ function prospectingAssistant() {
   return `<details class="panel document-section" ${state.prospectResult ? 'open' : ''}><summary><strong>${t("Assistente de prospecção Gemini")}</strong></summary>
     <p>${t("Avalie um artista por sinais públicos. Não informe nomes, contatos, links ou contratos.")}</p>
     <form data-form="prospect"><div class="form-grid">
+      ${select('tier', t("Tier"), [['', t("Não definido")], ...tiers], draft.tier ?? '')}
       ${field('genre', t("Gênero musical"), draft.genre, 'text', 'maxlength="60"')}
       ${field('country', t("País"), draft.country, 'text', 'maxlength="60"')}
       ${audienceFields.map(([key, label]) => field(key, t(label), draft[key], 'number', key === 'us_share_bps' ? 'min="0" max="100" step="0.01"' : 'min="0" step="1"')).join('')}
@@ -493,7 +516,7 @@ function assessmentResult(result) {
   return `<p><strong>${result.score == null ? '' : result.score + '/100 · '}${t(verdict[result.verdict])}</strong>
     ${result.stale ? `<small> · ${t("Pontuação desatualizada")}</small>` : ''}</p>
     <p>${result.reasons.map(reason => t(icpLabels[reason])).join(' · ')}</p>
-    ${result.verify.length ? `<p><strong>${t("O que verificar")}</strong>: ${result.verify.map(key => t(icpLabels[key])).join(' · ')}</p>` : ''}`;
+    ${icpEvidenceText(result.evidence).map(line => `<p>${e(line)}</p>`).join('')}`;
 }
 
 async function loadIcp() { state.icp = await api('icp'); }
@@ -586,7 +609,7 @@ function showAuth(user = null, message = '') {
   navigation++;
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', rank: '',
-    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, icpFilter: '', icpSort: 0, documents: null,
+    report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
     prospectDraft: null, prospectResult: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
@@ -754,12 +777,9 @@ async function showDetail(id) {
   if (lead.us_potential) pairs.push([t("Potencial nos EUA"), e(Object.fromEntries(usPotentialOptions())[lead.us_potential])]);
   if (lead.us_audience) pairs.push([t("Sinais de público nos EUA"), e(lead.us_audience)]);
   if (lead.enrichment_sources) pairs.push([t("Links das fontes"), linkList(lead.enrichment_sources)]);
-  if (insufficientIcp(lead)) {
-    pairs.push([t("Pontuação ICP"), icpBadge(lead)]);
-  } else if (lead.icp_score != null) {
-    const labels = icpReasonText(lead);
-    pairs.push([t("Pontuação ICP"), `${lead.icp_score}/100 · ${e(labels)}<br><small>${e(lead.icp_model)} · v${lead.icp_version}${lead.icp_pending_revision ? ' · ' + t("Pontuação desatualizada") : ''}</small>`]);
-  }
+  const evidence = icpEvidenceText(JSON.parse(lead.icp_evidence ?? 'null'));
+  pairs.push([t("Pontuação ICP"), [icpBadge(lead), e(icpReasonText(lead)), ...evidence.map(e),
+    lead.icp_model ? `<small>${e(lead.icp_model)} · v${e(lead.icp_version)}</small>` : ''].filter(Boolean).join('<br>')]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
@@ -810,8 +830,9 @@ document.addEventListener('input', event => {
     }
     return;
   }
-  if (event.target.id !== 'search') return;
-  state.search = event.target.value;
+  if (event.target.id === 'search') state.search = event.target.value;
+  else if (event.target.id === 'icp-minimum') state.icpMinimum = event.target.value;
+  else return;
   refreshResults();
 });
 
