@@ -74,6 +74,45 @@ test('rights backfill preview uses public terms and saved MBIDs without changing
   assert.deepEqual(state()[0], before[0]);
 });
 
+test('rights backfill accepts a same-name stage name only from the approved discovery snapshot', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const insert = db.prepare(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment)
+    VALUES (?, ?, '', '', 'BR', '', '', '', '', ?, 1, '', 'new', 'b2c')`);
+  insert.run('Public Stage', 'Public Stage', 'BDR');
+  insert.run('Private Manual', 'Private Manual', 'BDR');
+  insert.run('Private Edited', 'Private Edited', 'BDR');
+  insert.run('Private Imported', 'Private Imported', 'Import');
+  const day = '2026-01-01';
+  const now = () => Date.parse(day);
+  db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+    VALUES ('discovery', ?, 'BR', ?, 'completed')`).run(day, day);
+  const approve = db.prepare(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, status, lead, created)
+    VALUES (?, ?, 'BR', ?, '{}', 'approved', ?, ?)`);
+  approve.run('public', 'discovery', JSON.stringify({ name: 'Public Stage', artist: 'Public Stage' }), 1, day);
+  approve.run('edited', 'discovery', JSON.stringify({ name: 'Old Public Stage', artist: 'Old Public Stage' }), 3, day);
+  approve.run('uploaded', 'manual-upload', JSON.stringify({ name: 'Private Imported', artist: 'Private Imported' }), 4, day);
+  const queries = [];
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, now,
+    wait: async () => {}, request: async raw => {
+      const query = new URL(raw).searchParams.get('query');
+      if (!query) return Response.json({ ipis: [] });
+      queries.push(query);
+      return Response.json({ artists: [{ country: 'BR', name: 'Public Stage', id }] });
+    },
+  });
+  const read = fn => fn(db);
+  const summary = await previewRights(read, adapters.musicbrainz, now);
+  assert.equal(summary.skippedNoPublicTerm, 3);
+  assert.equal(summary.ipiNotFound, 1);
+  const agent = createVerification({ adapters, read, write: read, now });
+  assert.equal(await agent.backfillLeadRights(1), true);
+  for (const id of [2, 3, 4]) assert.equal(await agent.backfillLeadRights(id), false);
+  assert.deepEqual(queries, Array(2).fill('artist:"Public Stage" AND country:BR'));
+});
+
 test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
