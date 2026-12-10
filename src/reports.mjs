@@ -100,6 +100,29 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
   return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)), recoveries: receipts };
 }
 
+export function buildPartnerPerformance(leads, activity, contacts, owner, today = saoPauloDay()) {
+  const { conversion, partners } = buildReport({ leads, activity, recoveries: [], partners: [{ id: owner }] },
+    { partner: owner, today });
+  const date = new Date(today + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+  const starts = { day: today, week: date.toISOString().slice(0, 10), month: today.slice(0, 7) + '-01',
+    semester: today.slice(0, 4) + (today.slice(5, 7) < '07' ? '-01-01' : '-07-01') };
+  const contacted = Object.fromEntries(Object.keys(starts).map(period => [period, new Set()]));
+  const counts = new Map();
+  for (const contact of contacts) {
+    const at = day(contact.at);
+    if (!at || at > today) continue;
+    counts.set(contact.lead, (counts.get(contact.lead) ?? 0) + 1);
+    for (const [period, start] of Object.entries(starts)) if (at >= start) contacted[period].add(contact.lead);
+  }
+  return {
+    conversion: conversion.filter(row => row.advanced != null).map(({ stage, entered, advanced, conversion }) => ({ stage, entered, advanced, conversion })),
+    closing: partners[0].conversion,
+    contacted: Object.fromEntries(Object.entries(contacted).map(([period, ids]) => [period, ids.size])),
+    leads: leads.map(lead => ({ id: lead.id, name: lead.artist || lead.name, contacts: counts.get(lead.id) ?? 0 })),
+  };
+}
+
 export function buildPerformance(data, filters) {
   const months = new Map();
   const month = value => day(value)?.slice(0, 7);

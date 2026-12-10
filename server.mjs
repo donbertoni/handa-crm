@@ -8,7 +8,7 @@ import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout
 import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
 import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMarkets, marketCode, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
-import { buildPerformance, buildReport } from './src/reports.mjs';
+import { buildPartnerPerformance, buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { importedArtistEvent } from './src/import-provenance.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
@@ -348,6 +348,20 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       ...((reviewer && (!scope || scope === 'dashboard') || manager && scope === 'settings') ? { agentGoals: await dailyAgentGoals(db) } : {}),
       ...await rates(),
     };
+  }
+  if (is('GET', 'partner/performance')) {
+    if (user.role !== 'partner') forbid();
+    const leads = await db.prepare('SELECT id, name, artist, stage, workflow_stage, created, rep FROM leads WHERE rep = ? AND is_demo = 0 ORDER BY artist, name, id').all(user.id);
+    const activity = await db.prepare(`SELECT a.lead, a.body, a.event, a.from_stage, a.to_stage, a.at, a.partner_id
+      FROM activity a JOIN leads l ON l.id = a.lead WHERE l.rep = ? AND l.is_demo = 0
+        AND (a.partner_id = l.rep OR (a.partner_id IS NULL AND a.author = l.rep)) AND (a.to_stage IS NOT NULL OR a.event IS NULL)
+      ORDER BY a.at, a.id`).all(user.id);
+    const contacts = await db.prepare(`SELECT a.lead, a.at FROM activity a JOIN leads l ON l.id = a.lead
+      WHERE l.rep = ? AND l.is_demo = 0 AND a.author = l.rep AND a.event = 'contact'
+      UNION ALL
+      SELECT d.lead, d.sent_at AS at FROM sdr_drafts d JOIN leads l ON l.id = d.lead
+      WHERE l.rep = ? AND l.is_demo = 0 AND d.sent_by = l.rep AND d.sent_at IS NOT NULL`).all(user.id, user.id);
+    return buildPartnerPerformance(leads, activity, contacts, user.id);
   }
   if (is('GET', 'reports') || is('GET', 'performance')) {
     const performance = is('GET', 'performance');

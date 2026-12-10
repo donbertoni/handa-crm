@@ -25,6 +25,10 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
     FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
     async fetch(path, options) {
       requests.push(path);
+      if (path === '/api/partner/performance') return Response.json({
+        conversion: [{ stage: 'prospecting', entered: 2, advanced: 1, conversion: 0.5 }], closing: 0.5,
+        contacted: { day: 1, week: 2, month: 3, semester: 4 }, leads: [{ name: 'Own Lead Fixture', contacts: 3 }],
+      });
       if (path === '/api/sdr/queue') return Response.json([{ lead: 1, name: 'Draft Fixture', kind: 'first_contact', status: 'draft' }]);
       if (path.startsWith('/api/bdr?')) {
         const segment = new URL(path, 'https://example.test').searchParams.get('segment');
@@ -122,7 +126,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   for (const [role, locale, expected, label, landing] of [
     ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
       'wallet', 'reports', 'performance', 'users', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],
-    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'documents'], 'Agente BDR', 'Meu funil'],
+    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'performance', 'documents'], 'Agente BDR', 'Meu funil'],
   ]) {
     Object.assign(user, { role, locale });
     await submit('login', {});
@@ -132,4 +136,11 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
     if (role === 'gestor') assert.match(html(), /Draft Fixture/);
     assert.doesNotMatch(html(), /data-form="bdr-ingest"/);
   }
+  await click({ page: 'performance' });
+  assert.ok(requests.includes('/api/partner/performance'));
+  assert.ok(!requests.some(path => path.startsWith('/api/performance?')));
+  assert.match(html(), /Conversão em contrato<\/h2><p>50%/);
+  assert.match(html(), /Semana atual<\/th><td>2<\/td>/);
+  assert.match(html(), /Own Lead Fixture<\/th><td>3<\/td>/);
+  assert.doesNotMatch(html(), /data-form="performance-compare"|data-form="performance-filters"/);
 });

@@ -846,6 +846,44 @@ test('public contacts check robots, spend per fetch, and keep only labeled profe
   assert.equal(units, 2);
 });
 
+test('Partner Performance returns only owned leads and contacts logged by that Partner', async t => {
+  const { db, request, admin, gestor, first, second } = await setup(t);
+  const make = (cookie, name) => request('leads', cookie, 201, { name, country: 'BR' });
+  const own = await make(first, 'Own signed');
+  const open = await make(first, 'Own open');
+  const other = await make(second, 'Other Partner lead');
+  const demo = await make(first, 'Demo lead');
+  db.prepare('UPDATE leads SET is_demo = 1 WHERE id = ?').run(demo.id);
+  const owner = db.prepare('SELECT rep FROM leads WHERE id = ?').get(own.id).rep;
+  const otherOwner = db.prepare('SELECT rep FROM leads WHERE id = ?').get(other.id).rep;
+  const contact = (lead, cookie, contacted = true) => request('leads/' + lead.id + '/activity', cookie, 201, { note: 'Logged entry', contacted });
+  await contact(own, first);
+  await contact(own, first, false);
+  await contact(open, admin);
+  await contact(other, second);
+  db.prepare("UPDATE leads SET stage = 'signed', workflow_stage = 'signed' WHERE id = ?").run(own.id);
+  const stage = db.prepare("INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id) VALUES (?, 1, '', 'stage', ?, ?, ?)");
+  stage.run(own.id, 'prospecting', 'verified', owner);
+  stage.run(own.id, 'verified', 'signed', owner);
+  stage.run(open.id, 'prospecting', 'verified', otherOwner);
+  const sent = db.prepare(`INSERT INTO sdr_drafts (id, lead, kind, status, language, subject, body, instruction_version, created_at, sent_at, sent_by)
+    VALUES (?, ?, 'first_contact', 'sent', 'pt-BR', '', '', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)`);
+  sent.run('own-send', own.id, owner);
+  sent.run('other-send', open.id, otherOwner);
+  const result = await request('partner/performance?partner=' + otherOwner, first, 200);
+  assert.deepEqual(result.leads, [{ id: open.id, name: 'Own open', contacts: 0 }, { id: own.id, name: 'Own signed', contacts: 2 }]);
+  assert.equal(result.closing, 0.5);
+  assert.deepEqual(result.conversion.slice(0, 2), [
+    { stage: 'prospecting', entered: 2, advanced: 1, conversion: 0.5 },
+    { stage: 'verified', entered: 1, advanced: 1, conversion: 1 },
+  ]);
+  assert.deepEqual(result.contacted, { day: 1, week: 1, month: 1, semester: 1 });
+  assert.deepEqual((await request('partner/performance', second, 200)).leads, [{ id: other.id, name: 'Other Partner lead', contacts: 1 }]);
+  await request('partner/performance', null, 401);
+  await request('partner/performance', admin, 403);
+  await request('partner/performance', gestor, 403);
+});
+
 test('Performance is staff-only and compares Partners in one enabled market', async t => {
   const { request, admin, gestor, first, second } = await setup(t);
   await request('leads', first, 201, { name: 'Brazil test', country: 'BR' });

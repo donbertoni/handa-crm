@@ -118,7 +118,8 @@ function pageGroups() {
     ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários']]],
     ['Ajuda', [['documents', 'Documentação']]],
     [null, [['settings', 'Configurações']]],
-  ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'], ['documents', 'Documentação']]]];
+  ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'],
+    ['performance', 'Performance'], ['documents', 'Documentação']]]];
 }
 
 const pages = () => pageGroups().flatMap(([, tabs]) => tabs);
@@ -595,6 +596,7 @@ function applyPerformance(result, filters = {}) {
   state.performanceFilters = Object.fromEntries(Object.entries({ from, to, segment, country: result.country }).filter(([, value]) => value));
 }
 function performance() {
+  if (!isManager()) return partnerPerformance();
   const { country, partners } = state.performance;
   const f = state.performanceFilters ?? {};
   const { comparison, selected } = performanceColumns();
@@ -622,6 +624,21 @@ function performance() {
       <div class="table-wrap" tabindex="0"><table><thead><tr>${['Partner', 'Mês', 'Leads', 'Contratos assinados', 'Valor recuperado (US$)', 'Comissão (US$)'].map(label => `<th>${t(label)}</th>`).join('')}</tr></thead>
       <tbody>${selected.flatMap(row => row.months.map(month => `<tr><td>${e(row.name)}</td><td>${e(month.month)}</td>
         <td>${e(month.leads)}</td><td>${e(month.contracts)}</td><td>${money(month.recovered)}</td><td>${money(month.commission)}</td></tr>`)).join('')}</tbody></table></div></section>`;
+}
+
+function partnerPerformance() {
+  const { conversion, closing, contacted, leads } = state.performance;
+  const table = (heading, columns, rows) => `<section class="panel document-section"><h2>${t(heading)}</h2>
+    <div class="table-wrap"><table><thead><tr>${columns.map(label => `<th scope="col">${t(label)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(([label, ...cells]) => `<tr><th scope="row">${e(label)}</th>${cells.map(cell => `<td>${e(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    ${rows.length ? '' : empty(t("Nenhum lead encontrado."))}</section>`;
+  return title(t("Área de trabalho"), t("Performance"), t("Acompanhe a conversão e os contatos dos seus próprios leads.")) +
+    `<section class="panel document-section"><h2>${t("Conversão em contrato")}</h2><p>${performanceValue(closing, 'percent')}</p></section>` +
+    table("Conversão por etapa", ["Etapa", "Entraram", "Avançaram", "Conversão"], conversion.map(row =>
+      [t(names[row.stage]), number.format(row.entered), number.format(row.advanced), performanceValue(row.conversion, 'percent')])) +
+    table("Leads contatados", ["Período", "Leads"], [["Hoje", 'day'], ["Semana atual", 'week'], ["Mês atual", 'month'], ["Semestre atual", 'semester']]
+      .map(([label, period]) => [t(label), number.format(contacted[period])])) +
+    table("Contatos por lead", ["Lead", "Contatos registrados"], leads.map(lead => [lead.name, number.format(lead.contacts)]));
 }
 
 function downloadCsv(filename, rows) {
@@ -1422,7 +1439,7 @@ document.addEventListener('click', async event => {
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
         page === 'icp' ? api('icp') : null,
         page === 'documents' ? api('documents') : null,
-        page === 'performance' ? api('performance?' + new URLSearchParams(state.performanceFilters ?? {})) : null,
+        page === 'performance' ? api(isManager() ? 'performance?' + new URLSearchParams(state.performanceFilters ?? {}) : 'partner/performance') : null,
         page === 'alerts' ? api('alerts') : null,
         page === 'settings' && isAdmin() ? api('fireflies/settings') : null,
         page === 'settings' && isAdmin() ? api('agent-instructions') : null,
@@ -1442,7 +1459,10 @@ document.addEventListener('click', async event => {
       if (report) state.report = report;
       if (icp) state.icp = icp;
       if (docs) state.documents = docs;
-      if (perf) applyPerformance(perf, state.performanceFilters);
+      if (perf) {
+        if (isManager()) applyPerformance(perf, state.performanceFilters);
+        else state.performance = perf;
+      }
       if (alertData) state.alerts = alertData;
       if (fireflies) state.fireflies = fireflies;
       if (instructions) state.instructions = instructions;
