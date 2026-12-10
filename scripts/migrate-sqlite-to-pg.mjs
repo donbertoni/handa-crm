@@ -36,7 +36,7 @@ export const tables = {
   ...sdrTables,
   bdr_discovery_config: ['id', 'daily_cap'],
   agent_daily_goals: ['id', 'bdr_target', 'sdr_target'],
-  bdr_discovery_runs: ['id', 'day', 'country', 'started', 'finished', 'status', 'found', 'duplicate', 'below_threshold', 'queued', 'issues', 'explanation_pending'],
+  bdr_discovery_runs: ['id', 'day', 'country', 'started', 'finished', 'status', 'found', 'duplicate', 'below_threshold', 'queued', 'issues', 'explanation_pending', 'retry_count'],
   bdr_discovery_pending: ['country', 'identity', 'payload', 'evidence', 'created'],
 };
 
@@ -48,7 +48,7 @@ const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboardin
 const addedFields = new Set(['locale', 'market', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
   ['agent_sources.chat_used', 0], ['agent_sources.discovery_used', 0], ['bdr_chats.quota_day', null], ['bdr_chats.quota_used', 0],
-  ['bdr_discovery_runs.explanation_pending', 0],
+  ['bdr_discovery_runs.explanation_pending', 0], ['bdr_discovery_runs.retry_count', 0],
   ['settings.enabled_markets', null],
   ['document_versions.activated_at', null],
   ['onboarding_invites.gov_pdf', null],

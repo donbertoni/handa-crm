@@ -55,6 +55,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
   async function config(db) {
     return db.prepare('SELECT sdr_followup_days FROM settings WHERE id = 1').get();
   }
+  const dailyTarget = async db => (await db.prepare('SELECT sdr_target FROM agent_daily_goals WHERE id = 1').get())?.sdr_target ?? 10;
+  const dayStart = () => new Date(now()).toISOString().slice(0, 10) + 'T00:00:00.000Z';
   async function getLead(db, id, partner = null) {
     const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
     if (!lead || (partner != null && lead.rep !== partner)) bad('Lead não encontrado.', 404);
@@ -217,6 +219,14 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       let destination = null;
       if (action === 'approve') {
         if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');
+        if (!lead.is_demo) {
+          const since = dayStart();
+          const { total, same_lead } = await db.prepare(`SELECT COUNT(DISTINCT d.lead) AS total,
+            MAX(CASE WHEN d.lead = ? THEN 1 ELSE 0 END) AS same_lead
+            FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft JOIN leads l ON l.id = d.lead
+            WHERE l.is_demo = 0 AND e.event = 'approve' AND e.at >= ?`).get(lead.id, since);
+          if (!same_lead && Number(total) >= await dailyTarget(db)) bad('Cota diária esgotada.', 429);
+        }
         if (input.channel !== 'copy') {
           const confirmed = await confirmedContacts(db, lead.id);
           destination = destinations(lead, confirmed, input.channel)[0] ?? null;
@@ -239,9 +249,13 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     try {
       const due = await read(async db => {
         const { sdr_followup_days: days } = await config(db);
+        const { total } = await db.prepare(`SELECT COUNT(*) AS total FROM sdr_drafts
+          WHERE kind = 'follow_up' AND created_by IS NULL AND created_at >= ?`).get(dayStart());
+        const remaining = Math.min(5, await dailyTarget(db) - Number(total));
+        if (remaining <= 0) return [];
         return db.prepare(`SELECT d.id, d.lead FROM sdr_drafts d WHERE d.status = 'sent' AND d.kind = 'first_contact' AND d.sent_at <= ?
           AND NOT EXISTS (SELECT 1 FROM sdr_drafts n WHERE n.lead = d.lead AND (n.kind = 'reply' OR (n.parent = d.id AND n.kind = 'follow_up')))
-          ORDER BY d.sent_at LIMIT 5`).all(new Date(now() - days * 86400000).toISOString());
+          ORDER BY d.sent_at LIMIT ?`).all(new Date(now() - days * 86400000).toISOString(), remaining);
       });
       for (const item of due) {
         try { await draft(item.lead, 'follow_up', item.id, null, null); } catch (error) {

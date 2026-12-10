@@ -321,6 +321,66 @@ test('daily discovery studies providers before promoting only verified high-fit 
   assert.equal(sources.length, 12);
 });
 
+test('failed discovery retries stored candidates once after backoff and still respects the daily cap', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const hour = 3600000;
+  let clock = Date.UTC(2026, 0, 1, 8), modelReady = false, searches = 0, evaluations = 0;
+  const pending = db.prepare(`INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
+    VALUES ('BR', ?, ?, '[]', '2026-01-01')`);
+  for (const name of ['Pending artist A', 'Pending artist B', 'Pending artist C']) {
+    pending.run(name.toLowerCase(), JSON.stringify({ name, country: 'BR', youtube_views: 2000000000 }));
+  }
+  const read = fn => fn(db), write = read;
+  const args = { read, write, now: () => clock,
+    adapters: { youtube: { async discover() { searches++; return []; } } },
+    verification: { activeSources: async () => ['youtube'] },
+    enabledMarkets: async () => ['BR'],
+    currentWeights: () => ({ version: 0, weights: initialWeights }),
+    evaluate: async (signals, weights) => {
+      evaluations++;
+      if (!modelReady) throw new Error('Gemini HTTP 429');
+      return { ...scoringResult(signals, weights), model: 'gemini-fixture' };
+    },
+  };
+  const agent = createBdrDiscovery(args);
+  await agent.configure(2);
+  assert.equal(await agent.tick(), true);
+  const [initial] = (await agent.settings()).runs;
+  assert.equal(initial.status, 'error');
+  assert.equal(initial.retry_count, 0);
+  clock += hour - 1;
+  assert.equal(await agent.tick(), false);
+  clock++;
+  assert.equal(await createBdrDiscovery(args).tick(), true);
+  const [failed] = (await agent.settings()).runs;
+  assert.equal(failed.id, initial.id);
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.retry_count, 1);
+  clock += hour;
+  modelReady = true;
+  const previousEvaluations = evaluations;
+  assert.equal(await agent.tick(), false);
+  assert.equal(evaluations, previousEvaluations);
+
+  clock = Date.UTC(2026, 0, 2, 8);
+  modelReady = false;
+  assert.equal(await agent.tick(), true);
+  clock += hour;
+  modelReady = true;
+  const beforeRecovery = evaluations;
+  assert.equal(await agent.tick(), true);
+  const [recovered] = (await agent.settings()).runs;
+  assert.equal(recovered.status, 'completed');
+  assert.equal(recovered.queued, 2);
+  assert.equal(recovered.retry_count, 1);
+  assert.equal(evaluations - beforeRecovery, 2);
+  assert.equal(searches, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_discovery_pending').get().count, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_candidates WHERE run_id = ?').get(recovered.id).count, 2);
+  assert.equal(await agent.tick(), false);
+});
+
 test('daily discovery gives artists and businesses ten slots each when both have qualified candidates', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
