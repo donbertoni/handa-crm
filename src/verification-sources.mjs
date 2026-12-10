@@ -77,7 +77,8 @@ export function musicBrainzRightsTarget(subject, { publicOnly = false } = {}) {
     name = spelling(subject.artist) === spelling(publicName) && spelling(subject.name) === spelling(discovered.name)
       ? publicName : '';
   } else if (publicOnly && subject.imported_public_artist) {
-    name = spelling(stageName) === spelling(subject.imported_public_artist) ? subject.imported_public_artist : '';
+    const current = stageName || (kind === 'label' ? subject.name : '');
+    name = spelling(current) === spelling(subject.imported_public_artist) ? subject.imported_public_artist : '';
   }
   if (!id && (!name || !/^[A-Z]{2}$/.test(subject.country ?? ''))) return null;
   return { kind, id, name, country: subject.country };

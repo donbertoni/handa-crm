@@ -11,7 +11,7 @@ import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
-import { createVerificationSources } from '../src/verification-sources.mjs';
+import { createVerificationSources, musicBrainzRightsTarget } from '../src/verification-sources.mjs';
 import { createVerification, getVerification, readBackfillLeads, verificationQuotaColumns } from '../src/verification.mjs';
 
 test('rights backfill preview uses public terms and saved MBIDs without changing evidence, quota, manual IPIs or ICP', async t => {
@@ -143,6 +143,15 @@ test('legacy import activity without an original spelling cannot attest to edite
   t.after(() => db.close());
   assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), [null, null]);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 0);
+});
+
+test('an imported label with a cleared artist field uses its attested public label spelling', () => {
+  const label = { name: 'public   label', artist: '', imported_public_artist: 'Public Lábel',
+    segment: 'b2b', business_type: 'label', country: 'BR' };
+  const options = { publicOnly: true };
+  assert.deepEqual(musicBrainzRightsTarget(label, options), { kind: 'label', id: null, name: 'Public Lábel', country: 'BR' });
+  assert.equal(musicBrainzRightsTarget({ ...label, name: 'Unattested Label Edit' }, options), null);
+  assert.equal(musicBrainzRightsTarget({ ...label, segment: 'b2c' }, options), null);
 });
 
 test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {
