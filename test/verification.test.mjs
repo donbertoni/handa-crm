@@ -126,7 +126,7 @@ test('rights backfill accepts a same-name stage name only from the approved disc
   assert.deepEqual(queries, Array(2).fill('artist:"Public Stagé" AND country:BR'));
 });
 
-test('legacy spreadsheet provenance is captured once from the original import activity', async t => {
+test('legacy import activity without an original spelling cannot attest to edited names', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'handa-import-provenance-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const filename = join(directory, 'fixture.sqlite');
@@ -136,17 +136,13 @@ test('legacy spreadsheet provenance is captured once from the original import ac
     VALUES ('Palco Público', 'Palco Público', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new'),
     ('Same Name Manual', 'Same Name Manual', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new');
     INSERT INTO activity (lead, author, body, at)
-    SELECT id, 1, 'Artista importado de 50 Targets Brasil.', created FROM leads WHERE id = 1;`);
+    SELECT id, 1, 'Artista importado de 50 Targets Brasil.', created FROM leads WHERE id = 1;
+    UPDATE leads SET name = 'Private Edit', artist = 'Private Edit' WHERE id = 1;`);
   db.close();
   db = openDb(filename, { demo: false });
-  assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), ['Palco Público', null]);
-  db.exec("UPDATE leads SET name = 'Name Edit', artist = 'Name Edit' WHERE id = 1");
-  db.close();
-  db = openDb(filename, { demo: false });
-  try {
-    assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), ['Palco Público', null]);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 1);
-  } finally { db.close(); }
+  t.after(() => db.close());
+  assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), [null, null]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 0);
 });
 
 test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {
