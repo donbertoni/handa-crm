@@ -638,6 +638,18 @@ test('approved email survives capitalization and whitespace changes, but not a n
   assert.equal((await request(base, first, 200)).drafts[0].destination, null);
 });
 
+test('approved copy uses the most recently confirmed contact when the lead has no valid email', async t => {
+  const { db, request, admin, first } = await setup(t, { verificationAdapters: {}, gemini: null });
+  const { id } = await request('leads', first, 201, { name: 'Contact priority', country: 'BR' });
+  db.prepare(`INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at, confirmed_at)
+    VALUES ('collected-later', ?, 'email', 'older@example.test', 'https://example.test', '2026-01-02', '2026-01-02'),
+    ('confirmed-later', ?, 'email', 'current@example.test', 'https://example.test', '2026-01-01', '2026-01-03')`).run(id, id);
+  const base = 'sdr/leads/' + id;
+  const { id: key } = await request(base + '/drafts', first, 201, { kind: 'first_contact' });
+  await request(base + '/drafts/' + key, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  assert.equal((await request(base, first, 200)).drafts[0].email, 'current@example.test');
+});
+
 test('Partners can request and log approved drafts only on their own lead', async t => {
   const { db, request, admin, gestor, first, second } = await setup(t, {
     verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },
