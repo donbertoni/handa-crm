@@ -203,11 +203,16 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       return { ...row, payload: { ...payload, segment: bdrSegment(payload) }, evaluation: JSON.parse(row.evaluation) };
     })
       .filter(row => !excludedPublisher(row.payload));
+    const activeReferrers = new Set(candidates.some(row => row.payload.referring_partner != null)
+      ? (await db.prepare("SELECT id FROM users WHERE role = 'partner' AND active = 1").all()).map(row => row.id)
+      : []);
     const verifications = await getVerifications(db, 'bdr', candidates.map(row => row.id));
     const next = bdrPriorityPicker(candidates.map(row => {
       const verification = verifications.get(row.id);
       const priority = bdrPriority(row.payload, verification.evidence);
-      return { row: { ...row, verification, priority }, priority, score: row.evaluation.score };
+      const referrer = row.payload.referring_partner;
+      return { row: { ...row, verification, priority, ...(referrer != null
+        ? { referring_partner_active: activeReferrers.has(referrer) } : {}) }, priority, score: row.evaluation.score };
     }), item => item.row.payload);
     const shown = { b2c: 0, b2b: 0 }, sorted = [];
     for (let item; (item = next(shown));) {
@@ -238,8 +243,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       let partner = candidate.referring_partner == null ? null : await activePartner.get(candidate.referring_partner);
       if (!partner && input.rep != null) {
         partner = await activePartner.get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
-        if (!partner) bad('Responsável inválido.');
       }
+      if (!partner && (candidate.referring_partner != null || input.rep != null)) bad('Responsável inválido.');
       const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;
       let created;
       try {
@@ -333,7 +338,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return {
       user,
       markets: await enabledMarkets(db),
-      reps: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY id").all() : [],
+      reps: reviewer ? await db.prepare("SELECT id, name, active FROM users WHERE role = 'partner' ORDER BY id").all() : [],
       managers: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'admin' ORDER BY id").all() : [],
       ...(readLeads ? { leads: await leadRows() } : {}),
       ...(!scope || scope === 'wallet' ? { signedContracts: user.role === 'partner' ? await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at

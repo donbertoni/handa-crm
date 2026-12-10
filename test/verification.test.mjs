@@ -711,7 +711,11 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   await call('bdr/chat', { cookie: c, data: { action: 'suggest' } });
   const { result: pending } = await call('bdr', { cookie: admin });
   const inactiveReferral = pending.find(row => row.payload.name === 'Inactive Referral');
+  assert.equal(inactiveReferral.referring_partner_active, true);
   db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(referrer);
+  const { result: refreshed } = await call('bdr', { cookie: admin });
+  assert.equal(refreshed.find(row => row.id === inactiveReferral.id).referring_partner_active, false);
+  await call('bdr/' + inactiveReferral.id + '/approve', { cookie: admin, data: { rep: null }, status: 400 });
   await call('bdr/' + inactiveReferral.id + '/approve', { cookie: admin, data: { rep: referrer }, status: 400 });
   const { result: reassigned } = await call('bdr/' + inactiveReferral.id + '/approve',
     { cookie: admin, data: { rep: detail.lead.rep }, status: 201 });

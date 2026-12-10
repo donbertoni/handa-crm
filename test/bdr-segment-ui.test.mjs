@@ -9,14 +9,15 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
     return nodes.get(id);
   };
   const user = { role: 'admin', name: 'Admin Fixture', locale: 'en' };
-  const bootstrap = { user, leads: [], recoveries: [], reps: [], managers: [], markets: ['BR'] };
+  const bootstrap = { user, leads: [], recoveries: [], managers: [], markets: ['BR'],
+    reps: [{ id: 1, name: 'Active Partner', active: 1 }, { id: 2, name: 'Inactive Partner', active: 0 }] };
   const chatActions = [];
   const profile = { source: 'youtube', name: 'Channel Fixture', url: 'https://www.youtube.com/channel/fixture',
     thumbnail: 'https://yt3.ggpht.com/channel', subscribers: 25 };
   let chat = { turns: [], candidates: [] };
   const rows = [
-    { id: 'artist', country: 'BR', payload: { name: 'Legacy Artist' } },
-    { id: 'company', country: 'BR', payload: { name: 'Publisher Fixture', segment: 'b2b' } },
+    { id: 'artist', country: 'BR', referring_partner_active: false, payload: { name: 'Legacy Artist', referring_partner: 2 } },
+    { id: 'company', country: 'BR', referring_partner_active: true, payload: { name: 'Publisher Fixture', segment: 'b2b', referring_partner: 1 } },
   ].map(row => ({ ...row, evaluation: { unscored: true } }));
   const globals = {
     document: { documentElement: {}, getElementById: node, querySelector() { return null; },
@@ -74,6 +75,11 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.match(html(), /data-segment="" aria-pressed="true">All/);
   assert.match(html(), /Legacy Artist/);
   assert.match(html(), /Publisher Fixture/);
+  const approval = id => html().match(new RegExp(`<form data-form="bdr-approve" data-id="${id}"[^>]*>([\\s\\S]*?)</form>`))[1];
+  assert.match(approval('artist'), /<select name="rep" required><option value="" selected>Select<\/option><option value="1">Active Partner<\/option>/);
+  assert.doesNotMatch(approval('artist'), /Inactive Partner/);
+  assert.match(approval('company'), /Partner: Active Partner/);
+  assert.doesNotMatch(approval('company'), /<select/);
   const filter = segment => click({ action: 'filter-bdr-segment', segment });
   await filter('b2c');
   assert.match(html(), /Legacy Artist/);

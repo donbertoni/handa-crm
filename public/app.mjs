@@ -848,9 +848,12 @@ function bdrQueue() {
       ${royaltySignals(row.payload, row.verification)}
       ${bdrSources(row.payload)}
       <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
-        ${row.payload.referring_partner != null ?
+        ${row.referring_partner_active ?
           `<p>${t("Partner")}: ${e(state.data.reps.find(rep => rep.id === row.payload.referring_partner)?.name ?? '—')}</p>` :
-          select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
+          select('rep', t("Partner"), [['', t(row.payload.referring_partner == null ? "Sem Partner" : "Selecione")],
+            ...state.data.reps.filter(rep => row.payload.referring_partner == null ||
+              (rep.active && rep.id !== row.payload.referring_partner)).map(rep => [rep.id, rep.name])],
+            '', row.payload.referring_partner == null ? '' : 'required')}
         <button class="primary" ${row.explanation_pending ? 'disabled' : ''}>${t("Aprovar como lead")}</button>
         ${row.explanation_pending ? `<p role="status">${t("Explicação do ICP pendente.")}</p>` : ''}
         <p class="form-error" role="alert"></p>
