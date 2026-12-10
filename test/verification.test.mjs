@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import pkg from '../package.json' with { type: 'json' };
 import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
+import { originalImportedArtists, restoreImportedArtists } from '../scripts/backfill-imported-artists.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
@@ -152,6 +153,29 @@ test('an imported label with a cleared artist field uses its attested public lab
   assert.deepEqual(musicBrainzRightsTarget(label, options), { kind: 'label', id: null, name: 'Public Lábel', country: 'BR' });
   assert.equal(musicBrainzRightsTarget({ ...label, name: 'Unattested Label Edit' }, options), null);
   assert.equal(musicBrainzRightsTarget({ ...label, segment: 'b2c' }, options), null);
+});
+
+test('legacy artistic spelling is restored from the original backup only after a matching preview', async t => {
+  const backup = openDb(':memory:', { demo: false });
+  const live = openDb(':memory:', { demo: false });
+  t.after(() => { backup.close(); live.close(); });
+  for (const db of [backup, live]) db.exec(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, created)
+    VALUES ('Palco Público', 'Palco Público', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new', '2026-01-01'),
+    ('Old Stage', 'Old Stage', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new', '2026-01-01');
+    INSERT INTO activity (lead, author, body, at)
+    SELECT id, 1, 'Artista importado de 50 Targets Brasil.', created FROM leads;`);
+  live.exec(`UPDATE leads SET artist = 'palco  publico', name = 'palco  publico' WHERE id = 1;
+    UPDATE leads SET artist = 'Private Edit', name = 'Private Edit' WHERE id = 2;`);
+  const originals = originalImportedArtists(backup);
+  const preview = await restoreImportedArtists(live, originals);
+  assert.deepEqual([preview.originalRows, preview.matched, preview.skipped, preview.eligibleAfter, preview.written], [2, 1, 1, 1, 0]);
+  await assert.rejects(restoreImportedArtists(live, originals, 'wrong-plan'), /prévia mudou/);
+  assert.deepEqual((await readBackfillLeads(live)).map(row => row.imported_public_artist), [null, null]);
+  assert.equal((await restoreImportedArtists(live, originals, preview.plan)).written, 1);
+  assert.deepEqual((await readBackfillLeads(live)).map(row => row.imported_public_artist), ['Palco Público', null]);
+  const rerun = await restoreImportedArtists(live, originals);
+  assert.deepEqual([rerun.matched, rerun.alreadyRecorded, rerun.eligibleAfter], [0, 1, 1]);
 });
 
 test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {
