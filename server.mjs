@@ -27,7 +27,7 @@ import { chatProfileMatches, createBdrChat, markChatLeadCreated } from './src/bd
 import { errorCode, locales, preferredLocale, translate } from './public/i18n.mjs';
 
 const securityHeaders = {
-  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; img-src 'self' https://yt3.ggpht.com https://yt3.googleusercontent.com",
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
@@ -234,13 +234,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (!row.model && discovery) {
         throw new HttpError(409, 'Explicação do ICP pendente.');
       }
-      const partner = input.rep == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
-      if (input.rep != null && !partner) bad('Responsável inválido.');
+      const assigned = candidate.referring_partner ?? input.rep;
+      const partner = assigned == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(assigned, Number.MAX_SAFE_INTEGER, 'Partner', 1));
+      if (assigned != null && !partner) bad('Responsável inválido.');
       const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;
       let created;
       try {
         created = await api(db, user, 'POST', '/api/leads', {
-          ...bdrLeadFields(candidate), rep, origin: 'handa',
+          ...bdrLeadFields(candidate), rep, origin: candidate.referring_partner != null ? 'partner' : 'handa',
         }, locale, { scoreIds, bdr: true, discoveryId: discovery ? id : undefined });
       } catch (error) {
         if (!(error instanceof HttpError) || error.status !== 409 || !error.details.existing) throw error;
@@ -553,7 +554,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!reviewer && 'origin' in input) forbid();
     Object.assign(next, leadSegment(next));
     if (!reviewer && old?.segment !== next.segment && stored?.split_approved_at) forbid();
-    next.origin = old ? next.origin : reviewer ? (manager ? input.origin ?? 'handa' : 'handa') : 'partner';
+    next.origin = old ? next.origin : reviewer ? (manager || bdr ? input.origin ?? 'handa' : 'handa') : 'partner';
     next.rep = reviewer ? await getRep(next.rep) : user.id;
     if (old?.signing_status === 'pending' && next.rep !== old.rep) {
       throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');

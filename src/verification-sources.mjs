@@ -167,9 +167,17 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           }));
         });
       },
-      async search(name, spend) {
+      async search(name, spend, { preview = false } = {}) {
         const result = await youtube('search', { part: 'snippet', type: 'channel', maxResults: 5, q: name }, spend, 100);
-        return (result.items ?? []).flatMap(row => candidate('youtube', row.id?.channelId, row.snippet?.title, ytLink(row.id?.channelId)));
+        const profiles = (result.items ?? []).flatMap(row => candidate('youtube', row.id?.channelId, row.snippet?.title, ytLink(row.id?.channelId))
+          .map(profile => preview ? { ...profile, thumbnail: inputUrl(row.snippet?.thumbnails?.default?.url, ['yt3.ggpht.com', 'yt3.googleusercontent.com'])?.href } : profile));
+        if (!preview || !profiles.length) return profiles;
+        try {
+          const channels = await youtube('channels', { part: 'statistics', id: profiles.map(row => row.id).join(',') }, spend);
+          const stats = new Map((channels.items ?? []).map(row => [row.id, row.statistics]));
+          return profiles.map(profile => ({ ...profile, subscribers: stats.get(profile.id)?.hiddenSubscriberCount ? null :
+            numberMetric('youtube_subscribers', stats.get(profile.id)?.subscriberCount, profile.url)[0]?.value ?? null }));
+        } catch { return profiles; }
       },
       async linked(subject, spend) {
         const { id, handle } = youtubeChannel(subject.youtube_url) ?? {};

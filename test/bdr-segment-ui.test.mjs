@@ -10,6 +10,10 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   };
   const user = { role: 'admin', name: 'Admin Fixture', locale: 'en' };
   const bootstrap = { user, leads: [], recoveries: [], reps: [], managers: [], markets: ['BR'] };
+  const chatActions = [];
+  const profile = { source: 'youtube', name: 'Channel Fixture', url: 'https://www.youtube.com/channel/fixture',
+    thumbnail: 'https://yt3.ggpht.com/channel', subscribers: 25 };
+  let chat = { turns: [], candidates: [] };
   const rows = [
     { id: 'artist', country: 'BR', payload: { name: 'Legacy Artist' } },
     { id: 'company', country: 'BR', payload: { name: 'Publisher Fixture', segment: 'b2b' } },
@@ -17,13 +21,24 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   const globals = {
     document: { documentElement: {}, getElementById: node, querySelector() { return null; },
       addEventListener(event, handler) { handlers[event] = handler; } },
-    async fetch(path) {
+    FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
+    async fetch(path, options) {
       requests.push(path);
       if (path.startsWith('/api/bdr?')) {
         const segment = new URL(path, 'https://example.test').searchParams.get('segment');
         return Response.json(rows.filter(row => !segment || (row.payload.segment ?? 'b2c') === segment));
       }
-      if (path === '/api/bdr/chat') return Response.json({ turns: [], candidates: [] });
+      if (path === '/api/bdr/chat') {
+        if (options.method === 'POST') {
+          const input = JSON.parse(options.body);
+          chatActions.push(input);
+          if (input.action === 'search') chat = { turns: [{ name: input.name, country: input.country, count: 1 }], candidates: [profile] };
+          if (input.action === 'dismiss') chat = { ...chat, candidates: [], dismissed: true };
+          if (input.action === 'select') chat = { ...chat, result: { draft: { artist: profile.name },
+            evaluation: { score: 65, verdict: 'medium', reasons: ['streaming'] }, evidence: [] } };
+        }
+        return Response.json(chat);
+      }
       return Response.json(bootstrap);
     },
   };
@@ -62,4 +77,30 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.deepEqual(requests.filter(path => path.startsWith('/api/bdr?')), [
     '/api/bdr?country=&segment=', '/api/bdr?country=&segment=b2c', '/api/bdr?country=&segment=b2b', '/api/bdr?country=&segment=',
   ]);
+  assert.match(html(), /<details class="panel document-section"\s*><summary>Manual assessment/);
+  assert.match(html(), /<details class="optional-fields"><summary>Import suggestions \(JSON\/CSV\)/);
+  const submit = (key, fields, id) => {
+    const controls = {};
+    const form = { fields, dataset: { form: key, id }, closest() { return this; },
+      querySelector: selector => controls[selector] ??= {} };
+    return handlers.submit({ target: form, preventDefault() {} });
+  };
+  const search = () => submit('bdr-chat-search', { name: 'Fixture', country: 'BR' });
+  await search();
+  assert.match(html(), /This is the artist/);
+  assert.match(html(), /25 subscribers/);
+  assert.match(html(), /<img src="https:\/\/yt3\.ggpht\.com\/channel"/);
+  assert.match(html(), /href="https:\/\/www\.youtube\.com\/channel\/fixture"/);
+  assert.doesNotMatch(html(), /profile_youtube|Assess selected profile|bdr-chat-result/);
+  await submit('bdr-chat-dismiss', {});
+  assert.match(html(), /No profile confirmed/);
+  assert.doesNotMatch(html(), /This is the artist/);
+  await search();
+  await submit('bdr-chat-select', {}, '0');
+  assert.match(html(), /class="bdr-chat-result"/);
+  assert.match(html(), /65\/100/);
+  assert.match(html(), /Royalty recovery signals/i);
+  assert.doesNotMatch(html(), /This is the artist/);
+  assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select']);
+  assert.deepEqual(chatActions.at(-1).indices, [0]);
 });

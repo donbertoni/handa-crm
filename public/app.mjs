@@ -769,24 +769,31 @@ function bdrChat() {
     <p>${t("Digite o nome artístico público para verificar sinais e avaliar o potencial. Não informe dados pessoais.")}</p>
     <ol aria-live="polite">${chat.turns.map(turn => `<li><strong>${e(turn.name)}</strong> · ${e(countryName(turn.country))}
       <p>${e(t("Perfis encontrados: {count}", { count: turn.count }))}</p></li>`).join('')}</ol>
-    ${chat.candidates.length ? `<form data-form="bdr-chat-select">
-      <p>${t("Selecione até um perfil por fonte para o mesmo artista.")}</p>
-      ${Object.entries(verificationSources).filter(([source]) => chat.candidates.some(row => row.source === source)).map(([source, label]) =>
-        select('profile_' + source, label + ' · ' + t("Perfil do artista"), [['', t("Selecione")], ...chat.candidates.flatMap((row, i) =>
-          row.source === source ? [[String(i), [row.name, row.detail].filter(Boolean).join(' · ')]] : [])], '')).join('')}
-      <button class="secondary">${t("Avaliar perfil escolhido")}</button><p class="form-error" role="alert"></p></form>
-      <ul>${chat.candidates.map((row, i) => `<li><a href="${e(publicUrl(row.url))}" target="_blank" rel="noopener noreferrer">
-        ${i + 1}. ${e(row.name)} · ${e(verificationSources[row.source])}</a></li>`).join('')}</ul>` : ''}
+    ${!result && chat.candidates.length ? `<p>${t("Confirme qual perfil pertence ao artista antes da avaliação.")}</p>
+      <div class="bdr-profile-cards">${chat.candidates.map((row, i) => {
+        const thumbnail = publicUrl(row.thumbnail), link = publicUrl(row.url);
+        return `<form class="bdr-profile-card" data-form="bdr-chat-select" data-id="${i}">
+          ${thumbnail ? `<img src="${e(thumbnail)}" alt="" width="48" height="48" loading="lazy" referrerpolicy="no-referrer">` : ''}
+          <div><strong>${e(row.name)}</strong>
+            ${Number.isSafeInteger(row.subscribers) ? `<p>${e(t("{count} inscritos", { count: new Intl.NumberFormat(locale).format(row.subscribers) }))}</p>` : ''}
+            ${row.detail ? `<p>${e(row.detail)}</p>` : ''}
+            ${link ? `<a href="${e(link)}" target="_blank" rel="noopener noreferrer">${e(verificationSources[row.source])}</a>` : ''}
+            <div><button class="primary">${t("É este artista")}</button></div><p class="form-error" role="alert"></p></div>
+        </form>`;
+      }).join('')}</div>
+      <form data-form="bdr-chat-dismiss"><button class="secondary">${t("Nenhum destes")}</button><p class="form-error" role="alert"></p></form>` : ''}
+    ${chat.dismissed ? `<p role="status">${t("Nenhum perfil confirmado. Tente outro nome artístico.")}</p>` : ''}
     ${chat.failedSources?.length ? `<p>${t("Fonte de verificação indisponível.")} ${e(chat.failedSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
     ${chat.quotaSources?.length ? `<p>${t("Cota diária esgotada.")} ${e(chat.quotaSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
-    ${result ? `<div role="status"><h3>${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
+    ${result ? `<article class="bdr-chat-result" aria-label="${t("Resposta do agente BDR")}"><h3>${t("Resposta do agente BDR")} · ${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
       ${verificationView({ evidence: result.evidence })}
       ${result.evidence?.some(row => row.source === 'musicbrainz' && row.field === 'musicbrainz_rights')
-        ? royaltySignals(result.draft, { evidence: result.evidence }) : ''}
+        ? royaltySignals(result.draft, { evidence: result.evidence }) :
+          `<h4>${t("Sinais de recuperação de royalties")}</h4><p>${t("Sem evidências verificadas")}</p>`}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
         `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
       ${result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
-        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></div>` : ''}
+        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></article>` : ''}
     <form data-form="bdr-chat-search"><div class="form-grid">
       ${field('name', t("Nome artístico"), '', 'text', 'maxlength="100" required')}
       ${select('country', t("País"), [['', t("Selecione")], ...countries(state.data.markets)], chat.turns.at(-1)?.country ?? '', 'required')}
@@ -817,10 +824,10 @@ function prospecting() {
 function bdrQueue() {
   const rows = (state.bdr ?? []).filter(row => !state.bdrSegment || (row.payload.segment ?? 'b2c') === state.bdrSegment);
   return `<section class="panel document-section"><h2>${t("Sugestões BDR")}</h2>
-    ${isAdmin() ? `<form data-form="bdr-ingest" class="form-grid">
+    ${isAdmin() ? `<details class="optional-fields"><summary>${t("Importar sugestões")} (JSON/CSV)</summary><form data-form="bdr-ingest" class="form-grid">
       <label class="field">${t("Arquivo JSON ou CSV")}<input type="file" name="file" accept=".json,.csv" required></label>
       <button class="primary">${t("Importar sugestões")}</button><p class="form-error" role="alert"></p>
-    </form>` : ''}
+    </form></details>` : ''}
     ${state.bdrSummary ? `<p role="status">${e(t("Importadas: {queued} · Duplicadas: {duplicate} · Inválidas: {invalid}", state.bdrSummary))} · <code>${e(state.bdrSummary.runId)}</code></p>
       ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
@@ -834,7 +841,9 @@ function bdrQueue() {
       ${royaltySignals(row.payload, row.verification)}
       ${bdrSources(row.payload)}
       <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
-        ${select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
+        ${row.payload.referring_partner != null ?
+          `<p>${t("Partner")}: ${e(state.data.reps.find(rep => rep.id === row.payload.referring_partner)?.name ?? '—')}</p>` :
+          select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
         <button class="primary" ${row.explanation_pending ? 'disabled' : ''}>${t("Aprovar como lead")}</button>
         ${row.explanation_pending ? `<p role="status">${t("Explicação do ICP pendente.")}</p>` : ''}
         <p class="form-error" role="alert"></p>
@@ -1697,11 +1706,11 @@ document.addEventListener('submit', async event => {
       if (state.page === 'prospecting') render();
       return;
     }
-    if (key === 'bdr-chat-search' || key === 'bdr-chat-select') {
+    if (key === 'bdr-chat-search' || key === 'bdr-chat-select' || key === 'bdr-chat-dismiss') {
       const request = navigation;
       const chat = await api('bdr/chat', 'POST', key === 'bdr-chat-search'
-        ? { action: 'search', name: data.name, country: data.country } : { action: 'select', indices: Object.entries(data)
-          .filter(([key, value]) => key.startsWith('profile_') && value !== '').map(([, value]) => Number(value)) });
+        ? { action: 'search', name: data.name, country: data.country }
+        : key === 'bdr-chat-select' ? { action: 'select', indices: [Number(id)] } : { action: 'dismiss' });
       if (request === navigation && state.page === 'prospecting') { state.bdrChat = chat; render(); }
       return;
     }

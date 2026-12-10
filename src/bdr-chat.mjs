@@ -38,6 +38,13 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
     if (busy.has(owner)) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
     busy.add(owner);
     try {
+      if (input.action === 'dismiss') return await write(async db => {
+        const state = await readChat(db, owner);
+        if (state.result) return state;
+        const next = { ...state, candidates: [], dismissed: true };
+        await saveChat(db, owner, next);
+        return next;
+      });
       if (input.action === 'suggest') {
         const chat = await write(async db => {
           const state = await readChat(db, owner);
@@ -51,7 +58,8 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           await addVerificationEvidence(db, 'bdr', item.id, evidence, state.result.evaluation.at);
           const { payload: stored } = await db.prepare('SELECT payload FROM bdr_candidates WHERE id = ?').get(item.id);
           await db.prepare('UPDATE bdr_candidates SET payload = ? WHERE id = ?')
-            .run(JSON.stringify({ ...JSON.parse(stored), verification_owners: evidenceOwners(evidence, draft) }), item.id);
+            .run(JSON.stringify({ ...JSON.parse(stored), verification_owners: evidenceOwners(evidence, draft),
+              ...(user.role === 'partner' ? { referring_partner: owner } : {}) }), item.id);
           const next = { ...state, result: { ...state.result, suggested: true } };
           await saveChat(db, owner, next);
           return next;
@@ -69,7 +77,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         if (name.length > 100 || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'’&!+\-–()]*$/u.test(name) || /\d{7,}/u.test(name)) bad('Informe apenas o nome artístico público.');
         if (!country || !markets.includes(country)) bad('Mercado inválido ou desativado.');
         const spendSearch = (source, units) => verification.spend(source, units, user, source === 'youtube' ? youtubeDetailUnits : 0);
-        const results = await Promise.allSettled(sources.map(source => adapters[source].search(name, spendSearch)));
+        const results = await Promise.allSettled(sources.map(source => adapters[source].search(name, spendSearch, { preview: true })));
         const candidates = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
         const quotaSources = sources.filter((_, i) => results[i].status === 'rejected' && results[i].reason?.message === 'budget');
         if (!candidates.length && quotaSources.length) throw new HttpError(429, 'Cota diária esgotada.');
