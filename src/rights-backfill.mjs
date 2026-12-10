@@ -39,10 +39,10 @@ function rightsReport(scope, completed) {
   return { ...summary, top10 };
 }
 
-async function createPreview(read, musicbrainz, now, reserveApply) {
+async function createPreview(read, musicbrainz, now, chargeRequests) {
   const day = utcDay(now());
   const { eligible, ...scope } = await backfillScope(read);
-  const reserve = reserveApply ? eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0) : 0;
+  const reserve = chargeRequests ? 0 : eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0);
   let requests = 0;
   const completed = [];
   const quota = async (next = requests) => {
@@ -54,14 +54,17 @@ async function createPreview(read, musicbrainz, now, reserveApply) {
   };
   const spend = async (source, units) => {
     if (source !== 'musicbrainz') return false;
-    await quota(requests + units);
+    if (chargeRequests) {
+      if (utcDay(now()) !== day) throw new Error(dayError);
+      if (!await chargeRequests(units, day)) throw new Error(utcDay(now()) === day ? quotaError : dayError);
+    } else await quota(requests + units);
     requests += units;
     return true;
   };
   return {
     day, scope, completed, eligible: eligible.length,
     async advance(limit) {
-      await quota();
+      if (!chargeRequests) await quota();
       for (const entry of eligible.slice(completed.length, completed.length + limit)) {
         const items = await musicbrainz.rightsLookup(entry.lead, spend, backfillRightsOptions);
         completed.push({ ...entry, at: new Date(now()).toISOString(), item: items.find(item => item.field === 'musicbrainz_rights') });
@@ -72,7 +75,7 @@ async function createPreview(read, musicbrainz, now, reserveApply) {
 }
 
 export async function previewRights(read, musicbrainz, now = Date.now) {
-  const preview = await createPreview(read, musicbrainz, now, true);
+  const preview = await createPreview(read, musicbrainz, now);
   await preview.advance(preview.eligible);
   return preview.report();
 }
@@ -105,8 +108,8 @@ export function createRightsBackfill({ read, musicbrainz, verification, now = Da
     try {
       if (input.runId == null && mode === 'preview') {
         if (run?.preview.day === utcDay(now())) return conflict('backfill_already_started');
-        run = { id: randomUUID(), preview: await createPreview(read, musicbrainz, now, false), stopped: null,
-          applied: 0, changedOrVerified: 0, charged: false, saved: [], started: false };
+        const preview = await createPreview(read, musicbrainz, now, verification.chargeBackfillRequests);
+        run = { id: randomUUID(), preview, stopped: null, applied: 0, changedOrVerified: 0, saved: [], started: false };
       } else if (!run || run.id !== input.runId) return conflict('backfill_run_not_found');
       if (mode === 'preview') {
         if (!run.stopped && (!run.started || run.preview.completed.length < run.preview.eligible)) {
@@ -120,14 +123,6 @@ export function createRightsBackfill({ read, musicbrainz, verification, now = Da
       }
       if (run.stopped || !previewProgress().done) return conflict('clean_preview_required');
       if (input.backupConfirmed !== true) return conflict('backup_confirmation_required');
-      if (run.preview.day !== utcDay(now())) return stopped('quota_day_changed', applyProgress());
-      if (!run.charged) {
-        const { requests } = run.preview.report();
-        if (!await verification.chargeBackfillRequests(requests, run.preview.day)) {
-          return stopped('quota', applyProgress());
-        }
-        run.charged = true;
-      }
       for (const entry of run.preview.completed.slice(run.applied, run.applied + batchSize)) {
         if (!entry.item || await verification.saveBackfillLeadRights(entry.lead, [entry.item], entry.at)) run.saved.push(entry);
         else run.changedOrVerified++;

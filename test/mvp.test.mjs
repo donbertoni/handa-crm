@@ -11,7 +11,7 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
 import { createPublicContactCollector } from '../src/public-contacts.mjs';
-import { addVerificationEvidence } from '../src/verification.mjs';
+import { addVerificationEvidence, createVerification } from '../src/verification.mjs';
 
 async function setup(t, options = {}) {
   const db = openDb(':memory:');
@@ -39,7 +39,7 @@ async function setup(t, options = {}) {
   return { db, request, admin, gestor, first, second, base: 'http://127.0.0.1:' + server.address().port };
 }
 
-test('Render rights backfill accepts Admin or agent auth, previews in read-only batches, and applies only reviewed evidence', async t => {
+test('Render rights backfill accepts Admin or agent auth, shares preview quota, and applies only reviewed evidence', async t => {
   const token = 'fixture-rights-agent';
   const calls = [];
   const musicbrainz = { available: true, async rightsLookup(lead, spend) {
@@ -70,16 +70,22 @@ test('Render rights backfill accepts Admin or agent auth, previews in read-only 
     ids.push(id);
     db.prepare('UPDATE leads SET icp_score = 74 WHERE id = ?').run(id);
   }
-  const state = () => ['leads', 'verification_evidence', 'agent_sources'].map(table => db.prepare('SELECT * FROM ' + table).all());
+  const state = () => ['leads', 'verification_evidence'].map(table => db.prepare('SELECT * FROM ' + table).all());
+  const used = () => db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used;
   db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 3)").run();
   const before = state();
   const batch = await request(route + 'preview', admin, 200, {});
   assert.deepEqual([batch.eligible, batch.processed, batch.done, batch.requests], [3, 2, false, 2]);
+  assert.equal(used(), 2);
   assert.equal((await agent('apply', { runId: batch.runId, backupConfirmed: true }, 409)).error, 'clean_preview_required');
   const preview = await agent('preview', { runId: batch.runId }, 200);
   assert.deepEqual([preview.processed, preview.done, preview.ipiFound, preview.isniFound, preview.worksMissingIswc], [3, true, 3, 3, 3]);
   assert.deepEqual(state(), before);
+  assert.equal(used(), 3);
+  const verifier = createVerification({ adapters: { musicbrainz }, read: fn => fn(db), write: fn => fn(db) });
+  assert.equal(await verifier.spend('musicbrainz', 1), false);
   assert.equal((await agent('apply', { runId: batch.runId }, 409)).error, 'backup_confirmation_required');
+  db.prepare("UPDATE agent_sources SET enabled = 0 WHERE source = 'musicbrainz'").run();
   db.prepare('UPDATE leads SET artist = ? WHERE id = ?').run('New Stage', ids[2]);
   const beforeApply = state()[0];
   const apply = { runId: batch.runId, backupConfirmed: true };
@@ -89,7 +95,7 @@ test('Render rights backfill accepts Admin or agent auth, previews in read-only 
   assert.deepEqual(done.top10.map(row => row.id), ids.slice(0, 2));
   assert.deepEqual(calls, ids);
   assert.deepEqual(state()[0], beforeApply);
-  assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 3);
+  assert.equal(used(), 3);
 });
 
 test('Render rights backfill stops at the first 503 and rejects applying partial results', async t => {
@@ -109,9 +115,8 @@ test('Render rights backfill stops at the first 503 and rejects applying partial
   await request(route + 'preview', admin, 503, { runId: preview.runId });
   await request(route + 'apply', admin, 409, { runId: preview.runId, backupConfirmed: true });
   assert.equal(calls, 2);
-  for (const table of ['verification_evidence', 'agent_sources']) {
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n, 0);
-  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM verification_evidence').get().n, 0);
+  assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 2);
 });
 
 test('Render rights backfill stops on the live quota without requesting or applying more', async t => {
