@@ -66,7 +66,7 @@ test('Render rights backfill accepts Admin or agent auth, shares preview quota, 
   const ids = [];
   for (const name of ['First', 'Second', 'Third']) {
     const { id } = await request('leads', admin, 201, { name: name + ' Private', artist: name + ' Stage', country: 'BR',
-      ipi: '00000000999', rep: 3 });
+      links: 'https://musicbrainz.org/artist/5b11f4ce-a62d-471e-81fc-a69a8278c7da', ipi: '00000000999', rep: 3 });
     ids.push(id);
     db.prepare('UPDATE leads SET icp_score = 74 WHERE id = ?').run(id);
   }
@@ -128,13 +128,39 @@ test('Render rights backfill stops on the live quota without requesting or apply
   } };
   const { db, request, admin } = await setup(t, { verificationAdapters: { musicbrainz }, verificationInterval: 0, discoveryInterval: 0 });
   await request('leads', admin, 201, { name: 'Private Name', artist: 'Public Stage', country: 'BR', rep: 3 });
-  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 0)").run();
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 1)").run();
   const route = 'agent/rights-backfill/';
   const preview = await request(route + 'preview', admin, 429, {});
   assert.deepEqual([preview.stopped, preview.processed, preview.requests], ['quota', 0, 0]);
+  assert.deepEqual([preview.needed, preview.available], [2, 1]);
   await request(route + 'apply', admin, 409, { runId: preview.runId, backupConfirmed: true });
   assert.equal(calls, 0);
   assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 0);
+});
+
+test('Render rights backfill rechecks the remaining quota before each batch', async t => {
+  let calls = 0;
+  const musicbrainz = { available: true, async rightsLookup(_lead, spend) {
+    for (let i = 0; i < 2; i++) {
+      assert.equal(await spend('musicbrainz', 1), true);
+      calls++;
+    }
+    return [];
+  } };
+  const { db, request, admin } = await setup(t, { verificationAdapters: { musicbrainz }, verificationInterval: 0, discoveryInterval: 0 });
+  for (const name of ['First', 'Second', 'Third']) {
+    await request('leads', admin, 201, { name: name + ' Private', artist: name + ' Stage', country: 'BR', rep: 3 });
+  }
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 6)").run();
+  const route = 'agent/rights-backfill/';
+  const first = await request(route + 'preview', admin, 200, {});
+  assert.deepEqual([first.done, first.processed, first.requests], [false, 2, 4]);
+  const verifier = createVerification({ adapters: { musicbrainz }, read: fn => fn(db), write: fn => fn(db) });
+  assert.equal(await verifier.spend('musicbrainz', 1), true);
+  const next = await request(route + 'preview', admin, 429, { runId: first.runId });
+  assert.deepEqual([next.stopped, next.processed, next.requests, next.needed, next.available], ['quota', 2, 4, 2, 1]);
+  assert.equal(calls, 4);
+  assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 5);
 });
 
 test('changing the public lead identity clears rights evidence and supersedes in-flight lookup claims', async t => {

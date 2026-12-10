@@ -16,6 +16,7 @@ export async function backfillScope(read) {
 const utcDay = time => new Date(time).toISOString().slice(0, 10);
 const quotaError = 'Cota do MusicBrainz insuficiente para a consulta.';
 const dayError = 'O dia da cota do MusicBrainz mudou.';
+const estimatedRequests = entries => entries.reduce((units, { target }) => units + (target.id ? 1 : 2), 0);
 
 function rightsReport(scope, completed) {
   const summary = { ...scope, ipiFound: 0, isniFound: 0, ipiNotFound: 0, leadsWithWorksMissingIswc: 0,
@@ -42,30 +43,32 @@ function rightsReport(scope, completed) {
 async function createPreview(read, musicbrainz, now, chargeRequests) {
   const day = utcDay(now());
   const { eligible, ...scope } = await backfillScope(read);
-  const reserve = chargeRequests ? 0 : eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0);
+  const reserve = chargeRequests ? 0 : estimatedRequests(eligible);
   let requests = 0;
   const completed = [];
-  const quota = async (next = requests) => {
+  const quota = async needed => {
     if (utcDay(now()) !== day) throw new Error(dayError);
     const row = await read(db => db.prepare("SELECT enabled, budget, day, used FROM agent_sources WHERE source = 'musicbrainz'").get());
     const used = row?.day === day ? row.used : 0;
     const budget = row?.budget ?? verificationSources.musicbrainz;
-    if (row?.enabled === 0 || used + next + reserve > budget) throw new Error(quotaError);
+    const available = row?.enabled === 0 ? 0 : Math.max(0, budget - used);
+    if (row?.enabled === 0 || needed > available) throw Object.assign(new Error(quotaError), { quota: { needed, available } });
   };
   const spend = async (source, units) => {
     if (source !== 'musicbrainz') return false;
     if (chargeRequests) {
       if (utcDay(now()) !== day) throw new Error(dayError);
       if (!await chargeRequests(units, day)) throw new Error(utcDay(now()) === day ? quotaError : dayError);
-    } else await quota(requests + units);
+    } else await quota(requests + units + reserve);
     requests += units;
     return true;
   };
   return {
     day, scope, completed, eligible: eligible.length,
     async advance(limit) {
-      if (!chargeRequests) await quota();
-      for (const entry of eligible.slice(completed.length, completed.length + limit)) {
+      const remaining = eligible.slice(completed.length);
+      await quota(chargeRequests ? estimatedRequests(remaining) : requests + reserve);
+      for (const entry of remaining.slice(0, limit)) {
         const items = await musicbrainz.rightsLookup(entry.lead, spend, backfillRightsOptions);
         completed.push({ ...entry, at: new Date(now()).toISOString(), item: items.find(item => item.field === 'musicbrainz_rights') });
       }
@@ -109,17 +112,19 @@ export function createRightsBackfill({ read, musicbrainz, verification, now = Da
       if (input.runId == null && mode === 'preview') {
         if (run?.preview.day === utcDay(now())) return conflict('backfill_already_started');
         const preview = await createPreview(read, musicbrainz, now, verification.chargeBackfillRequests);
-        run = { id: randomUUID(), preview, stopped: null, applied: 0, changedOrVerified: 0, saved: [], started: false };
+        run = { id: randomUUID(), preview, stopped: null, quota: null, applied: 0, changedOrVerified: 0, saved: [], started: false };
       } else if (!run || run.id !== input.runId) return conflict('backfill_run_not_found');
       if (mode === 'preview') {
         if (!run.stopped && (!run.started || run.preview.completed.length < run.preview.eligible)) {
           run.started = true;
           try { await run.preview.advance(batchSize); } catch (error) {
             run.stopped = stopReason(error) ?? 'preview_failed';
+            run.quota = error.quota ?? null;
             if (run.stopped === 'preview_failed') throw error;
           }
         }
-        return run.stopped ? stopped(run.stopped, previewProgress()) : response(200, previewProgress());
+        const progress = previewProgress();
+        return run.stopped ? stopped(run.stopped, { ...progress, ...run.quota }) : response(200, progress);
       }
       if (run.stopped || !previewProgress().done) return conflict('clean_preview_required');
       if (input.backupConfirmed !== true) return conflict('backup_confirmation_required');
