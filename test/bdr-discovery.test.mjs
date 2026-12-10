@@ -381,6 +381,35 @@ test('failed discovery retries stored candidates once after backoff and still re
   assert.equal(await agent.tick(), false);
 });
 
+test('discovery does not spend the same-day retry when all provider searches are budget-blocked', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  let clock = Date.UTC(2026, 0, 1, 8), searchError = 'HTTP 503';
+  const useDb = fn => fn(db);
+  const agent = createBdrDiscovery({ read: useDb, write: useDb, now: () => clock,
+    adapters: { youtube: { async discover() { if (searchError) throw new Error(searchError); return []; } } },
+    verification: { activeSources: async () => ['youtube'] },
+    enabledMarkets: async () => ['BR'],
+    currentWeights: () => ({ version: 0, weights: initialWeights }),
+  });
+  await agent.tick();
+  const [initial] = (await agent.settings()).runs;
+  assert.equal(initial.status, 'error');
+  clock += 3600000;
+  searchError = 'budget';
+  await agent.tick();
+  const [blocked] = (await agent.settings()).runs;
+  assert.equal(blocked.id, initial.id);
+  assert.equal(blocked.status, 'error');
+  assert.equal(blocked.retry_count, 0);
+  searchError = null;
+  await agent.tick();
+  const [recovered] = (await agent.settings()).runs;
+  assert.equal(recovered.id, initial.id);
+  assert.equal(recovered.status, 'completed');
+  assert.equal(recovered.retry_count, 1);
+});
+
 test('daily discovery gives artists and businesses ten slots each when both have qualified candidates', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());

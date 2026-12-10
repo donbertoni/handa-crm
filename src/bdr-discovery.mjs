@@ -304,7 +304,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         for (const country of ordered) {
           const id = randomUUID();
           const retry = byCountry.get(country)?.status === 'error';
-          const claimed = retry ? await db.prepare(`UPDATE bdr_discovery_runs SET status = 'running', started = ?, retry_count = retry_count + 1
+          const claimed = retry ? await db.prepare(`UPDATE bdr_discovery_runs SET status = 'running', started = ?
             WHERE day = ? AND country = ? AND status = 'error' AND retry_count < ? AND finished <= ?
               AND (SELECT COALESCE(SUM(queued), 0) FROM bdr_discovery_runs WHERE day = ?) <
                 COALESCE((SELECT daily_cap FROM bdr_discovery_config WHERE id = 1), ?)
@@ -361,10 +361,12 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           searches.find(({ run }) => run === prospect.run).result.status = 'error';
         }
       }
-      for (const { run, result: { counts, status } } of searches) {
+      for (const { run, result: { counts, status, attempted } } of searches) {
         await write(db => db.prepare(`UPDATE bdr_discovery_runs SET found = ?, duplicate = ?, below_threshold = ?,
-          issues = ?, explanation_pending = ?, finished = ?, status = ? WHERE id = ? AND status = 'running'`)
-          .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, counts.explanation_pending, iso(now()), status, run.id));
+          issues = ?, explanation_pending = ?, finished = ?, status = ?, retry_count = retry_count + ?
+          WHERE id = ? AND status = 'running'`)
+          .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, counts.explanation_pending,
+            iso(now()), status, run.retry && attempted ? 1 : 0, run.id));
       }
       return true;
     } finally { running = false; }
