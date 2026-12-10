@@ -311,7 +311,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       wallet: 'id, name, artist, stage, workflow_stage',
       sdr: 'id, name, artist, stage, workflow_stage',
     };
-    if (scope && scope !== 'workspace' && !Object.hasOwn(navigationLeadFields, scope)) bad('Operação inválida.');
+    if (scope && !['workspace', 'settings'].includes(scope) && !Object.hasOwn(navigationLeadFields, scope)) bad('Operação inválida.');
     const readLeads = !scope || Object.hasOwn(navigationLeadFields, scope);
     const readWallet = !scope || scope === 'wallet' || scope === 'dashboard';
     const columns = scope && readLeads ? navigationLeadFields[scope].split(', ').map(field => 'l.' + field).join(', ') : 'l.*';
@@ -336,7 +336,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         FROM leads WHERE commission_rep = ? AND (stage = 'signed' OR signing_status = 'approved')
         ORDER BY signed_at DESC, id DESC`).all(user.id) : [] } : {}),
       ...(readWallet ? { recoveries: recoveries.map(row => viewRecovery(row, user)), commissionTotals } : {}),
-      ...(reviewer && (!scope || scope === 'dashboard') ? { agentGoals: await dailyAgentGoals(db) } : {}),
+      ...((reviewer && (!scope || scope === 'dashboard') || manager && scope === 'settings') ? { agentGoals: await dailyAgentGoals(db) } : {}),
       ...await rates(),
     };
   }

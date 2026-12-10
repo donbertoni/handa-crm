@@ -559,10 +559,15 @@ test('staff see daily agent progress, and only Admin can change the targets', as
     gemini: { async draft() { return { body: 'Mensagem', model: 'fixture' }; } },
   });
   const goals = async cookie => (await request('bootstrap', cookie, 200)).agentGoals;
+  const settings = cookie => request('bootstrap?scope=settings', cookie, 200);
   const defaults = { bdrTarget: 20, sdrTarget: 10, queued: 0, approved: 0, sent: 0 };
   assert.deepEqual(await goals(admin), defaults);
   assert.deepEqual(await goals(gestor), defaults);
   assert.equal(await goals(first), undefined);
+  const initialSettings = await settings(admin);
+  assert.deepEqual(initialSettings.agentGoals, defaults);
+  for (const key of ['leads', 'recoveries']) assert.equal(Object.hasOwn(initialSettings, key), false);
+  for (const cookie of [gestor, first]) assert.equal(Object.hasOwn(await settings(cookie), 'agentGoals'), false);
   const update = (cookie, status, body) => request('agent/goals', cookie, status, body, 'PATCH');
   const targets = { bdrTarget: 15, sdrTarget: 12 };
   await update(first, 403, targets);
@@ -570,6 +575,7 @@ test('staff see daily agent progress, and only Admin can change the targets', as
   await update(admin, 400, { ...targets, bdrTarget: 21 });
   await update(admin, 400, { ...targets, sdrTarget: 0 });
   assert.deepEqual(await update(admin, 200, targets), { ...defaults, ...targets });
+  assert.deepEqual((await settings(admin)).agentGoals, { ...defaults, ...targets });
 
   const now = new Date().toISOString(), day = now.slice(0, 10), yesterday = new Date(Date.now() - 86400000).toISOString();
   const run = db.prepare("INSERT INTO bdr_discovery_runs (id, day, country, started, status, queued) VALUES (?, ?, ?, ?, 'completed', ?)");

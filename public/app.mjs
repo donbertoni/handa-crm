@@ -1383,7 +1383,7 @@ document.addEventListener('click', async event => {
     if (!pages().some(([id]) => id === page)) return;
     const request = ++navigation;
     const scope = ['funnel', 'leads'].includes(page) ? 'pipeline'
-      : ['dashboard', 'wallet', 'approvals', 'sdr'].includes(page) ? page : 'workspace';
+      : ['dashboard', 'wallet', 'approvals', 'sdr', 'settings'].includes(page) ? page : 'workspace';
     try {
       const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus, , sdrQueue, sdrSettings] = await Promise.all([
         api('bootstrap?scope=' + scope),
