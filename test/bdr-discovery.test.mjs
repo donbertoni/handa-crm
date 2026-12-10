@@ -321,6 +321,31 @@ test('daily discovery studies providers before promoting only verified high-fit 
   assert.equal(sources.length, 12);
 });
 
+test('daily discovery gives artists and businesses ten slots each when both have qualified candidates', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const pending = db.prepare(`INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
+    VALUES ('BR', ?, ?, '[]', '2026-01-01')`);
+  for (let i = 0; i < 12; i++) {
+    const artist = { name: 'Artist ' + i, country: 'BR', youtube_views: 2000000000 };
+    const publisher = { name: 'Publisher ' + i, country: 'BR', segment: 'b2b', business_type: 'catalog_owner',
+      catalog_release_count: 200, ...(i === 11 && { publisher_profile: 'independent_publisher' }) };
+    for (const candidate of [artist, publisher]) pending.run(candidate.name.toLowerCase(), JSON.stringify(candidate));
+  }
+  const read = fn => fn(db), write = read;
+  const discovery = createBdrDiscovery({ read, write, adapters: {}, verification: { activeSources: async () => [] },
+    currentWeights, now, enabledMarkets: async () => ['BR'],
+    evaluate: async (signals, weights) => ({ ...scoringResult(signals, weights), model: 'gemini-fixture' }),
+  });
+  await discovery.tick();
+  const candidates = db.prepare('SELECT payload FROM bdr_candidates ORDER BY rowid').all().map(row => JSON.parse(row.payload));
+  assert.deepEqual(candidates.map(row => row.segment ?? 'b2c'), Array.from({ length: 10 }, () => ['b2c', 'b2b']).flat());
+  assert.equal(candidates[1].name, 'Publisher 11');
+  assert.equal((await discovery.settings()).runs[0].queued, 20);
+});
+
 test('discovery and chat share a quota ceiling that leaves half for verification', async t => {
   const db = openDb(':memory:');
   t.after(() => db.close());

@@ -12,7 +12,7 @@ import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
-import { bdrLeadFields, bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createSdr } from './src/sdr.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
@@ -186,17 +186,33 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!reviewer) forbid();
     const country = input.country ? marketCode(input.country) : null;
     if (input.country && !country) bad('Mercado inválido.');
+    const segment = input.segment;
+    if (segment && !['b2c', 'b2b'].includes(segment)) bad('Segmento inválido.');
+    const payload = db.dialect === 'postgres'
+      ? "CAST(REPLACE(payload, CHR(92) || 'u0000', CHR(92) || 'uFFFD') AS jsonb)" : 'payload';
     const select = db.prepare(`SELECT id, run_id, country, payload, evaluation, model,
       CASE WHEN model IS NULL AND EXISTS (SELECT 1 FROM bdr_discovery_runs WHERE id = bdr_candidates.run_id) THEN 1 ELSE 0 END AS explanation_pending
       FROM bdr_candidates WHERE status = 'pending'` +
-      (country ? ' AND country = ?' : '') + ' ORDER BY created DESC, id LIMIT 500');
-    const rows = await select.all(...(country ? [country] : []));
-    const candidates = rows.map(row => ({ ...row, payload: JSON.parse(row.payload), evaluation: JSON.parse(row.evaluation) }))
+      (country ? ' AND country = ?' : '') +
+      (segment ? ` AND (CASE WHEN ${payload}->>'segment' = 'b2b' THEN 'b2b' ELSE 'b2c' END) = ?` : '') +
+      ' ORDER BY created DESC, id LIMIT 500');
+    const rows = await select.all(...[country, segment].filter(Boolean));
+    const candidates = rows.map(row => {
+      const payload = JSON.parse(row.payload);
+      return { ...row, payload: { ...payload, segment: bdrSegment(payload) }, evaluation: JSON.parse(row.evaluation) };
+    })
       .filter(row => !excludedPublisher(row.payload));
-    return (await Promise.all(candidates.map(async row => {
+    const next = bdrPriorityPicker(await Promise.all(candidates.map(async row => {
       const verification = await getVerification(db, 'bdr', row.id);
-      return { ...row, verification, priority: bdrPriority(row.payload, verification.evidence) };
-    }))).sort((a, b) => compareBdrPriority({ ...a, score: a.evaluation.score }, { ...b, score: b.evaluation.score }));
+      const priority = bdrPriority(row.payload, verification.evidence);
+      return { row: { ...row, verification, priority }, priority, score: row.evaluation.score };
+    })), item => item.row.payload);
+    const shown = { b2c: 0, b2b: 0 }, sorted = [];
+    for (let item; (item = next(shown));) {
+      sorted.push(item.row);
+      shown[item.row.payload.segment]++;
+    }
+    return sorted;
   }
   if (bdrDecision) {
     if (!reviewer) forbid();

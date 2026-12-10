@@ -60,6 +60,16 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   await call('bootstrap', { cookie: first.cookie, status: 403 });
   const { cookie } = await call('change-password', { cookie: first.cookie, body: { password: 'senha definitiva da fixture' } });
   await store.withConnection(async db => {
+    const insert = db.prepare(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created)
+      VALUES (?, 'fixture', 'BR', ?, '{"unscored":true}', '2026-01-01')`);
+    await insert.run('artist', JSON.stringify({ name: 'Artist' }));
+    await insert.run('label', JSON.stringify({ name: 'Nul\0Label', segment: 'b2b' }));
+  }, true);
+  assert.deepEqual((await call('bdr?segment=b2c', { cookie })).result.map(row => row.id), ['artist']);
+  const { result: labels } = await call('bdr?segment=b2b', { cookie });
+  assert.deepEqual(labels.map(row => row.payload.name), ['Nul\0Label']);
+  await store.withConnection(async db => {
+    await db.prepare("DELETE FROM bdr_candidates WHERE run_id = 'fixture'").run();
     await db.prepare('UPDATE settings SET rate = rate WHERE id = 1').run();
     const statuses = await Promise.all(Array.from({ length: 4 }, () => call('icp', { cookie })));
     assert.ok(statuses.every(({ result }) => result.queued === 0));
