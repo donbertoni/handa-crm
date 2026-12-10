@@ -422,26 +422,24 @@ async function showSdr(id) {
   const controls = row => {
     const signedBody = [row.body, row.signature].filter(Boolean).join('\n\n');
     if (row.status === 'draft') {
-      if (!isManager()) return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>`;
+      if (!isManager()) return '';
       return `<form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
       ${field('subject', t("Assunto SDR"), row.subject, 'text', 'maxlength="160" required')}
       ${textarea('body', t("Mensagem SDR"), row.body, 5000)}
       <p class="meeting-transcript">${e(row.signature)}</p>
-      ${select('channel', t("Canal SDR"), [['copy', t("Copiar mensagem")], ['email', t("E-mail")], ['whatsapp', 'WhatsApp']], 'copy')}
       <div class="lead-actions"><button class="secondary" name="action" value="edit">${t("Salvar edição")}</button>
-      <button class="primary" name="action" value="approve">${t("Aprovar rascunho")}</button>
+      <button class="primary" name="action" value="approve">${t("Aprovar e copiar")}</button>
       <button class="secondary" formnovalidate name="action" value="discard">${t("Descartar rascunho")}</button></div>${sdrError}</form>`;
     }
     if (row.status !== 'approved') return '';
     const message = encodeURIComponent(signedBody);
-    const email = row.channel === 'email' && row.destination;
-    const phone = row.channel === 'whatsapp' && /^[1-9]\d{7,14}$/.test(row.destination ?? '') && row.destination;
-    const url = email ? 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message :
-      phone ? 'https://wa.me/' + phone + '?text=' + message : null;
+    const email = row.channel === 'email' ? row.destination : row.email;
+    const phone = row.channel === 'whatsapp' ? row.destination : row.whatsapp;
     return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>
       <div class="lead-actions">
-        <button type="button" class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>
-        ${url ? `<a class="secondary" href="${e(url)}" target="_blank" rel="noopener noreferrer">${t(phone ? "Abrir no WhatsApp" : "Abrir no e-mail")}</a>` : ''}
+        <button type="button" class="primary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>
+        ${/^[1-9]\d{7,14}$/.test(phone ?? '') ? `<a class="secondary" href="https://wa.me/${phone}?text=${e(message)}" target="_blank" rel="noopener noreferrer">${t("Abrir no WhatsApp")}</a>` : ''}
+        ${email ? `<a class="secondary" href="${e('mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message)}" target="_blank" rel="noopener noreferrer">${t("Abrir no e-mail")}</a>` : ''}
       </div>
       <textarea class="sdr-copy-fallback" aria-label="${t("Mensagem SDR")}" rows="6" readonly hidden></textarea>
       <p class="sdr-copy-status" role="status"></p>
@@ -454,7 +452,7 @@ async function showSdr(id) {
     ${!active ? form('first_contact', 'Gerar primeiro contato') : ''}
     ${sent && !reply && !followUp ? form('follow_up', 'Gerar acompanhamento', sent.id) : ''}
     ${sent && !reply ? form('reply', 'Registrar resposta e criar rascunho', sent.id, select('classification', t("Classificação da resposta"), translated(Object.entries(replyClasses)), 'interested')) : ''}
-    ${drafts.map(row => `<section class="document-item"><h3>${t(draftKinds[row.kind])}</h3><p>${t(draftStates[row.status])}
+    ${drafts.map(row => `<section class="document-item" data-sdr-draft="${e(row.id)}"><h3>${t(draftKinds[row.kind])}</h3><p>${t(draftStates[row.status])}
       · ${e(row.language)}${row.classification ? ' · ' + t(replyClasses[row.classification]) : ''}</p>
       ${row.classification === 'interested' ? `<p>${t("Próximo passo sugerido: agendar reunião.")}</p>` : ''}
       ${controls(row)}
@@ -488,7 +486,9 @@ async function copySdr(button) {
   }
   fallback.hidden = copied;
   if (copied) button.focus();
-  status.textContent = t(copied ? "Mensagem copiada" : "Não foi possível copiar automaticamente. Copie o texto selecionado.");
+  const feedback = t(copied ? "Mensagem copiada" : "Não foi possível copiar automaticamente. Copie o texto selecionado.");
+  status.textContent = feedback;
+  toast(feedback);
 }
 
 const reportColumns = {
@@ -1650,11 +1650,17 @@ document.addEventListener('submit', async event => {
       const base = sdrBase(lead);
       if (key === 'sdr-quick') await api(base + '/drafts', 'POST', { kind: 'first_contact' });
       const generated = key === 'sdr-generate' ? await api(base + '/drafts', 'POST', data) : null;
-      if (key === 'sdr-decision') await api(base + '/drafts/' + form.dataset.draft, 'PATCH', { ...data, action: event.submitter?.value });
+      const action = event.submitter?.value;
+      if (key === 'sdr-decision') await api(base + '/drafts/' + form.dataset.draft, 'PATCH',
+        { ...data, action, ...(action === 'approve' ? { channel: 'copy' } : {}) });
       if (key === 'sdr-public') await api(base + '/contacts', 'POST', {});
       if (key === 'sdr-contact') await api(base + '/contacts/' + form.dataset.contact, 'PATCH', {});
       if (['approvals', 'sdr'].includes(state.page)) { state.sdrQueue = await api('sdr/queue'); render(); }
       await showSdr(lead);
+      if (key === 'sdr-decision' && action === 'approve') {
+        const copy = dialog.querySelector(`[data-sdr-draft="${CSS.escape(form.dataset.draft)}"] [data-action="sdr-copy"]`);
+        if (copy) await copySdr(copy);
+      }
       if (generated?.quotaExhausted) toast(t("Resposta registrada. A cota diária acabou; nenhum rascunho foi gerado."));
       return;
     }

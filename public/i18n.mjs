@@ -43,6 +43,7 @@ const messages = {
   "Não foi possível copiar automaticamente. Copie o texto selecionado.": ["No se pudo copiar automáticamente. Copia el texto seleccionado.", "Could not copy automatically. Copy the selected text."],
   "Salvar edição": ["Guardar edición", "Save edit"],
   "Aprovar rascunho": ["Aprobar borrador", "Approve draft"],
+  "Aprovar e copiar": ["Aprobar y copiar", "Approve and copy"],
   "Descartar rascunho": ["Descartar borrador", "Discard draft"],
   "Abrir no WhatsApp": ["Abrir en WhatsApp", "Open in WhatsApp"],
   "Abrir no e-mail": ["Abrir en el correo", "Open in email"],

@@ -1,4 +1,4 @@
-const version = 1;
+const version = 2;
 const url = 'https://handa.app/#check';
 const locales = {
   'pt-BR': {
@@ -55,7 +55,7 @@ const englishAdjectives = { AR: 'Argentine', BO: 'Bolivian', BR: 'Brazilian', CL
 
 export function handaKnowledge(language) {
   const { brief, cta } = locales[language];
-  return `Handa official knowledge v${version} (https://handa.app/what-we-do, https://handa.app/faq): ${brief} Official CTA: ${cta} — ${url}.`;
+  return `Handa official knowledge v${version} (https://handa.app/what-we-do, https://handa.app/faq): ${brief} Official CTA: ${cta} — ${url}. The supported offer is limited to songwriting rights. Distribution, marketing, promotion, release campaigns, playlist pitching and master-recording services are never part of the offer, even for labels and distributors.`;
 }
 
 export const handaKnowledgeVersion = version;
@@ -81,7 +81,7 @@ export function handaSignature(language, sender, country) {
 export function handaDraft({ body, kind, classification, language, segment, businessType }) {
   const copy = locales[language];
   const openings = handaOpenings(language, kind, classification);
-  const introduction = openings.includes(body) ? body : openings[0];
+  const introduction = body ?? openings[0];
   if (kind === 'reply' && classification !== 'interested') {
     return { subject: copy.subject, body: introduction };
   }
