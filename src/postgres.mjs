@@ -8,6 +8,7 @@ import { verificationQuotaColumns, verificationSchema } from './verification.mjs
 import { meetingSchema } from './meetings.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
 import { sdrSchema } from './sdr.mjs';
+import { backfillImportedArtists } from './import-provenance.mjs';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS users (
@@ -135,6 +136,7 @@ export async function openPostgres(connectionString, { readOnly = false } = {}) 
   try {
     if (!readOnly) await withConnection(async (db, client) => {
       await client.query(schema);
+      await client.query(backfillImportedArtists);
       const columns = await db.prepare(`SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = 'handa' AND table_name IN ('agent_sources', 'bdr_chats', 'bdr_discovery_runs')`).all();
       const present = new Set(columns.map(row => row.table_name + '.' + row.column_name));

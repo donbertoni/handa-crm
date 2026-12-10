@@ -12,7 +12,7 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
-import { createVerification, getVerification, verificationQuotaColumns } from '../src/verification.mjs';
+import { createVerification, getVerification, readBackfillLeads, verificationQuotaColumns } from '../src/verification.mjs';
 
 test('rights backfill preview uses public terms and saved MBIDs without changing evidence, quota, manual IPIs or ICP', async t => {
   const db = openDb(':memory:', { demo: false });
@@ -124,6 +124,29 @@ test('rights backfill accepts a same-name stage name only from the approved disc
   assert.equal(await agent.backfillLeadRights(1), true);
   for (const id of [2, 3, 4]) assert.equal(await agent.backfillLeadRights(id), false);
   assert.deepEqual(queries, Array(2).fill('artist:"Public Stagé" AND country:BR'));
+});
+
+test('legacy spreadsheet provenance is captured once from the original import activity', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'handa-import-provenance-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const filename = join(directory, 'fixture.sqlite');
+  let db = openDb(filename, { demo: false });
+  db.exec(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES ('Palco Público', 'Palco Público', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new'),
+    ('Same Name Manual', 'Same Name Manual', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new');
+    INSERT INTO activity (lead, author, body, at)
+    SELECT id, 1, 'Artista importado de 50 Targets Brasil.', created FROM leads WHERE id = 1;`);
+  db.close();
+  db = openDb(filename, { demo: false });
+  assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), ['Palco Público', null]);
+  db.exec("UPDATE leads SET name = 'Name Edit', artist = 'Name Edit' WHERE id = 1");
+  db.close();
+  db = openDb(filename, { demo: false });
+  try {
+    assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), ['Palco Público', null]);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 1);
+  } finally { db.close(); }
 });
 
 test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {

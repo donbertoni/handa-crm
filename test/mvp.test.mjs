@@ -12,6 +12,7 @@ import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
 import { createPublicContactCollector } from '../src/public-contacts.mjs';
 import { addVerificationEvidence, createVerification } from '../src/verification.mjs';
+import { createVerificationSources } from '../src/verification-sources.mjs';
 
 async function setup(t, options = {}) {
   const db = openDb(':memory:');
@@ -161,6 +162,27 @@ test('Render rights backfill rechecks the remaining quota before each batch', as
   assert.deepEqual([next.stopped, next.processed, next.requests, next.needed, next.available], ['quota', 2, 4, 2, 1]);
   assert.equal(calls, 4);
   assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'musicbrainz'").get().used, 5);
+});
+
+test('rights preview searches the committed CSV artist spelling, not manually edited or civil-only names', async t => {
+  const queries = [];
+  const { musicbrainz } = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, wait: async () => {},
+    async request(raw) {
+      queries.push(new URL(raw).searchParams.get('query'));
+      return Response.json({ artists: [] });
+    } });
+  const { request, admin } = await setup(t, { verificationAdapters: { musicbrainz }, verificationInterval: 0, discoveryInterval: 0 });
+  const csv = (contents, commit = true) => request('leads/import', admin, 201, { filename: 'leads.csv',
+    file: Buffer.from(contents).toString('base64'), commit });
+  const { results } = await csv('Artista / Selo;País\nÁgua Viva;BR\nOutro Palco;BR');
+  await csv('Nome civil;País\nNo Public Term;BR');
+  await csv('Artista / Selo;País\nDo Not Save;BR', false);
+  await request('leads', admin, 201, { name: 'Manual Same Name', artist: 'Manual Same Name', country: 'BR', source: 'leads.csv', rep: 1 });
+  await request('leads/' + results[0].id, admin, 200, { artist: 'agua   viva' }, 'PATCH');
+  await request('leads/' + results[1].id, admin, 200, { artist: 'Unverified Manual Edit' }, 'PATCH');
+  const report = await request('agent/rights-backfill/preview', admin, 200, {});
+  assert.deepEqual([report.done, report.eligible, report.skippedNoPublicTerm], [true, 1, 3]);
+  assert.deepEqual(queries, ['artist:"Água Viva" AND country:BR']);
 });
 
 test('changing the public lead identity clears rights evidence and supersedes in-flight lookup claims', async t => {

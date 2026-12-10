@@ -9,6 +9,7 @@ import { meetingSchema } from './meetings.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
 import { sdrSchema } from './sdr.mjs';
+import { backfillImportedArtists } from './import-provenance.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -102,6 +103,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
       if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);
     }
+    db.exec(backfillImportedArtists);
     if (!db.prepare('SELECT 1 FROM settings').get()) {
       db.exec("INSERT INTO settings (id, rate) VALUES (1, 1000); INSERT INTO users (id, name, role) VALUES (1, 'João Bertoni', 'admin');");
       if (demo) seed(db);

@@ -314,6 +314,7 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   assert.deepEqual(db.prepare('SELECT spreadsheet_rank FROM leads ORDER BY tier').all().map(row => row.spreadsheet_rank), ['Tier 1', null]);
   assert.deepEqual(result.retainedDemoUsers, ['Camila Torres']);
   assert.equal(result.recoveries, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity').get().n, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE body LIKE 'Artista importado de %'").get().n, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 2);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
 });
