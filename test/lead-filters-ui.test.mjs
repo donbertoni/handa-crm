@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 test('Partners can combine genre and segment on Funnel and Leads without spreadsheet ranks', async t => {
   const handlers = {};
+  const requests = [];
   const nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, { focus() {}, removeAttribute() {} });
@@ -18,7 +19,10 @@ test('Partners can combine genre and segment on Funnel and Leads without spreads
   ].map((lead, id) => ({ ...lead, id, stage: 'prospecting', updated: '2026-01-01', spreadsheet_rank: 'G4' }));
   const globals = {
     document: { documentElement: {}, getElementById: node, addEventListener(event, handler) { handlers[event] = handler; } },
-    fetch: async path => Response.json(path === '/api/session' ? { user } : { user, leads }),
+    fetch: async path => {
+      requests.push(path);
+      return Response.json(path === '/api/session' ? { user } : { user, leads });
+    },
   };
   for (const [key, value] of Object.entries(globals)) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -68,4 +72,5 @@ test('Partners can combine genre and segment on Funnel and Leads without spreads
     assert.match(node('results').innerHTML, /Jazz Fixture/);
     assert.match(node('results').innerHTML, /Unspecified Fixture/);
   }
+  assert.deepEqual(requests, ['/api/session', '/api/bootstrap', '/api/bootstrap?scope=pipeline', '/api/bootstrap?scope=pipeline']);
 });

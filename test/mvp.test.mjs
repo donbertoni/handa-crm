@@ -357,11 +357,33 @@ test('Prospecting snapshots are server-owned; LATAM markets scope leads, assessm
   assert.deepEqual([punctuation.duplicate, punctuation.queued], [1, 1]);
 });
 
+test('navigation bootstrap scopes dashboard, pipeline and workspace data without broadening access', async t => {
+  const { request, admin, first } = await setup(t);
+  const { id } = await request('leads', admin, 201, { name: 'Scoped Lead', rep: 1, notes: 'Full detail only', country: 'BR' });
+  const full = await request('bootstrap', admin, 200);
+  assert.equal(full.leads.find(lead => lead.id === id).notes, 'Full detail only');
+  const workspace = await request('bootstrap?scope=workspace', admin, 200);
+  assert.ok(workspace.user && workspace.markets && workspace.reps);
+  for (const key of ['leads', 'recoveries', 'agentGoals']) assert.equal(Object.hasOwn(workspace, key), false);
+  const pipeline = await request('bootstrap?scope=pipeline', admin, 200);
+  assert.equal(pipeline.leads.find(lead => lead.id === id).name, 'Scoped Lead');
+  assert.equal(Object.hasOwn(pipeline.leads.find(lead => lead.id === id), 'notes'), false);
+  assert.equal(Object.hasOwn(pipeline, 'recoveries'), false);
+  const dashboard = await request('bootstrap?scope=dashboard', admin, 200);
+  assert.ok(dashboard.agentGoals);
+  assert.ok(Array.isArray(dashboard.recoveries));
+  const partner = await request('bootstrap?scope=pipeline', first, 200);
+  assert.ok(partner.leads.every(lead => lead.rep === partner.user.id));
+  assert.ok(!partner.leads.some(lead => lead.id === id));
+});
+
 test('Static files revalidate and retain security headers on cache hits', async t => {
   const root = await mkdtemp(join(tmpdir(), 'handa-static-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = [['/', 'index.html'], ['/app.mjs', 'app.mjs'], ['/style.css', 'style.css'], ['/i18n.mjs', 'i18n.mjs']];
   await Promise.all(files.map(([, file]) => writeFile(join(root, file), 'First ' + file)));
+  const version = '0123456789abcdef';
+  await writeFile(join(root, 'asset-version.txt'), version);
   const previous = process.env.HANDA_BUILD_DIR;
   process.env.HANDA_BUILD_DIR = root;
   let base;
@@ -370,6 +392,11 @@ test('Static files revalidate and retain security headers on cache hits', async 
     if (previous == null) delete process.env.HANDA_BUILD_DIR;
     else process.env.HANDA_BUILD_DIR = previous;
   }
+  const versioned = await fetch(base + '/app.mjs?v=' + version);
+  assert.equal(versioned.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal((await fetch(base + '/?v=' + version)).headers.get('cache-control'), 'no-cache');
+  assert.equal((await fetch(base + '/app.mjs?v=abcdef0123456789')).headers.get('cache-control'), 'no-cache');
+  assert.equal((await fetch(base + '/healthz?v=' + version)).headers.get('cache-control'), 'no-store');
   for (const [path, file] of files) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200);

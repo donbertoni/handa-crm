@@ -78,16 +78,27 @@ export const agentTokenMatches = (expected, supplied) => Boolean(expected && typ
   timingSafeEqual(digest(expected), digest(supplied)));
 
 export async function getVerification(db, kind, target, history = false) {
-  const jobs = await db.prepare('SELECT source, status, error, last_run FROM verification_jobs WHERE kind = ? AND target = ? ORDER BY source').all(kind, String(target));
-  const rows = await db.prepare(`SELECT source, field, value, url, verified_at, method FROM verification_evidence
-    WHERE kind = ? AND target = ? ORDER BY verified_at DESC, id DESC`).all(kind, String(target));
-  const seen = new Set();
-  return { jobs, evidence: (history ? rows : rows.filter(row => {
+  return (await getVerifications(db, kind, [target], history)).get(String(target));
+}
+
+export async function getVerifications(db, kind, targets, history = false) {
+  const result = new Map(targets.map(target => [String(target), { jobs: [], evidence: [] }]));
+  if (!result.size) return result;
+  const where = `WHERE kind = ? AND target IN (${[...result.keys()].map(() => '?').join(',')})`;
+  const params = [kind, ...result.keys()];
+  const jobs = await db.prepare(`SELECT target, source, status, error, last_run FROM verification_jobs ${where} ORDER BY target, source`).all(...params);
+  const evidence = await db.prepare(`SELECT target, source, field, value, url, verified_at, method FROM verification_evidence
+    ${where} ORDER BY target, verified_at DESC, id DESC`).all(...params);
+  for (const { target, ...job } of jobs) result.get(target).jobs.push(job);
+  let previous, seen = new Set();
+  for (const { target, ...row } of evidence) {
+    if (target !== previous) { previous = target; seen = new Set(); }
     const key = row.source + ':' + row.field;
-    if (seen.has(key)) return false;
+    if (!history && seen.has(key)) continue;
     seen.add(key);
-    return true;
-  })).map(row => ({ ...row, value: JSON.parse(row.value) })) };
+    result.get(target).evidence.push({ ...row, value: JSON.parse(row.value) });
+  }
+  return result;
 }
 
 export async function addVerificationEvidence(db, kind, target, items, at) {
@@ -237,6 +248,22 @@ export function createVerification({ read, write, adapters, currentWeights, with
     if (running || !Object.values(adapters).some(adapter => adapter.available)) return false;
     running = true;
     try {
+      const targetExists = `((kind = 'lead' AND EXISTS (SELECT 1 FROM leads WHERE CAST(id AS TEXT) = target AND is_demo = 0))
+        OR (kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates WHERE id = target AND status = 'pending')))`;
+      const available = await read(async db => {
+        const sources = await activeSources(db);
+        if (!sources.length) return false;
+        const placeholders = sources.map(() => '(?)').join(',');
+        return db.prepare(`WITH enabled_sources(source) AS (VALUES ${placeholders})
+          SELECT 1 WHERE EXISTS (SELECT 1 FROM verification_jobs WHERE source IN (SELECT source FROM enabled_sources)
+            AND next_at <= ? AND ${targetExists})
+          OR EXISTS (SELECT 1 FROM leads l CROSS JOIN enabled_sources s WHERE l.is_demo = 0 AND NOT EXISTS
+            (SELECT 1 FROM verification_jobs j WHERE j.kind = 'lead' AND j.target = CAST(l.id AS TEXT) AND j.source = s.source))
+          OR EXISTS (SELECT 1 FROM bdr_candidates b CROSS JOIN enabled_sources s WHERE b.status = 'pending' AND NOT EXISTS
+            (SELECT 1 FROM verification_jobs j WHERE j.kind = 'bdr' AND j.target = b.id AND j.source = s.source))`)
+          .get(...sources, iso(now()));
+      });
+      if (!available) return false;
       const claimed = await write(async db => {
         const sources = await activeSources(db);
         const nowISO = iso(now());
@@ -250,8 +277,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }
         if (!sources.length) return null;
         const job = await db.prepare(`SELECT * FROM verification_jobs WHERE source IN (${sources.map(() => '?').join(',')})
-          AND next_at <= ? AND ((kind = 'lead' AND EXISTS (SELECT 1 FROM leads WHERE CAST(id AS TEXT) = target AND is_demo = 0))
-          OR (kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates WHERE id = target AND status = 'pending')))
+          AND next_at <= ? AND ${targetExists}
           ORDER BY next_at, kind, target, source LIMIT 1`).get(...sources, nowISO);
         if (!job) return null;
         const claim = randomUUID();

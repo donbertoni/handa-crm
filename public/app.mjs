@@ -1196,8 +1196,8 @@ function leadForm(lead = {}) {
   </div></details></div>${actions(t("Salvar artista"))}</form>`);
 }
 
-function recoveryForm(row = {}, selectedLead) {
-  const choices = state.data.leads.filter(l => hasSignedContract(l.stage) || l.id === row.lead).map(l => [l.id, l.artist || l.name]);
+function recoveryForm(leads, row = {}, selectedLead) {
+  const choices = leads.filter(l => hasSignedContract(l.stage) || l.id === row.lead).map(l => [l.id, l.artist || l.name]);
   showDialog(row.id ? t("Editar recebimento") : t("Registrar recebimento"), `<form class="dialog-form" data-form="recovery" data-id="${row.id || ''}" novalidate>
     <div class="form-content"><div class="form-grid">
     ${select('lead', t("Artista com contrato assinado *"), [['', t("Selecione")], ...choices], row.lead || selectedLead, row.id ? 'disabled' : 'required')}
@@ -1375,9 +1375,11 @@ document.addEventListener('click', async event => {
     const page = button.dataset.page || pages()[0][0];
     if (!pages().some(([id]) => id === page)) return;
     const request = ++navigation;
+    const scope = ['funnel', 'leads'].includes(page) ? 'pipeline'
+      : ['dashboard', 'wallet', 'approvals', 'sdr'].includes(page) ? page : 'workspace';
     try {
       const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus, , sdrQueue, sdrSettings] = await Promise.all([
-        api('bootstrap'),
+        api('bootstrap?scope=' + scope),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
         page === 'icp' ? api('icp') : null,
@@ -1393,7 +1395,11 @@ document.addEventListener('click', async event => {
         page === 'settings' && isAdmin() ? api('sdr/settings') : null,
       ]);
       if (request !== navigation) return;
-      state.data = data;
+      if (data.user.id !== state.data.user.id || data.user.role !== state.data.user.role) {
+        showAuth(null, t("Sua sessão expirou. Entre novamente."));
+        return;
+      }
+      state.data = { ...state.data, ...data };
       if (users) state.users = users;
       if (report) state.report = report;
       if (icp) state.icp = icp;
@@ -1582,7 +1588,10 @@ document.addEventListener('click', async event => {
       state.data = data;
       leadForm(freshLead);
     }
-    if (action === 'recovery') recoveryForm(state.data.recoveries.find(r => r.id === Number(id)), Number(lead));
+    if (action === 'recovery') {
+      const data = state.page === 'wallet' ? state.data : await api('bootstrap?scope=wallet');
+      recoveryForm(data.leads, data.recoveries.find(row => row.id === Number(id)), Number(lead));
+    }
     if (action === 'delete' && confirm(t("Excluir este lead e o histórico de atividades?"))) {
       await api('leads/' + id, 'DELETE');
       dialog.close();
