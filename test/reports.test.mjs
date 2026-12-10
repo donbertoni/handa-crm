@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReport } from '../src/reports.mjs';
+import { buildPartnerPerformance, buildReport } from '../src/reports.mjs';
 import { csvText } from '../src/domain.mjs';
+
+test('Partner contact totals count distinct leads in São Paulo calendar periods', () => {
+  const leads = [1, 2, 3, 4, 5].map(id => ({ id, name: String(id), rep: 10, stage: 'prospecting', created: '2025-01-01' }));
+  const contacts = [
+    [1, '2026-07-14T14:00:00Z'], [1, '2026-07-14T15:00:00Z'], [2, '2026-07-14T02:00:00Z'],
+    [3, '2026-07-12T14:00:00Z'], [4, '2026-06-30T14:00:00Z'], [5, '2026-07-15T14:00:00Z'],
+  ].map(([lead, at]) => ({ lead, at }));
+  const result = buildPartnerPerformance(leads, [], contacts, 10, '2026-07-14');
+  assert.deepEqual(result.contacted, { day: 1, week: 2, month: 3, semester: 3 });
+  assert.deepEqual(result.leads.map(row => row.contacts), [2, 1, 1, 1, 0]);
+});
 
 test('reports use stage and signing history, filters, and locked receipt attribution', () => {
   const at = day => `2026-03-${String(day).padStart(2, '0')} 12:00:00`;

@@ -30,7 +30,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     });
     globalThis.fetch = async path => ({
       ok: true,
-      json: async () => path.endsWith('/session') ? { user } : {
+      json: async () => path.endsWith('/session') ? { user } : path === '/api/sdr/queue' ? [] :
+        path === '/api/partner/performance' ? { conversion: [], closing: null, contacted: { day: 0, week: 0, month: 0, semester: 0 }, leads: [] } : {
         user, leads: [...leads], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
         recoveries: [...recoveries],
       },
@@ -71,9 +72,11 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.doesNotMatch(node('main').innerHTML, /recovery-entry-hint/);
     user.role = 'partner';
     await go('wallet');
-    assert.doesNotMatch(node('nav').innerHTML, /data-page="performance"/);
+    assert.match(node('nav').innerHTML, /data-page="performance"/);
     const partnerWallet = node('main').innerHTML;
     await go('performance');
+    assert.match(node('main').innerHTML, /<h1>Rendimiento<\/h1>/);
+    await go('wallet');
     assert.equal(node('main').innerHTML, partnerWallet);
     await listeners.get('change')({ target: { dataset: { locale: '' }, value: 'pt-BR' } });
     await listeners.get('click')({ target: { closest: () => ({ classList: { contains: () => false }, dataset: { action: 'logout' } }) } });

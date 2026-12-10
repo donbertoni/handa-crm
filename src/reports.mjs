@@ -19,7 +19,7 @@ function stageEvent(entry) {
   return to && (!legacy[1] || from) ? { from, to, at: entry.at } : null;
 }
 
-export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, country, segment, now, today = saoPauloDay(now) }) {
+export function buildReport({ leads, activity, recoveries, partners }, { from, to, tier, partner, country, segment, now, today = saoPauloDay(now), useCurrentStageWithoutHistory = false }) {
   const inPeriod = value => value && (!from || day(value) >= from) && (!to || day(value) <= to);
   const asOf = !to || to > today ? today : to;
   const tierLeads = leads.filter(lead => (!tier || lead.tier === tier) && (!country || marketCode(lead.country) === country) &&
@@ -40,7 +40,7 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
   function timeline(lead) {
     const events = transitions.get(lead.id) ?? [];
     if (events[0]?.from) return [{ to: events[0].from, at: lead.created }, ...events];
-    return events.length ? events : [{ to: lead.stage === 'prospecting' ? 'prospecting' : null, at: lead.created }];
+    return events.length ? events : [{ to: useCurrentStageWithoutHistory || lead.stage === 'prospecting' ? lead.stage : null, at: lead.created }];
   }
   const firstSignings = new Map([...transitions].flatMap(([id, events]) => {
     const first = events.find(event => hasSignedContract(event.to) && !hasSignedContract(event.from));
@@ -98,6 +98,29 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
       approvalRate: ratio(approvals, approvals + rejections), approvalDays: average(approvalTimes) };
   });
   return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)), recoveries: receipts };
+}
+
+export function buildPartnerPerformance(leads, activity, contacts, owner, today = saoPauloDay()) {
+  const { conversion, partners } = buildReport({ leads, activity, recoveries: [], partners: [{ id: owner }] },
+    { partner: owner, today, useCurrentStageWithoutHistory: true });
+  const date = new Date(today + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+  const starts = { day: today, week: date.toISOString().slice(0, 10), month: today.slice(0, 7) + '-01',
+    semester: today.slice(0, 4) + (today.slice(5, 7) < '07' ? '-01-01' : '-07-01') };
+  const contacted = Object.fromEntries(Object.keys(starts).map(period => [period, new Set()]));
+  const counts = new Map();
+  for (const contact of contacts) {
+    const at = day(contact.at);
+    if (!at || at > today) continue;
+    counts.set(contact.lead, (counts.get(contact.lead) ?? 0) + 1);
+    for (const [period, start] of Object.entries(starts)) if (at >= start) contacted[period].add(contact.lead);
+  }
+  return {
+    conversion: conversion.filter(row => row.advanced != null).map(({ stage, entered, advanced, conversion }) => ({ stage, entered, advanced, conversion })),
+    closing: partners[0].conversion,
+    contacted: Object.fromEntries(Object.entries(contacted).map(([period, ids]) => [period, ids.size])),
+    leads: leads.map(lead => ({ id: lead.id, name: lead.artist || lead.name, contacts: counts.get(lead.id) ?? 0 })),
+  };
 }
 
 export function buildPerformance(data, filters) {
