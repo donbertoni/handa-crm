@@ -9,7 +9,7 @@ const discoveryPayloadForBackfill = `(SELECT b.payload FROM bdr_candidates b JOI
   WHERE b.lead = leads.id AND b.status = 'approved' AND a.at >= leads.created
   ORDER BY a.at DESC, a.id DESC LIMIT 1) AS discovery_payload`;
 export const readBackfillLeads = db => db.prepare(`SELECT id, name, artist, segment, business_type, country, links, enrichment_sources,
-  ipi, CASE WHEN ${hasMusicBrainzRights} THEN 1 ELSE 0 END AS has_rights, ${discoveryPayloadForBackfill}
+  ipi, created, CASE WHEN ${hasMusicBrainzRights} THEN 1 ELSE 0 END AS has_rights, ${discoveryPayloadForBackfill}
   FROM leads WHERE is_demo = 0 ORDER BY id`).all();
 const readUnverifiedLead = (db, id) => db.prepare(`SELECT leads.*, ${discoveryPayloadForBackfill}
   FROM leads WHERE id = ? AND is_demo = 0 AND NOT ${hasMusicBrainzRights}`).get(id);
@@ -118,10 +118,11 @@ export function createVerification({ read, write, adapters, currentWeights, with
     await savePersonalUsage(db, user, day, used + 1);
     return true;
   }
-  async function spend(source, units, user, detailUnits = 0, discovery = false) {
+  async function spend(source, units, user, detailUnits = 0, discovery = false, expectedDay) {
     return write(async db => {
       const row = await config(db, source);
       const day = iso(now()).slice(0, 10);
+      if (expectedDay && day !== expectedDay) return false;
       const used = row.day === day ? row.used : 0;
       const chatUsed = row.day === day ? row.chat_used : 0;
       const discoveryUsed = row.day === day ? row.discovery_used ?? 0 : 0;
@@ -308,22 +309,26 @@ export function createVerification({ read, write, adapters, currentWeights, with
       return true;
     } finally { running = false; }
   }
+  async function saveBackfillLeadRights(lead, evidence, at) {
+    const rights = evidence.filter(item => item.field === 'musicbrainz_rights').map(item => ({ ...item, source: 'musicbrainz' }));
+    if (!rights.length) return false;
+    return write(async db => {
+      const current = await readUnverifiedLead(db, lead.id);
+      if (!current || ['created', 'name', 'artist', 'country', 'segment', 'business_type', 'links', 'enrichment_sources',
+        'discovery_payload', 'ipi'].some(field => lead[field] !== current[field])) return false;
+      await addVerificationEvidence(db, 'lead', lead.id, rights, at);
+      return true;
+    });
+  }
   async function backfillLeadRights(id) {
-    const job = { kind: 'lead', target: String(id), source: 'musicbrainz' };
     const adapter = adapters.musicbrainz;
     if (!adapter?.available || !adapter.rightsLookup) throw new Error('MusicBrainz não configurado.');
     const lead = await read(db => readUnverifiedLead(db, id));
     if (!lead || !musicBrainzRightsTarget(lead, backfillRightsOptions)) return false;
     const evidence = await adapter.rightsLookup(lead, spend, backfillRightsOptions);
-    if (!evidence.length) return false;
-    return write(async db => {
-      const current = await readUnverifiedLead(db, id);
-      if (!current || ['name', 'artist', 'country', 'segment', 'business_type', 'links', 'enrichment_sources', 'discovery_payload']
-        .some(field => lead[field] !== current[field])) return false;
-      await persist(db, job, evidence, iso(now()));
-      return true;
-    });
+    return saveBackfillLeadRights(lead, evidence, iso(now()));
   }
   return { spend, spendPersonal, spendDiscovery: (source, units, detailUnits) => spend(source, units, null, detailUnits, true),
-    settings, configure, activeSources, enqueueLead, tick, backfillLeadRights };
+    settings, configure, activeSources, enqueueLead, tick, backfillLeadRights, saveBackfillLeadRights,
+    chargeBackfillRequests: (units, day) => spend('musicbrainz', units, null, 0, false, day) };
 }

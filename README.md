@@ -209,6 +209,10 @@ Só após uma prévia completa e um novo backup privado com modo `600`, execute 
 
 A exceção da descoberta exige um vínculo de aprovação no histórico do lead atual. Aprovações anteriores sem esse vínculo não autorizam a busca por nomes iguais.
 
+No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/rights-backfill/apply` com JSON e sessão de Admin ou `Authorization: Bearer $HANDA_AGENT_TOKEN`. Envie `{}` à prévia para iniciar. Reenvie `{"runId":"…"}` até `done: true`; cada resposta traz o progresso acumulado. Se houver HTTP 503 do MusicBrainz (`stopped: "musicbrainz_503"`) ou esgotamento da cota, pare sem aplicar. O verificador recorrente permanece ativo.
+
+Só depois da prévia completa e de um novo backup privado com modo `600`, envie `{"runId":"…","backupConfirmed":true}` à aplicação em lotes até `done: true`. A aplicação salva os resultados da prévia sem consultar novamente o provedor e contabiliza o uso na cota antes de gravar evidências. Leads alterados ou já verificados desde a prévia não recebem evidência antiga. O progresso fica em memória: há uma prévia por processo e dia UTC, e a aplicação exige a mesma instância e o mesmo dia. O MusicBrainz recebe `HandaCRM/<versão do pacote> (<contato>)`, com o contato informado no `MUSICBRAINZ_USER_AGENT` ou a página pública de issues do projeto.
+
 ## Backup do banco
 
 `node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.

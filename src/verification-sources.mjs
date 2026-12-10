@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import pkg from '../package.json' with { type: 'json' };
 import { normalizeSearch } from './domain.mjs';
 
 export const verificationSources = {
@@ -99,6 +100,9 @@ function youtubeArtist({ channelTitle = '', title = '' }) {
 }
 
 export function createVerificationSources({ env = process.env, request = fetch, wait = delay, now = Date.now } = {}) {
+  const contact = env.MUSICBRAINZ_USER_AGENT?.match(/\(\s*([^()\s]+)\s*\)\s*$/)?.[1];
+  const operator = /^(https?:\/\/[^\s]+|[^\s@]+@[^\s@]+\.[^\s@]+)$/.test(contact ?? '') ? contact
+    : 'https://github.com/donbertoni/handa-crm/issues';
   let mbLast = 0, mbQueue = Promise.resolve(), spotifyToken, tokenUntil = 0;
   const read = async (source, url, spend, units = 1, options = {}) => {
     const run = async () => {
@@ -137,7 +141,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
     return api('spotify', 'https://api.spotify.com/v1/' + path, params, spend, 1, { headers: { Authorization: 'Bearer ' + spotifyToken } });
   };
   const musicbrainz = (path, params, spend) => api('musicbrainz', 'https://musicbrainz.org/ws/2/' + path, { ...params, fmt: 'json' }, spend, 1, {
-    headers: { 'User-Agent': env.MUSICBRAINZ_USER_AGENT },
+    headers: { 'User-Agent': `HandaCRM/${pkg.version} (${operator})` },
   });
   const lastfm = (params, spend) => api('lastfm', 'https://ws.audioscrobbler.com/2.0/', { ...params, api_key: env.LASTFM_API_KEY, format: 'json' }, spend);
   const bands = (artist, path, params, spend) => api('bandsintown', 'https://rest.bandsintown.com/artists/' + encodeURIComponent(artist) + path,
