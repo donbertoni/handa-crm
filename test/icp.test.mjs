@@ -12,15 +12,20 @@ test('Gemini SDR always receives the localized Handa knowledge before market gui
   const gemini = createGemini({ key: 'test', wait: async () => {}, request: async (_url, options) => {
     const { systemInstruction, contents } = JSON.parse(options.body);
     const payload = JSON.parse(contents[0].parts[0].text);
-    seen.push([payload.language, systemInstruction.parts[0].text]);
-    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ subject: 'unused', body: payload.openings[0] }) }] } }] });
+    seen.push([payload.language, systemInstruction.parts[0].text, payload.marketGuidance]);
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ subject: '', body: payload.openings[0] }) }] } }] });
   } });
   for (const language of ['pt-BR', 'es', 'en']) await gemini.draft({ language, kind: 'first_contact' }, 'Fixture market guidance');
-  for (const [[language, prompt], phrase] of seen.map((entry, i) => [entry, ['direitos mecânicos', 'derechos mecánicos', 'mechanical rights'][i]])) {
+  for (const [[language, prompt, guidance], phrase] of seen.map((entry, i) => [entry, ['direitos mecânicos', 'derechos mecánicos', 'mechanical rights'][i]])) {
     assert.ok(prompt.includes(phrase), language);
-    assert.match(prompt, /^Handa official knowledge v1.*https:\/\/handa\.app\/#check/);
-    assert.ok(prompt.endsWith('Approved market guidance: Fixture market guidance'));
+    assert.match(prompt, /^Handa official knowledge v2.*https:\/\/handa\.app\/#check/);
+    assert.match(prompt, /Distribution, marketing, promotion, release campaigns, playlist pitching/);
+    assert.match(prompt, /select one exact string from openings/);
+    assert.doesNotMatch(prompt, /Fixture market guidance/);
+    assert.equal(guidance, 'Fixture market guidance');
   }
+  await gemini.draft({ language: 'pt-BR', kind: 'first_contact' }, '', { retry: true });
+  assert.match(seen.at(-1)[1], /previous response failed validation/);
 });
 
 test('Gemini sees only allowlisted ICP signals, never identifiable data', async () => {

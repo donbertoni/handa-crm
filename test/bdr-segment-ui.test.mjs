@@ -9,21 +9,38 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
     return nodes.get(id);
   };
   const user = { role: 'admin', name: 'Admin Fixture', locale: 'en' };
-  const bootstrap = { user, leads: [], recoveries: [], reps: [], managers: [], markets: ['BR'] };
+  const bootstrap = { user, leads: [], recoveries: [], managers: [], markets: ['BR'],
+    reps: [{ id: 1, name: 'Active Partner', active: 1 }, { id: 2, name: 'Inactive Partner', active: 0 }] };
+  const chatActions = [];
+  const profile = { source: 'youtube', name: 'Channel Fixture', url: 'https://www.youtube.com/channel/fixture',
+    thumbnail: 'https://yt3.ggpht.com/channel', subscribers: 25 };
+  let chat = { turns: [], candidates: [] };
   const rows = [
-    { id: 'artist', country: 'BR', payload: { name: 'Legacy Artist' } },
-    { id: 'company', country: 'BR', payload: { name: 'Publisher Fixture', segment: 'b2b' } },
+    { id: 'artist', country: 'BR', referring_partner_active: false, payload: { name: 'Legacy Artist', referring_partner: 2 } },
+    { id: 'company', country: 'BR', referring_partner_active: true, payload: { name: 'Publisher Fixture', segment: 'b2b', referring_partner: 1 } },
   ].map(row => ({ ...row, evaluation: { unscored: true } }));
   const globals = {
     document: { documentElement: {}, getElementById: node, querySelector() { return null; },
       addEventListener(event, handler) { handlers[event] = handler; } },
-    async fetch(path) {
+    FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
+    async fetch(path, options) {
       requests.push(path);
+      if (path === '/api/sdr/queue') return Response.json([{ lead: 1, name: 'Draft Fixture', kind: 'first_contact', status: 'draft' }]);
       if (path.startsWith('/api/bdr?')) {
         const segment = new URL(path, 'https://example.test').searchParams.get('segment');
         return Response.json(rows.filter(row => !segment || (row.payload.segment ?? 'b2c') === segment));
       }
-      if (path === '/api/bdr/chat') return Response.json({ turns: [], candidates: [] });
+      if (path === '/api/bdr/chat') {
+        if (options.method === 'POST') {
+          const input = JSON.parse(options.body);
+          chatActions.push(input);
+          if (input.action === 'search') chat = { turns: [{ name: input.name, country: input.country, count: 1 }], candidates: [profile] };
+          if (input.action === 'dismiss') chat = { ...chat, candidates: [], dismissed: true };
+          if (input.action === 'select') chat = { ...chat, result: { draft: { artist: profile.name },
+            evaluation: { score: 65, verdict: 'medium', reasons: ['streaming'] }, evidence: [] } };
+        }
+        return Response.json(chat);
+      }
       return Response.json(bootstrap);
     },
   };
@@ -42,13 +59,27 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   });
   t.after(() => hook.deregister());
   await import('../public/app.mjs');
+  assert.equal(node('breadcrumb').textContent, 'Approvals');
+  assert.match(node('main').innerHTML, /Draft Fixture/);
   const click = dataset => handlers.click({ target: { closest: () => ({ dataset, classList: { contains: () => false } }) },
     preventDefault() {} });
   await click({ page: 'prospecting' });
   const html = () => node('main').innerHTML;
+  const links = () => [...node('nav').innerHTML.matchAll(/data-page="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(links(), ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'import',
+    'wallet', 'reports', 'performance', 'users', 'documents', 'settings']);
+  assert.deepEqual([...node('nav').innerHTML.matchAll(/role="group" aria-label="([^"]+)"/g)].map(match => match[1]),
+    ['Home', 'Agents', 'Sales', 'Finance', 'Management', 'Help']);
+  assert.equal(node('breadcrumb').textContent, 'BDR agent');
+  assert.match(html(), /<h1>BDR agent<\/h1>/);
   assert.match(html(), /data-segment="" aria-pressed="true">All/);
   assert.match(html(), /Legacy Artist/);
   assert.match(html(), /Publisher Fixture/);
+  const approval = id => html().match(new RegExp(`<form data-form="bdr-approve" data-id="${id}"[^>]*>([\\s\\S]*?)</form>`))[1];
+  assert.match(approval('artist'), /<select name="rep" required><option value="" selected>Select<\/option><option value="1">Active Partner<\/option>/);
+  assert.doesNotMatch(approval('artist'), /Inactive Partner/);
+  assert.match(approval('company'), /Partner: Active Partner/);
+  assert.doesNotMatch(approval('company'), /<select/);
   const filter = segment => click({ action: 'filter-bdr-segment', segment });
   await filter('b2c');
   assert.match(html(), /Legacy Artist/);
@@ -62,4 +93,43 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.deepEqual(requests.filter(path => path.startsWith('/api/bdr?')), [
     '/api/bdr?country=&segment=', '/api/bdr?country=&segment=b2c', '/api/bdr?country=&segment=b2b', '/api/bdr?country=&segment=',
   ]);
+  assert.match(html(), /<details class="panel document-section"\s*><summary>Manual assessment/);
+  assert.match(html(), /<details class="optional-fields"><summary>Import suggestions \(JSON\/CSV\)/);
+  const submit = (key, fields, id) => {
+    const controls = {};
+    const form = { fields, dataset: { form: key, id }, closest() { return this; },
+      querySelector: selector => controls[selector] ??= {} };
+    return handlers.submit({ target: form, preventDefault() {} });
+  };
+  const search = () => submit('bdr-chat-search', { name: 'Fixture', country: 'BR' });
+  await search();
+  assert.match(html(), /This is the artist/);
+  assert.match(html(), /25 subscribers/);
+  assert.match(html(), /<img src="https:\/\/yt3\.ggpht\.com\/channel"/);
+  assert.match(html(), /href="https:\/\/www\.youtube\.com\/channel\/fixture"/);
+  assert.doesNotMatch(html(), /profile_youtube|Assess selected profile|bdr-chat-result/);
+  await submit('bdr-chat-dismiss', {});
+  assert.match(html(), /No profile confirmed/);
+  assert.doesNotMatch(html(), /This is the artist/);
+  await search();
+  await submit('bdr-chat-select', {}, '0');
+  assert.match(html(), /class="bdr-chat-result"/);
+  assert.match(html(), /65\/100/);
+  assert.match(html(), /Royalty recovery signals/i);
+  assert.doesNotMatch(html(), /This is the artist/);
+  assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select']);
+  assert.deepEqual(chatActions.at(-1).indices, [0]);
+  for (const [role, locale, expected, label, landing] of [
+    ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
+      'wallet', 'reports', 'performance', 'users', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],
+    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'documents'], 'Agente BDR', 'Meu funil'],
+  ]) {
+    Object.assign(user, { role, locale });
+    await submit('login', {});
+    assert.deepEqual(links(), expected);
+    assert.match(node('nav').innerHTML, new RegExp(label));
+    assert.equal(node('breadcrumb').textContent, landing);
+    if (role === 'gestor') assert.match(html(), /Draft Fixture/);
+    assert.doesNotMatch(html(), /data-form="bdr-ingest"/);
+  }
 });

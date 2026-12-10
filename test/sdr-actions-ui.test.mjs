@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
 test('approved SDR actions keep signed copy separate from the optional channel link', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const handlers = {};
   const nodes = new Map();
   const element = id => {
@@ -14,15 +15,28 @@ test('approved SDR actions keep signed copy separate from the optional channel l
   };
   const draft = { id: 'key', kind: 'first_contact', language: 'pt-BR', subject: 'Subject', body: 'Copy & paste', signature: 'Sender' };
   const user = { role: 'partner', name: 'Partner Fixture', locale: 'pt-BR' };
-  let row, clipboardMode = 'success', legacyCopyResult = false, copied, selected;
+  let row, clipboardMode = 'success', legacyCopyResult = false, copied, selected, decision, copyButton;
+  const actions = [];
   const globals = {
     document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; },
       execCommand(command) { assert.equal(command, 'copy'); return legacyCopyResult; } },
     navigator: { clipboard: { async writeText(message) {
+      actions.push(['copy', message]);
       if (clipboardMode === 'blocked') throw Error('Clipboard blocked');
       copied = message;
     } } },
-    fetch: async path => Response.json(path === '/api/sdr/leads/1' ? { drafts: [row], contacts: [], events: [] } : { user, leads: [] }),
+    CSS: { escape: value => value },
+    FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
+    fetch: async (path, options) => {
+      if (path === '/api/sdr/leads/1/drafts/key') {
+        actions.push(['approve']);
+        assert.equal(options.method, 'PATCH');
+        decision = JSON.parse(options.body);
+        row = { ...row, status: 'approved', ...decision };
+      }
+      return Response.json(path === '/api/sdr/queue' ? [] : path === '/api/sdr/leads/1'
+        ? { drafts: [row], contacts: [], events: [] } : { user, leads: [] });
+    },
   };
   for (const [key, value] of Object.entries(globals)) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -44,7 +58,7 @@ test('approved SDR actions keep signed copy separate from the optional channel l
     await click({ dataset: { action: 'sdr', id: '1' }, classList: { contains: () => false } });
     return element('dialog').innerHTML;
   }
-  assert.doesNotMatch(await render('draft', 'whatsapp', '5511999990000'), /data-action="sdr-copy"|https:\/\/wa\.me\//);
+  assert.doesNotMatch(await render('draft', 'whatsapp', '5511999990000'), /data-action="sdr-copy"|https:\/\/wa\.me\/|Copy &amp; paste/);
   const phone = await render('approved', 'whatsapp', '5511999990000');
   assert.match(phone, /data-action="sdr-copy" data-message="Subject\n\nCopy &amp; paste\n\nSender"/);
   assert.match(phone, /https:\/\/wa\.me\/5511999990000\?text=Copy%20%26%20paste%0A%0ASender/);
@@ -80,4 +94,24 @@ test('approved SDR actions keep signed copy separate from the optional channel l
   assert.equal(selected, message);
   assert.equal(fallback.hidden, false);
   assert.match(status.textContent, /Copie o texto selecionado/);
+
+  user.role = 'admin';
+  const login = { fields: {}, dataset: { form: 'login' }, closest() { return this; }, querySelector() { return {}; } };
+  await handlers.submit({ target: login, preventDefault() {} });
+  const pending = await render('draft');
+  assert.match(pending, /Aprovar e copiar/);
+  assert.doesNotMatch(pending, /<select name="channel"/);
+  const approvedMessage = 'Edited subject\n\nEdited body\n\nSender';
+  copyButton = { ...copy, dataset: { message: approvedMessage } };
+  element('dialog').querySelector = selector => selector.includes('[data-sdr-draft="key"]') ? copyButton : null;
+  const controls = { '[data-sdr-signature]': { textContent: 'Sender' } };
+  const form = { fields: { subject: 'Edited subject', body: 'Edited body' },
+    dataset: { form: 'sdr-decision', id: '1', draft: 'key' }, closest() { return this; },
+    querySelector: selector => controls[selector] ??= {} };
+  await handlers.submit({ target: form, submitter: { value: 'approve' }, preventDefault() {} });
+  assert.deepEqual(decision, { ...form.fields, action: 'approve', channel: 'copy' });
+  assert.deepEqual(actions.slice(-2), [['copy', approvedMessage], ['approve']]);
+  assert.match(element('dialog').innerHTML, /class="primary" data-action="sdr-copy"/);
+  assert.equal(selected, approvedMessage);
+  assert.match(element('toast').textContent, /Copie o texto selecionado/);
 });

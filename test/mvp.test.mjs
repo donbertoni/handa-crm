@@ -638,6 +638,18 @@ test('approved email survives capitalization and whitespace changes, but not a n
   assert.equal((await request(base, first, 200)).drafts[0].destination, null);
 });
 
+test('approved copy uses the most recently confirmed contact when the lead has no valid email', async t => {
+  const { db, request, admin, first } = await setup(t, { verificationAdapters: {}, gemini: null });
+  const { id } = await request('leads', first, 201, { name: 'Contact priority', country: 'BR' });
+  db.prepare(`INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at, confirmed_at)
+    VALUES ('collected-later', ?, 'email', 'older@example.test', 'https://example.test', '2026-01-02', '2026-01-02'),
+    ('confirmed-later', ?, 'email', 'current@example.test', 'https://example.test', '2026-01-01', '2026-01-03')`).run(id, id);
+  const base = 'sdr/leads/' + id;
+  const { id: key } = await request(base + '/drafts', first, 201, { kind: 'first_contact' });
+  await request(base + '/drafts/' + key, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  assert.equal((await request(base, first, 200)).drafts[0].email, 'current@example.test');
+});
+
 test('Partners can request and log approved drafts only on their own lead', async t => {
   const { db, request, admin, gestor, first, second } = await setup(t, {
     verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },
@@ -658,6 +670,8 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   db.prepare("INSERT INTO sdr_contacts (id, lead, kind, value, source_url, listed_at) VALUES ('private-to-staff', ?, 'email', 'listed@example.test', 'https://example.test/', '2026-01-01')").run(id);
   const pending = await request(base, first, 200);
   assert.equal(pending.drafts[0].status, 'draft');
+  assert.equal(pending.drafts[0].subject, '');
+  assert.equal(pending.drafts[0].body, '');
   assert.equal(pending.drafts[0].destination, undefined);
   assert.deepEqual(pending.contacts, []);
   assert.equal(pending.drafts[0].signature, 'Att,\nfirst - Representante da Handa — Brasil');
@@ -675,9 +689,14 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   assert.deepEqual(JSON.parse(sent.details), { signature: 'Att,\nfirst - Representante da Handa — Brasil' });
   const followUp = await request(drafts, first, 201, { kind: 'follow_up', parent: key });
   await request(drafts + '/' + followUp.id, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  const copy = (await request(base, first, 200)).drafts.find(row => row.id === followUp.id);
+  assert.equal(copy.email, 'manual@example.test');
+  assert.equal(copy.whatsapp, null);
   const reply = await request(drafts, first, 201, { kind: 'reply', parent: key, classification: 'not_now' });
   const afterReply = await request(base, first, 200);
-  assert.equal(afterReply.drafts.find(row => row.id === reply.id).body, 'Obrigado pela resposta. Podemos retomar em outro momento.');
+  assert.equal(afterReply.drafts.find(row => row.id === reply.id).body, '');
+  const staffReply = (await request(base, admin, 200)).drafts.find(row => row.id === reply.id);
+  assert.equal(staffReply.body, 'Obrigado pela resposta. Podemos retomar em outro momento.');
   assert.equal(afterReply.drafts.find(row => row.id === reply.id).signature, 'Att,\nfirst - Representante da Handa — Brasil');
   assert.equal(afterReply.drafts.find(row => row.id === followUp.id).status, 'superseded');
   assert.ok(afterReply.events.some(row => row.draft === followUp.id && row.event === 'superseded' && row.actor === 3));
@@ -688,9 +707,29 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   assert.equal((await request(base, second, 200)).drafts.length, 3);
 });
 
+test('the SDR scheduler queues a template follow-up for approval without Gemini', async t => {
+  const { db, request, admin } = await setup(t, { gemini: null, sdrInterval: 20, verificationAdapters: {} });
+  const { id } = await request('leads', admin, 201, { name: 'Template follow-up', country: 'BR', rep: 3 });
+  const base = 'sdr/leads/' + id;
+  const { id: key } = await request(base + '/drafts', admin, 201, { kind: 'first_contact' });
+  await request(base + '/drafts/' + key, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  await request(base + '/drafts/' + key, admin, 200, { action: 'sent' }, 'PATCH');
+  db.prepare("UPDATE sdr_drafts SET sent_at = '2020-01-01' WHERE id = ?").run(key);
+  let followUp;
+  for (let i = 0; i < 40 && !followUp; i++) {
+    followUp = (await request(base, admin, 200)).drafts.find(row => row.kind === 'follow_up');
+    if (!followUp) await setTimeout(10);
+  }
+  assert.equal(followUp?.status, 'draft');
+  assert.equal(followUp.model, null);
+  assert.equal(followUp.sent_at, null);
+});
+
 test('SDR uses the official Handa offer and does not pass through invented model claims', async t => {
+  const retries = [];
   const { request, admin } = await setup(t, {
-    verificationAdapters: {}, gemini: { async draft(lead) {
+    verificationAdapters: {}, gemini: { async draft(lead, _instruction, options) {
+      retries.push(options.retry);
       assert.equal(lead.publicName, 'Fixture label');
       assert.equal(lead.segment, 'b2b');
       assert.equal(lead.businessType, 'label');
@@ -704,7 +743,33 @@ test('SDR uses the official Handa offer and does not pass through invented model
   assert.match(draft.body, /execução pública e direitos mecânicos.*obras do catálogo e dos compositores/);
   assert.match(draft.body, /Descubra gratuitamente se você tem royalties a receber: https:\/\/handa\.app\/#check$/);
   assert.equal(draft.signature, 'Att,\nJoão Bertoni - LATAM Manager of Handa');
-  assert.deepEqual(JSON.parse(event.details), { classification: null, knowledgeVersion: 1, instructionVersion: 0 });
+  assert.deepEqual(retries, [false, true]);
+  assert.equal(draft.model, null);
+  assert.deepEqual(JSON.parse(event.details), { classification: null, knowledgeVersion: 2, instructionVersion: 0, source: 'template' });
+});
+
+test('SDR rejects invented services in Spanish and English and retries even if only the subject is unsafe', async t => {
+  const attempts = [];
+  const { request, admin } = await setup(t, {
+    verificationAdapters: {}, gemini: { async draft(input, _instruction, { retry }) {
+      attempts.push([input.language, retry]);
+      const isSpanish = input.language === 'es';
+      return { subject: !retry && !isSpanish ? 'Playlist pitching and release promotion' : '',
+        body: isSpanish ? retry ? 'Me gustaría conversar sobre regalías de autor.' : 'Ofrecemos distribución y promoción.'
+          : 'I’d like to discuss songwriting royalties.', model: 'fixture' };
+    } },
+  });
+  for (const [country, opening] of [['MX', 'Me gustaría conversar sobre regalías de autor.'], ['HT', 'I’d like to discuss songwriting royalties.']]) {
+    const { id } = await request('leads', admin, 201, { name: 'Fixture artist ' + country, artist: 'Fixture artist ' + country, country, rep: 3 });
+    const base = 'sdr/leads/' + id;
+    await request(base + '/drafts', admin, 201, { kind: 'first_contact' });
+    const { drafts: [draft], events: [event] } = await request(base, admin, 200);
+    assert.ok(draft.body.startsWith(opening + '\n\n'));
+    assert.doesNotMatch(draft.subject + draft.body, /playlist|release promotion|distribución|promoción/i);
+    assert.equal(draft.model, 'fixture');
+    assert.equal(JSON.parse(event.details).source, 'model');
+  }
+  assert.deepEqual(attempts, [['es', false], ['es', true], ['en', false], ['en', true]]);
 });
 
 test('SDR rejects overlapping generation and shares the Partner chat quota', async t => {
@@ -715,7 +780,7 @@ test('SDR rejects overlapping generation and shares the Partner chat quota', asy
       calls++;
       started.resolve();
       await finish.promise;
-      return { body: 'Fixture' };
+      return { subject: '', body: 'Tudo bem?' };
     } },
   });
   const lead = async name => (await request('leads', first, 201, { name, country: 'BR' })).id;
@@ -741,7 +806,10 @@ test('SDR rejects overlapping generation and shares the Partner chat quota', asy
 test('SDR logs and supersedes outreach even when the Partner has no draft quota', async t => {
   let calls = 0;
   const { db, request, admin, first } = await setup(t, {
-    verificationAdapters: {}, gemini: { async draft() { calls++; return { body: 'Fixture' }; } },
+    verificationAdapters: {}, gemini: { async draft(input) {
+      calls++;
+      return { subject: '', body: input.kind === 'follow_up' ? 'Retomo meu contato sobre royalties autorais.' : 'Tudo bem?' };
+    } },
   });
   const { id } = await request('leads', first, 201, { name: 'Artist', country: 'BR' });
   const base = 'sdr/leads/' + id;

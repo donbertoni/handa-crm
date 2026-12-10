@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
 import { marketCode } from './domain.mjs';
 import { latestInstruction, redactTranscript } from './meetings.mjs';
-import { handaDraft, handaKnowledgeVersion, handaSignature } from './sdr-handa.mjs';
+import { handaDraft, handaKnowledgeVersion, handaOpenings, handaSignature } from './sdr-handa.mjs';
 
 export const sdrTables = {
   sdr_drafts: ['id', 'lead', 'kind', 'parent', 'status', 'language', 'classification', 'subject', 'body', 'model',
@@ -61,6 +61,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     return lead;
   }
   const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
+  const confirmedContacts = (db, id) => db.prepare('SELECT kind, value, confirmed_at FROM sdr_contacts WHERE lead = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id').all(id);
   function destinations(lead, rows, channel) {
     if (channel !== 'email' && channel !== 'whatsapp') return [];
     const kind = channel === 'email' ? 'email' : 'phone';
@@ -77,16 +78,23 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
   const signatureFor = (draft, user, lead) => handaSignature(draft.language, user, marketCode(lead.country));
   async function list(db, lead, user, partner) {
     const publicContacts = await contacts(db, lead.id);
-    const drafts = (await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead.id))
+    const rows = await db.prepare('SELECT * FROM sdr_drafts WHERE lead = ? ORDER BY created_at DESC, id DESC').all(lead.id);
+    const copyContacts = rows.some(row => row.status === 'approved' && row.channel === 'copy') ? await confirmedContacts(db, lead.id) : [];
+    const drafts = rows
       .map(row => ['draft', 'approved'].includes(row.status) ? { ...row,
         body: row.body.replace(/\n\n(?:Att,|Atentamente,|Best regards,)\n[^\n]+$/u, ''),
         signature: signatureFor(row, user, lead),
         destination: approvedDestination(lead, publicContacts, row),
+        ...(row.status === 'approved' && row.channel === 'copy' ? {
+          email: destinations(lead, copyContacts, 'email')[0] ?? null,
+          whatsapp: destinations(lead, copyContacts, 'whatsapp')[0] ?? null,
+        } : {}),
       } : row);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
       LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead.id);
     if (partner != null) return {
-      drafts: drafts.map(({ destination, ...row }) => row.status === 'approved' ? { ...row, destination } : row),
+      drafts: drafts.map(({ destination, ...row }) => row.status === 'approved' ? { ...row, destination } :
+        row.status === 'draft' ? { ...row, subject: '', body: '' } : row),
       events: events.map(({ details, ...event }) => event),
       contacts: [],
     };
@@ -153,23 +161,28 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       return result.includes('[') ? null : result || null;
     };
     const publicName = clean(lead.segment === 'b2b' ? lead.name : lead.artist, 250);
+    const input = { kind, classification: data.classification, language, country, publicName,
+      genre: clean(lead.genre, 250), segment: lead.segment, businessType: lead.business_type,
+      publicSignals: { catalogTracks: lead.tracks, catalogReleases: lead.catalog_release_count,
+        rosterSize: lead.roster_size, distributionMarkets: lead.distribution_markets, youtubeViews: lead.youtube_views } };
+    const openings = handaOpenings(language, kind, data.classification);
     let output;
-    try {
-      output = await generate?.({ kind, classification: data.classification, language, country, publicName,
-        genre: clean(lead.genre, 250), segment: lead.segment, businessType: lead.business_type,
-        publicSignals: { catalogTracks: lead.tracks, catalogReleases: lead.catalog_release_count,
-          rosterSize: lead.roster_size, distributionMarkets: lead.distribution_markets, youtubeViews: lead.youtube_views } }, instruction.instruction);
-    } catch {}
-    const body = text(output?.body, 2500);
-    if (!body && kind !== 'reply') bad('Não foi possível gerar o rascunho SDR.', 503);
+    if (generate) for (const retry of [false, true]) {
+      let candidate;
+      try { candidate = await generate(input, instruction.instruction, { retry }); } catch { break; }
+      if (openings.includes(candidate?.body) && candidate?.subject === '') {
+        output = candidate;
+        break;
+      }
+    }
+    const message = handaDraft({ body: output?.body, kind, classification: data.classification, language,
+      segment: lead.segment, businessType: lead.business_type });
     return write(async db => {
       const fresh = replyId ? { ...data, lead: await getLead(db, id, partner) } :
         await prepare(db, id, kind, parent, classification, partner);
       if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type) {
         bad('O perfil do lead mudou. Tente novamente.', 409);
       }
-      const message = handaDraft({ body, kind, classification: data.classification, language, segment: lead.segment,
-        businessType: lead.business_type });
       const key = replyId ?? randomUUID();
       if (replyId) await db.prepare("UPDATE sdr_drafts SET status = 'draft', subject = ?, body = ?, model = ? WHERE id = ?")
         .run(message.subject, message.body, output?.model ?? null, key);
@@ -179,6 +192,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
         .run(key, id, kind, fresh.parent, language, data.classification, message.subject, message.body, output?.model ?? null, instruction.version, instant(), actor);
       await audit(db, key, actor, 'generated', {
         classification: data.classification, knowledgeVersion: handaKnowledgeVersion, instructionVersion: instruction.version,
+        source: output ? 'model' : 'template',
       });
       return { id: key };
     });
@@ -204,7 +218,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       if (action === 'approve') {
         if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');
         if (input.channel !== 'copy') {
-          const confirmed = await db.prepare('SELECT kind, value, confirmed_at FROM sdr_contacts WHERE lead = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id').all(lead.id);
+          const confirmed = await confirmedContacts(db, lead.id);
           destination = destinations(lead, confirmed, input.channel)[0] ?? null;
           if (!destination) bad('Não há contato válido para este canal.');
         }
@@ -220,7 +234,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     return { id: row.id };
   }
   async function tick() {
-    if (!generate || running) return;
+    if (running) return;
     running = true;
     try {
       const due = await read(async db => {

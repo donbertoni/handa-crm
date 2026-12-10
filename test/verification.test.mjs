@@ -349,8 +349,8 @@ test('public adapters account for quota and do not substitute for missing ICP me
     request: async (input, options) => {
       const url = new URL(input);
       if (url.hostname === 'www.googleapis.com') return Response.json(url.pathname.endsWith('/search') ?
-        { items: [{ id: { channelId: 'channel' }, snippet: { title: 'Artist' } }] } :
-        { items: [{ statistics: { viewCount: '5200', subscriberCount: '50' } }] });
+        { items: [{ id: { channelId: 'channel' }, snippet: { title: 'Artist', thumbnails: { default: { url: 'https://yt3.ggpht.com/channel' } } } }] } :
+        { items: [{ id: 'channel', statistics: { viewCount: '5200', subscriberCount: '50' } }] });
       if (url.hostname === 'accounts.spotify.com') return Response.json({ access_token: 'test' });
       if (url.hostname === 'api.spotify.com') return Response.json({ followers: { total: 42 }, popularity: 54, genres: ['mpb'] });
       if (url.hostname === 'musicbrainz.org') {
@@ -369,6 +369,10 @@ test('public adapters account for quota and do not substitute for missing ICP me
   const [youtube] = await adapters.youtube.search('Artist', spend);
   assert.deepEqual((await adapters.youtube.fetch(youtube, spend)).map(item => item.value), [5200, 50]);
   assert.deepEqual(spending.slice(0, 2), [['youtube', 100], ['youtube', 1]]);
+  const [preview] = await adapters.youtube.search('Artist', spend, { preview: true });
+  assert.equal(preview.thumbnail, 'https://yt3.ggpht.com/channel');
+  assert.equal(preview.subscribers, 50);
+  assert.deepEqual(spending.slice(2, 4), [['youtube', 100], ['youtube', 1]]);
   const identity = { id: 'artist', url: 'https://example.test/artist' };
   assert.deepEqual((await adapters.spotify.fetch(identity, spend)).map(item => item.field),
     ['spotify_followers', 'spotify_popularity', 'spotify_genres']);
@@ -563,6 +567,10 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
+        if (name.endsWith('Referral')) {
+          const id = name.toLowerCase().replaceAll(' ', '-');
+          return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
+        }
         return [{ source: 'youtube', id: 'artist', name, url }, { source: 'youtube', id: 'other', name, url: url + '2' }];
       },
       async linked(subject) { return subject.youtube_url === url ? { url } : null; },
@@ -609,8 +617,10 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(search.candidates.length, 2);
   assert.equal(search.result, null);
   assert.deepEqual((await call('bdr/chat', { cookie: b })).result.turns, []);
+  assert.equal(modelCalls.length, 0);
   await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0, 1] }, status: 400 });
   const { result: { result } } = await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0], notes: 'private detail' } });
+  assert.equal(modelCalls.length, 1);
   assert.equal(result.evaluation.score, scoringResult(scoringSignal(result.draft)).score);
   assert.ok(!JSON.stringify(modelCalls).includes('private detail'));
   assert.ok(!JSON.stringify(modelCalls).includes('Public Artist'));
@@ -620,6 +630,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const { result: created } = await call('leads', { cookie: a, data: { ...result.draft, evaluationId: result.evaluationId }, status: 201 });
   const detail = (await call('leads/' + created.id, { cookie: a })).result;
   assert.equal(detail.lead.origin, 'partner');
+  assert.equal(detail.lead.rep, db.prepare("SELECT id FROM users WHERE email = 'a@example.test'").get().id);
   assert.equal(detail.verification.evidence[0].value, 1500000);
   assert.equal((await call('bdr/chat', { cookie: a })).result.result.created, true);
   await call('leads/' + created.id, { cookie: b, status: 404 });
@@ -635,6 +646,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(verified.lead.youtube_views, 1500000);
   assert.equal(verified.verification.jobs[0].status, 'verified');
   assert.equal(verified.lead.icp_score, result.evaluation.score);
+  const callsBeforeDismiss = modelCalls.length;
+  await call('bdr/chat', { cookie: b, data: { action: 'select', indices: [0] }, status: 400 });
+  assert.equal(modelCalls.length, callsBeforeDismiss);
   await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Different Artist', country: 'BR' } });
   const { result: { result: changed } } = await call('bdr/chat', { cookie: b, data: { action: 'select', indices: [0] } });
   const { result: changedLead } = await call('leads', { cookie: b, data: {
@@ -669,6 +683,45 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const { result: quotaError } = await call('bdr/chat', { cookie: b, data: { action: 'search', name: 'Quota Artist', country: 'BR' }, status: 429 });
   assert.equal(quotaError.error, 'Cota diária esgotada.');
   assert.equal(db.prepare("SELECT used FROM agent_sources WHERE source = 'youtube'").get().used, 0);
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: true, budget: 1000 } });
+  await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Identity Check', country: 'BR' } });
+  const beforeDismiss = modelCalls.length;
+  const { result: dismissed } = await call('bdr/chat', { cookie: admin, data: { action: 'dismiss' } });
+  assert.deepEqual(dismissed.candidates, []);
+  assert.equal(dismissed.result, null);
+  assert.equal(dismissed.dismissed, true);
+  assert.equal(modelCalls.length, beforeDismiss);
+  assert.equal((await call('bdr/chat', { cookie: a })).result.result.evaluationId, result.evaluationId);
+  await call('bdr/chat', { cookie: a, data: { action: 'search', name: 'Partner Referral', country: 'BR' } });
+  await call('bdr/chat', { cookie: a, data: { action: 'select', indices: [0] } });
+  await call('bdr/chat', { cookie: a, data: { action: 'suggest' } });
+  const { result: queued } = await call('bdr', { cookie: admin });
+  const referral = queued.find(row => row.payload.name === 'Partner Referral');
+  const otherPartner = db.prepare("SELECT id FROM users WHERE email = 'b@example.test'").get().id;
+  const { result: approvedReferral } = await call('bdr/' + referral.id + '/approve',
+    { cookie: admin, data: { rep: otherPartner }, status: 201 });
+  const approvedDetail = (await call('leads/' + approvedReferral.id, { cookie: a })).result;
+  assert.equal(approvedDetail.lead.origin, 'partner');
+  assert.equal(approvedDetail.lead.rep, detail.lead.rep);
+  await call('leads/' + approvedReferral.id, { cookie: b, status: 404 });
+  const referrer = insert.run('C', 'c@example.test', hash).lastInsertRowid;
+  const c = await login('c');
+  await call('bdr/chat', { cookie: c, data: { action: 'search', name: 'Inactive Referral', country: 'BR' } });
+  await call('bdr/chat', { cookie: c, data: { action: 'select', indices: [0] } });
+  await call('bdr/chat', { cookie: c, data: { action: 'suggest' } });
+  const { result: pending } = await call('bdr', { cookie: admin });
+  const inactiveReferral = pending.find(row => row.payload.name === 'Inactive Referral');
+  assert.equal(inactiveReferral.referring_partner_active, true);
+  db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(referrer);
+  const { result: refreshed } = await call('bdr', { cookie: admin });
+  assert.equal(refreshed.find(row => row.id === inactiveReferral.id).referring_partner_active, false);
+  await call('bdr/' + inactiveReferral.id + '/approve', { cookie: admin, data: { rep: null }, status: 400 });
+  await call('bdr/' + inactiveReferral.id + '/approve', { cookie: admin, data: { rep: referrer }, status: 400 });
+  const { result: reassigned } = await call('bdr/' + inactiveReferral.id + '/approve',
+    { cookie: admin, data: { rep: detail.lead.rep }, status: 201 });
+  const reassignedDetail = (await call('leads/' + reassigned.id, { cookie: a })).result;
+  assert.equal(reassignedDetail.lead.origin, 'partner');
+  assert.equal(reassignedDetail.lead.rep, detail.lead.rep);
   const discoveredId = '00000000-0000-4000-8000-000000000001';
   db.exec(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
     VALUES ('fixture-discovery', '2026-01-01', 'BR', '2026-01-01', 'completed')`);

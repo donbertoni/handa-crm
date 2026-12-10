@@ -109,14 +109,19 @@ async function api(path, method = 'GET', body, contentType = 'application/json')
   return data;
 }
 
-function pages() {
+function pageGroups() {
   return isManager() ? [
-    ['dashboard', t("Visão geral")], ['prospecting', t("Prospecção inicial")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
-    ['sdr', t("Agente SDR")], ['approvals', t("Aprovações")], ['reports', t("Relatórios")], ['performance', t("Performance")], ['alerts', t("Alertas")],
-    ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")], ['documents', t("Documentação")],
-    ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
-  ] : [['funnel', t("Meu funil")], ['prospecting', t("Prospecção inicial")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['documents', t("Documentação")]];
+    ['Início', [['approvals', 'Aprovações'], ['dashboard', 'Visão geral'], ['alerts', 'Alertas']]],
+    ['Agentes', [['prospecting', 'Agente BDR'], ['sdr', 'Agente SDR'], ['icp', 'Aprendizado ICP']]],
+    ['Vendas', [['leads', 'Leads'], ['funnel', 'Funil'], ...(isAdmin() ? [['import', 'Importar leads']] : [])]],
+    ['Financeiro', [['wallet', 'Recebimentos']]],
+    ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários']]],
+    ['Ajuda', [['documents', 'Documentação']]],
+    [null, [['settings', 'Configurações']]],
+  ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'], ['documents', 'Documentação']]]];
 }
+
+const pages = () => pageGroups().flatMap(([, tabs]) => tabs);
 
 function render() {
   q('workspace-language').innerHTML = languagePicker();
@@ -127,8 +132,10 @@ function render() {
   q('sidebar').setAttribute?.('aria-label', t("Menu principal"));
   const tabs = pages();
   if (!tabs.some(([id]) => id === state.page)) state.page = tabs[0][0];
-  q('nav').innerHTML = tabs.map(([id, label]) => `<button class="nav-button ${id === state.page ? 'active' : ''}" data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}>${icon(id)}<span>${label}</span></button>`).join('');
-  q('breadcrumb').textContent = Object.fromEntries(tabs)[state.page];
+  const buttons = items => items.map(([id, label]) => `<button class="nav-button ${id === state.page ? 'active' : ''}" data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}>${icon(id)}<span>${t(label)}</span></button>`).join('');
+  q('nav').innerHTML = pageGroups().map(([group, items]) => group ?
+    `<div class="nav-group" role="group" aria-label="${t(group)}"><p class="nav-group-label">${t(group)}</p>${buttons(items)}</div>` : buttons(items)).join('');
+  q('breadcrumb').textContent = t(Object.fromEntries(tabs)[state.page]);
   q('avatar').textContent = initials(state.data.user.name);
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
@@ -422,26 +429,24 @@ async function showSdr(id) {
   const controls = row => {
     const signedBody = [row.body, row.signature].filter(Boolean).join('\n\n');
     if (row.status === 'draft') {
-      if (!isManager()) return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>`;
+      if (!isManager()) return '';
       return `<form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
       ${field('subject', t("Assunto SDR"), row.subject, 'text', 'maxlength="160" required')}
       ${textarea('body', t("Mensagem SDR"), row.body, 5000)}
-      <p class="meeting-transcript">${e(row.signature)}</p>
-      ${select('channel', t("Canal SDR"), [['copy', t("Copiar mensagem")], ['email', t("E-mail")], ['whatsapp', 'WhatsApp']], 'copy')}
+      <p class="meeting-transcript" data-sdr-signature>${e(row.signature)}</p>
       <div class="lead-actions"><button class="secondary" name="action" value="edit">${t("Salvar edição")}</button>
-      <button class="primary" name="action" value="approve">${t("Aprovar rascunho")}</button>
+      <button class="primary" name="action" value="approve">${t("Aprovar e copiar")}</button>
       <button class="secondary" formnovalidate name="action" value="discard">${t("Descartar rascunho")}</button></div>${sdrError}</form>`;
     }
     if (row.status !== 'approved') return '';
     const message = encodeURIComponent(signedBody);
-    const email = row.channel === 'email' && row.destination;
-    const phone = row.channel === 'whatsapp' && /^[1-9]\d{7,14}$/.test(row.destination ?? '') && row.destination;
-    const url = email ? 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message :
-      phone ? 'https://wa.me/' + phone + '?text=' + message : null;
+    const email = row.channel === 'email' ? row.destination : row.email;
+    const phone = row.channel === 'whatsapp' ? row.destination : row.whatsapp;
     return `<p>${e(row.subject)}</p><p class="meeting-transcript">${e(signedBody)}</p>
       <div class="lead-actions">
-        <button type="button" class="secondary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>
-        ${url ? `<a class="secondary" href="${e(url)}" target="_blank" rel="noopener noreferrer">${t(phone ? "Abrir no WhatsApp" : "Abrir no e-mail")}</a>` : ''}
+        <button type="button" class="primary" data-action="sdr-copy" data-message="${e(row.subject + '\n\n' + signedBody)}">${t("Copiar mensagem")}</button>
+        ${/^[1-9]\d{7,14}$/.test(phone ?? '') ? `<a class="secondary" href="https://wa.me/${phone}?text=${e(message)}" target="_blank" rel="noopener noreferrer">${t("Abrir no WhatsApp")}</a>` : ''}
+        ${email ? `<a class="secondary" href="${e('mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(row.subject) + '&body=' + message)}" target="_blank" rel="noopener noreferrer">${t("Abrir no e-mail")}</a>` : ''}
       </div>
       <textarea class="sdr-copy-fallback" aria-label="${t("Mensagem SDR")}" rows="6" readonly hidden></textarea>
       <p class="sdr-copy-status" role="status"></p>
@@ -454,7 +459,7 @@ async function showSdr(id) {
     ${!active ? form('first_contact', 'Gerar primeiro contato') : ''}
     ${sent && !reply && !followUp ? form('follow_up', 'Gerar acompanhamento', sent.id) : ''}
     ${sent && !reply ? form('reply', 'Registrar resposta e criar rascunho', sent.id, select('classification', t("Classificação da resposta"), translated(Object.entries(replyClasses)), 'interested')) : ''}
-    ${drafts.map(row => `<section class="document-item"><h3>${t(draftKinds[row.kind])}</h3><p>${t(draftStates[row.status])}
+    ${drafts.map(row => `<section class="document-item" data-sdr-draft="${e(row.id)}"><h3>${t(draftKinds[row.kind])}</h3><p>${t(draftStates[row.status])}
       · ${e(row.language)}${row.classification ? ' · ' + t(replyClasses[row.classification]) : ''}</p>
       ${row.classification === 'interested' ? `<p>${t("Próximo passo sugerido: agendar reunião.")}</p>` : ''}
       ${controls(row)}
@@ -470,16 +475,20 @@ async function showSdr(id) {
     </section>` : ''}</div>`);
 }
 
-async function copySdr(button) {
+async function writeSdrClipboard(message) {
+  try {
+    await navigator.clipboard.writeText(message);
+    return true;
+  } catch { return false; }
+}
+
+async function copySdr(button, clipboard = writeSdrClipboard(button.dataset.message)) {
   const draft = button.closest('.document-item');
   const fallback = draft.querySelector('.sdr-copy-fallback');
   const status = draft.querySelector('.sdr-copy-status');
   const message = button.dataset.message;
-  let copied = false;
-  try {
-    await navigator.clipboard.writeText(message);
-    copied = true;
-  } catch {
+  let copied = await clipboard;
+  if (!copied) {
     fallback.value = message;
     fallback.hidden = false;
     fallback.focus();
@@ -488,7 +497,9 @@ async function copySdr(button) {
   }
   fallback.hidden = copied;
   if (copied) button.focus();
-  status.textContent = t(copied ? "Mensagem copiada" : "Não foi possível copiar automaticamente. Copie o texto selecionado.");
+  const feedback = t(copied ? "Mensagem copiada" : "Não foi possível copiar automaticamente. Copie o texto selecionado.");
+  status.textContent = feedback;
+  toast(feedback);
 }
 
 const reportColumns = {
@@ -765,24 +776,31 @@ function bdrChat() {
     <p>${t("Digite o nome artístico público para verificar sinais e avaliar o potencial. Não informe dados pessoais.")}</p>
     <ol aria-live="polite">${chat.turns.map(turn => `<li><strong>${e(turn.name)}</strong> · ${e(countryName(turn.country))}
       <p>${e(t("Perfis encontrados: {count}", { count: turn.count }))}</p></li>`).join('')}</ol>
-    ${chat.candidates.length ? `<form data-form="bdr-chat-select">
-      <p>${t("Selecione até um perfil por fonte para o mesmo artista.")}</p>
-      ${Object.entries(verificationSources).filter(([source]) => chat.candidates.some(row => row.source === source)).map(([source, label]) =>
-        select('profile_' + source, label + ' · ' + t("Perfil do artista"), [['', t("Selecione")], ...chat.candidates.flatMap((row, i) =>
-          row.source === source ? [[String(i), [row.name, row.detail].filter(Boolean).join(' · ')]] : [])], '')).join('')}
-      <button class="secondary">${t("Avaliar perfil escolhido")}</button><p class="form-error" role="alert"></p></form>
-      <ul>${chat.candidates.map((row, i) => `<li><a href="${e(publicUrl(row.url))}" target="_blank" rel="noopener noreferrer">
-        ${i + 1}. ${e(row.name)} · ${e(verificationSources[row.source])}</a></li>`).join('')}</ul>` : ''}
+    ${!result && chat.candidates.length ? `<p>${t("Confirme qual perfil pertence ao artista antes da avaliação.")}</p>
+      <div class="bdr-profile-cards">${chat.candidates.map((row, i) => {
+        const thumbnail = publicUrl(row.thumbnail), link = publicUrl(row.url);
+        return `<form class="bdr-profile-card" data-form="bdr-chat-select" data-id="${i}">
+          ${thumbnail ? `<img src="${e(thumbnail)}" alt="" width="48" height="48" loading="lazy" referrerpolicy="no-referrer">` : ''}
+          <div><strong>${e(row.name)}</strong>
+            ${Number.isSafeInteger(row.subscribers) ? `<p>${e(t("{count} inscritos", { count: new Intl.NumberFormat(locale).format(row.subscribers) }))}</p>` : ''}
+            ${row.detail ? `<p>${e(row.detail)}</p>` : ''}
+            ${link ? `<a href="${e(link)}" target="_blank" rel="noopener noreferrer">${e(verificationSources[row.source])}</a>` : ''}
+            <div><button class="primary">${t("É este artista")}</button></div><p class="form-error" role="alert"></p></div>
+        </form>`;
+      }).join('')}</div>
+      <form data-form="bdr-chat-dismiss"><button class="secondary">${t("Nenhum destes")}</button><p class="form-error" role="alert"></p></form>` : ''}
+    ${chat.dismissed ? `<p role="status">${t("Nenhum perfil confirmado. Tente outro nome artístico.")}</p>` : ''}
     ${chat.failedSources?.length ? `<p>${t("Fonte de verificação indisponível.")} ${e(chat.failedSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
     ${chat.quotaSources?.length ? `<p>${t("Cota diária esgotada.")} ${e(chat.quotaSources.map(source => verificationSources[source]).join(', '))}</p>` : ''}
-    ${result ? `<div role="status"><h3>${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
+    ${result ? `<article class="bdr-chat-result" aria-label="${t("Resposta do agente BDR")}"><h3>${t("Resposta do agente BDR")} · ${e(result.draft.artist)}</h3>${assessmentResult(result.evaluation, true)}
       ${verificationView({ evidence: result.evidence })}
       ${result.evidence?.some(row => row.source === 'musicbrainz' && row.field === 'musicbrainz_rights')
-        ? royaltySignals(result.draft, { evidence: result.evidence }) : ''}
+        ? royaltySignals(result.draft, { evidence: result.evidence }) :
+          `<h4>${t("Sinais de recuperação de royalties")}</h4><p>${t("Sem evidências verificadas")}</p>`}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
         `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
       ${result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
-        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></div>` : ''}
+        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></article>` : ''}
     <form data-form="bdr-chat-search"><div class="form-grid">
       ${field('name', t("Nome artístico"), '', 'text', 'maxlength="100" required')}
       ${select('country', t("País"), [['', t("Selecione")], ...countries(state.data.markets)], chat.turns.at(-1)?.country ?? '', 'required')}
@@ -790,7 +808,7 @@ function bdrChat() {
 }
 function prospecting() {
   const draft = state.prospectDraft ?? {};
-  return title(t("Relacionamento"), t("Prospecção inicial"), t("Assistente de prospecção")) + bdrChat() +
+  return title(t("Agentes"), t("Agente BDR"), t("Assistente de prospecção")) + bdrChat() +
     `<details class="panel document-section" ${state.prospectResult ? 'open' : ''}><summary>${t("Avaliação manual")}</summary>
     <p>${t("Avalie um artista por sinais públicos. Não informe nomes, contatos, links ou contratos.")}</p>
     <form data-form="prospect"><div class="form-grid">
@@ -813,10 +831,10 @@ function prospecting() {
 function bdrQueue() {
   const rows = (state.bdr ?? []).filter(row => !state.bdrSegment || (row.payload.segment ?? 'b2c') === state.bdrSegment);
   return `<section class="panel document-section"><h2>${t("Sugestões BDR")}</h2>
-    ${isAdmin() ? `<form data-form="bdr-ingest" class="form-grid">
+    ${isAdmin() ? `<details class="optional-fields"><summary>${t("Importar sugestões")} (JSON/CSV)</summary><form data-form="bdr-ingest" class="form-grid">
       <label class="field">${t("Arquivo JSON ou CSV")}<input type="file" name="file" accept=".json,.csv" required></label>
       <button class="primary">${t("Importar sugestões")}</button><p class="form-error" role="alert"></p>
-    </form>` : ''}
+    </form></details>` : ''}
     ${state.bdrSummary ? `<p role="status">${e(t("Importadas: {queued} · Duplicadas: {duplicate} · Inválidas: {invalid}", state.bdrSummary))} · <code>${e(state.bdrSummary.runId)}</code></p>
       ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
@@ -830,7 +848,12 @@ function bdrQueue() {
       ${royaltySignals(row.payload, row.verification)}
       ${bdrSources(row.payload)}
       <form data-form="bdr-approve" data-id="${e(row.id)}" class="form-grid">
-        ${select('rep', t("Partner"), [['', t("Sem Partner")], ...state.data.reps.map(rep => [rep.id, rep.name])], '')}
+        ${row.referring_partner_active ?
+          `<p>${t("Partner")}: ${e(state.data.reps.find(rep => rep.id === row.payload.referring_partner)?.name ?? '—')}</p>` :
+          select('rep', t("Partner"), [['', t(row.payload.referring_partner == null ? "Sem Partner" : "Selecione")],
+            ...state.data.reps.filter(rep => row.payload.referring_partner == null ||
+              (rep.active && rep.id !== row.payload.referring_partner)).map(rep => [rep.id, rep.name])],
+            '', row.payload.referring_partner == null ? '' : 'required')}
         <button class="primary" ${row.explanation_pending ? 'disabled' : ''}>${t("Aprovar como lead")}</button>
         ${row.explanation_pending ? `<p role="status">${t("Explicação do ICP pendente.")}</p>` : ''}
         <p class="form-error" role="alert"></p>
@@ -1084,10 +1107,18 @@ async function enter(user) {
   if (user.locale) setLocale(user.locale);
   else if (locale !== defaultLocale) await api('locale', 'PATCH', { locale });
   if (user.must_change) return showAuth(user);
-  await refresh();
+  const [data, queue] = await Promise.all([
+    api('bootstrap'),
+    canReview(user.role) ? api('sdr/queue').then(rows => ({ rows }), error => ({ error })) : null,
+  ]);
+  state.data = data;
+  state.sdrQueue = queue?.rows;
+  state.page = pages()[0][0];
+  render();
   auth.hidden = true;
   auth.innerHTML = '';
   q('workspace').hidden = false;
+  if (queue?.error) toast(queue.error.message);
 }
 
 async function loadUsers() {
@@ -1650,11 +1681,27 @@ document.addEventListener('submit', async event => {
       const base = sdrBase(lead);
       if (key === 'sdr-quick') await api(base + '/drafts', 'POST', { kind: 'first_contact' });
       const generated = key === 'sdr-generate' ? await api(base + '/drafts', 'POST', data) : null;
-      if (key === 'sdr-decision') await api(base + '/drafts/' + form.dataset.draft, 'PATCH', { ...data, action: event.submitter?.value });
+      const action = event.submitter?.value;
+      const approving = key === 'sdr-decision' && action === 'approve';
+      const clipboard = approving ? writeSdrClipboard([data.subject.trim(), data.body.trim(),
+        form.querySelector('[data-sdr-signature]').textContent].filter(Boolean).join('\n\n')) : null;
+      if (key === 'sdr-decision') {
+        try {
+          await api(base + '/drafts/' + form.dataset.draft, 'PATCH',
+            { ...data, action, ...(approving ? { channel: 'copy' } : {}) });
+        } catch (error) {
+          if (approving) toast(t(error.message));
+          throw error;
+        }
+      }
       if (key === 'sdr-public') await api(base + '/contacts', 'POST', {});
       if (key === 'sdr-contact') await api(base + '/contacts/' + form.dataset.contact, 'PATCH', {});
       if (['approvals', 'sdr'].includes(state.page)) { state.sdrQueue = await api('sdr/queue'); render(); }
       await showSdr(lead);
+      if (approving) {
+        const copy = dialog.querySelector(`[data-sdr-draft="${CSS.escape(form.dataset.draft)}"] [data-action="sdr-copy"]`);
+        if (copy) await copySdr(copy, clipboard);
+      }
       if (generated?.quotaExhausted) toast(t("Resposta registrada. A cota diária acabou; nenhum rascunho foi gerado."));
       return;
     }
@@ -1677,11 +1724,11 @@ document.addEventListener('submit', async event => {
       if (state.page === 'prospecting') render();
       return;
     }
-    if (key === 'bdr-chat-search' || key === 'bdr-chat-select') {
+    if (key === 'bdr-chat-search' || key === 'bdr-chat-select' || key === 'bdr-chat-dismiss') {
       const request = navigation;
       const chat = await api('bdr/chat', 'POST', key === 'bdr-chat-search'
-        ? { action: 'search', name: data.name, country: data.country } : { action: 'select', indices: Object.entries(data)
-          .filter(([key, value]) => key.startsWith('profile_') && value !== '').map(([, value]) => Number(value)) });
+        ? { action: 'search', name: data.name, country: data.country }
+        : key === 'bdr-chat-select' ? { action: 'select', indices: [Number(id)] } : { action: 'dismiss' });
       if (request === navigation && state.page === 'prospecting') { state.bdrChat = chat; render(); }
       return;
     }
