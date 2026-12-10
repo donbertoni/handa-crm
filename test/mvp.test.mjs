@@ -39,6 +39,22 @@ async function setup(t, options = {}) {
   return { db, request, admin, gestor, first, second, base: 'http://127.0.0.1:' + server.address().port };
 }
 
+test('database timing is bounded, read-only, and requires Admin or agent authentication', async t => {
+  const token = 'fixture-timing-agent';
+  const { request, base, admin, gestor } = await setup(t, { agentToken: token, verificationInterval: 0 });
+  await request('agent/db-timing', null, 401);
+  await request('agent/db-timing', gestor, 403);
+  await request('agent/db-timing?samples=21', admin, 400);
+  await request('agent/db-timing?samples=2&samples=3', admin, 400);
+  assert.equal((await request('agent/db-timing', admin, 200)).samples, 10);
+  const response = await fetch(base + '/api/agent/db-timing?samples=4', { headers: { Authorization: 'Bearer ' + token } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const { samples, minMs, p50Ms, p95Ms } = await response.json();
+  assert.equal(samples, 4);
+  assert.ok(0 <= minMs && minMs <= p50Ms && p50Ms <= p95Ms && Number.isFinite(p95Ms));
+});
+
 test('Render rights backfill accepts Admin or agent auth, shares preview quota, and applies only reviewed evidence', async t => {
   const token = 'fixture-rights-agent';
   const calls = [];

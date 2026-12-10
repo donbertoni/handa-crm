@@ -213,6 +213,8 @@ No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/righ
 
 Só depois da prévia completa e de um novo backup privado com modo `600`, envie `{"runId":"…","backupConfirmed":true}` à aplicação em lotes até `done: true`. A aplicação salva os resultados da prévia sem consultar novamente o provedor ou consumir cota. Leads alterados ou já verificados desde a prévia não recebem evidência antiga. O progresso fica em memória: há uma prévia por processo e dia UTC, e a aplicação exige a mesma instância. O MusicBrainz recebe `HandaCRM/<versão do pacote> (<contato>)`, com o contato informado no `MUSICBRAINZ_USER_AGENT` ou a página pública de issues do projeto.
 
+Para medir a latência do banco a partir do Render, use `GET /api/agent/db-timing?samples=10` com sessão de Admin ou `Authorization: Bearer $HANDA_AGENT_TOKEN`. São aceitas de 2 a 20 amostras; a resposta retorna mínimo, p50 e p95 em milissegundos, sem incluir autenticação ou aquisição da conexão.
+
 ## Backup do banco
 
 `node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.

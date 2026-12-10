@@ -1064,7 +1064,8 @@ export function createApp(store, {
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
         const contentType = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
         const backfill = method === 'POST' && path.match(/^\/api\/agent\/rights-backfill\/(preview|apply)$/);
-        if (backfill) {
+        const dbTiming = method === 'GET' && path === '/api/agent/db-timing';
+        if (backfill || dbTiming) {
           if (!agentTokenMatches(agentToken, bearer)) {
             const session = await withDatabase(db => readSession(db, req));
             if (!session) {
@@ -1074,6 +1075,25 @@ export function createApp(store, {
             locale = session.user.locale ?? locale;
             if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
             if (session.user.role !== 'admin') forbid();
+          }
+          if (dbTiming) {
+            const values = searchParams.getAll('samples');
+            const raw = values[0] ?? '10';
+            if (!/^(?:[2-9]|1\d|20)$/.test(raw) || values.length > 1) bad('Número de amostras inválido.');
+            const samples = Number(raw);
+            const timings = await withDatabase(async db => {
+              const ping = db.prepare('SELECT 1');
+              const times = [];
+              for (let i = 0; i < samples; i++) {
+                const start = performance.now();
+                await ping.get();
+                times.push(performance.now() - start);
+              }
+              return times.sort((a, b) => a - b);
+            });
+            const percentile = p => Math.round(timings[Math.max(0, Math.ceil(samples * p) - 1)] * 1000) / 1000;
+            return send(200, { samples, minMs: percentile(0),
+              p50Ms: percentile(0.5), p95Ms: percentile(0.95) });
           }
           if (contentType !== 'application/json') throw new HttpError(415, 'Envie os dados em formato JSON.');
           const input = await body(req, Math.min(1024, maxBodyBytes));
