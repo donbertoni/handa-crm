@@ -61,6 +61,13 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
     preventDefault() {} });
   await click({ page: 'prospecting' });
   const html = () => node('main').innerHTML;
+  const links = () => [...node('nav').innerHTML.matchAll(/data-page="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(links(), ['dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'approvals', 'import',
+    'wallet', 'reports', 'performance', 'users', 'settings', 'documents']);
+  assert.deepEqual([...node('nav').innerHTML.matchAll(/role="group" aria-label="([^"]+)"/g)].map(match => match[1]),
+    ['Home', 'Agents', 'Sales', 'Finance', 'Management', 'Help']);
+  assert.equal(node('breadcrumb').textContent, 'BDR agent');
+  assert.match(html(), /<h1>BDR agent<\/h1>/);
   assert.match(html(), /data-segment="" aria-pressed="true">All/);
   assert.match(html(), /Legacy Artist/);
   assert.match(html(), /Publisher Fixture/);
@@ -103,4 +110,15 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.doesNotMatch(html(), /This is the artist/);
   assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select']);
   assert.deepEqual(chatActions.at(-1).indices, [0]);
+  for (const [role, locale, expected, label] of [
+    ['gestor', 'es', ['dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'approvals',
+      'wallet', 'reports', 'performance', 'users', 'settings', 'documents'], 'Inicio'],
+    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'documents'], 'Agente BDR'],
+  ]) {
+    Object.assign(user, { role, locale });
+    await submit('login', {});
+    assert.deepEqual(links(), expected);
+    assert.match(node('nav').innerHTML, new RegExp(label));
+    assert.doesNotMatch(html(), /data-form="bdr-ingest"/);
+  }
 });

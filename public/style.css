@@ -52,6 +52,8 @@ small, .muted { color: var(--text-muted); }
 .brand small { display: block; margin-top: 5px; font-size: 11px; }
 .sidebar-label { color: var(--text-muted); font-size: 12px; font-weight: 650; margin: 0 10px 5px; }
 nav { display: grid; gap: 5px; }
+.nav-group { display: grid; gap: 3px; margin-bottom: 7px; }
+.nav-group-label { color: var(--text-muted); font-size: 12px; font-weight: 650; margin: 5px 12px 1px; }
 .nav-button { display: flex; align-items: center; gap: 11px; text-align: left; padding: 11px 12px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-muted); font-weight: 630; white-space: nowrap; }
 .nav-button:hover { background: var(--bg); }
 .nav-button.active { background: var(--accent); color: var(--accent-fg); border-color: #dcece2; }
@@ -304,6 +306,8 @@ dialog::backdrop { background: rgb(24 35 30 / 42%); }
   .brand b { font-size: 22px; }
   .sidebar-label { display: none; }
   nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nav-group { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nav-group-label { grid-column: 1 / -1; }
   .nav-button { padding: 7px 8px; font-size: 12px; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }
   .nav-button svg { width: 15px; height: 15px; flex: none; }
   .users-table, .users-table tbody, .users-table tr, .users-table td { display: block; }

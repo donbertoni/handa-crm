@@ -109,14 +109,18 @@ async function api(path, method = 'GET', body, contentType = 'application/json')
   return data;
 }
 
-function pages() {
+function pageGroups() {
   return isManager() ? [
-    ['dashboard', t("Visão geral")], ['prospecting', t("Prospecção inicial")], ['funnel', t("Funil")], ['leads', t("Leads")], ['wallet', t("Recebimentos")],
-    ['sdr', t("Agente SDR")], ['approvals', t("Aprovações")], ['reports', t("Relatórios")], ['performance', t("Performance")], ['alerts', t("Alertas")],
-    ['settings', t("Configurações")], ['icp', t("Aprendizado ICP")], ['documents', t("Documentação")],
-    ...(isAdmin() ? [['import', t("Importar leads")]] : []), ['users', t("Usuários")],
-  ] : [['funnel', t("Meu funil")], ['prospecting', t("Prospecção inicial")], ['leads', t("Meus leads")], ['wallet', t("Meus ganhos")], ['documents', t("Documentação")]];
+    ['Início', [['dashboard', 'Visão geral'], ['alerts', 'Alertas']]],
+    ['Agentes', [['prospecting', 'Agente BDR'], ['sdr', 'Agente SDR'], ['icp', 'Aprendizado ICP']]],
+    ['Vendas', [['leads', 'Leads'], ['funnel', 'Funil'], ['approvals', 'Aprovações'], ...(isAdmin() ? [['import', 'Importar leads']] : [])]],
+    ['Financeiro', [['wallet', 'Recebimentos']]],
+    ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários'], ['settings', 'Configurações']]],
+    ['Ajuda', [['documents', 'Documentação']]],
+  ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'], ['documents', 'Documentação']]]];
 }
+
+const pages = () => pageGroups().flatMap(([, tabs]) => tabs);
 
 function render() {
   q('workspace-language').innerHTML = languagePicker();
@@ -127,8 +131,10 @@ function render() {
   q('sidebar').setAttribute?.('aria-label', t("Menu principal"));
   const tabs = pages();
   if (!tabs.some(([id]) => id === state.page)) state.page = tabs[0][0];
-  q('nav').innerHTML = tabs.map(([id, label]) => `<button class="nav-button ${id === state.page ? 'active' : ''}" data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}>${icon(id)}<span>${label}</span></button>`).join('');
-  q('breadcrumb').textContent = Object.fromEntries(tabs)[state.page];
+  const buttons = items => items.map(([id, label]) => `<button class="nav-button ${id === state.page ? 'active' : ''}" data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}>${icon(id)}<span>${t(label)}</span></button>`).join('');
+  q('nav').innerHTML = pageGroups().map(([group, items]) => group ?
+    `<div class="nav-group" role="group" aria-label="${t(group)}"><p class="nav-group-label">${t(group)}</p>${buttons(items)}</div>` : buttons(items)).join('');
+  q('breadcrumb').textContent = t(Object.fromEntries(tabs)[state.page]);
   q('avatar').textContent = initials(state.data.user.name);
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
@@ -801,7 +807,7 @@ function bdrChat() {
 }
 function prospecting() {
   const draft = state.prospectDraft ?? {};
-  return title(t("Relacionamento"), t("Prospecção inicial"), t("Assistente de prospecção")) + bdrChat() +
+  return title(t("Agentes"), t("Agente BDR"), t("Assistente de prospecção")) + bdrChat() +
     `<details class="panel document-section" ${state.prospectResult ? 'open' : ''}><summary>${t("Avaliação manual")}</summary>
     <p>${t("Avalie um artista por sinais públicos. Não informe nomes, contatos, links ou contratos.")}</p>
     <form data-form="prospect"><div class="form-grid">
