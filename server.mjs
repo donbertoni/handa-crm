@@ -234,9 +234,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (!row.model && discovery) {
         throw new HttpError(409, 'Explicação do ICP pendente.');
       }
-      const assigned = candidate.referring_partner ?? input.rep;
-      const partner = assigned == null ? null : await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1").get(integer(assigned, Number.MAX_SAFE_INTEGER, 'Partner', 1));
-      if (assigned != null && !partner) bad('Responsável inválido.');
+      const activePartner = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'partner' AND active = 1");
+      let partner = candidate.referring_partner == null ? null : await activePartner.get(candidate.referring_partner);
+      if (!partner && input.rep != null) {
+        partner = await activePartner.get(integer(input.rep, Number.MAX_SAFE_INTEGER, 'Partner', 1));
+        if (!partner) bad('Responsável inválido.');
+      }
       const rep = partner?.id ?? (await db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get())?.id;
       let created;
       try {

@@ -567,7 +567,10 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
-        if (name === 'Partner Referral') return [{ source: 'youtube', id: 'referral', name, url: 'https://www.youtube.com/@referral' }];
+        if (name.endsWith('Referral')) {
+          const id = name.toLowerCase().replaceAll(' ', '-');
+          return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
+        }
         return [{ source: 'youtube', id: 'artist', name, url }, { source: 'youtube', id: 'other', name, url: url + '2' }];
       },
       async linked(subject) { return subject.youtube_url === url ? { url } : null; },
@@ -701,6 +704,20 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(approvedDetail.lead.origin, 'partner');
   assert.equal(approvedDetail.lead.rep, detail.lead.rep);
   await call('leads/' + approvedReferral.id, { cookie: b, status: 404 });
+  const referrer = insert.run('C', 'c@example.test', hash).lastInsertRowid;
+  const c = await login('c');
+  await call('bdr/chat', { cookie: c, data: { action: 'search', name: 'Inactive Referral', country: 'BR' } });
+  await call('bdr/chat', { cookie: c, data: { action: 'select', indices: [0] } });
+  await call('bdr/chat', { cookie: c, data: { action: 'suggest' } });
+  const { result: pending } = await call('bdr', { cookie: admin });
+  const inactiveReferral = pending.find(row => row.payload.name === 'Inactive Referral');
+  db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(referrer);
+  await call('bdr/' + inactiveReferral.id + '/approve', { cookie: admin, data: { rep: referrer }, status: 400 });
+  const { result: reassigned } = await call('bdr/' + inactiveReferral.id + '/approve',
+    { cookie: admin, data: { rep: detail.lead.rep }, status: 201 });
+  const reassignedDetail = (await call('leads/' + reassigned.id, { cookie: a })).result;
+  assert.equal(reassignedDetail.lead.origin, 'partner');
+  assert.equal(reassignedDetail.lead.rep, detail.lead.rep);
   const discoveredId = '00000000-0000-4000-8000-000000000001';
   db.exec(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
     VALUES ('fixture-discovery', '2026-01-01', 'BR', '2026-01-01', 'completed')`);
