@@ -102,6 +102,17 @@ export function bdrPriority(candidate, evidence = []) {
 export const compareBdrPriority = (a, b) => b.priority.publisher - a.priority.publisher || b.priority.recovery - a.priority.recovery ||
   (b.score ?? -1) - (a.score ?? -1);
 
+export const bdrSegment = target => target.segment === 'b2b' ? 'b2b' : 'b2c';
+
+export function bdrPriorityPicker(rows, target) {
+  const queues = { b2c: [], b2b: [] };
+  for (const row of rows) queues[bdrSegment(target(row))].push(row);
+  for (const queue of Object.values(queues)) queue.sort(compareBdrPriority);
+  return counts => counts.b2c <= counts.b2b
+    ? queues.b2c.shift() ?? queues.b2b.shift()
+    : queues.b2b.shift() ?? queues.b2c.shift();
+}
+
 export function leadDuplicate(list, candidate) {
   const incoming = leadIdentity(candidate);
   return list.find(other => {

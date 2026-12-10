@@ -462,18 +462,24 @@ test('the BDR queue prioritizes publishers and recovery evidence without changin
     { ...b2b, name: 'Recovery Prospect', catalog_release_count: 100 },
     { ...b2b, name: 'Higher Score' },
     { ...b2b, name: 'Warner Chappell Brasil' },
+    { country: 'BR', name: 'Legacy Artist' },
+    { country: 'BR', name: 'Current Artist' },
   ]);
-  const [publisher, recovery, higher, major] = batch.items;
+  const [publisher, recovery, higher, major, legacyArtist, currentArtist] = batch.items;
   assert.equal(major.status, 'invalid');
+  db.prepare('UPDATE bdr_candidates SET payload = ? WHERE id = ?')
+    .run(JSON.stringify({ country: 'BR', name: 'Legacy Artist' }), legacyArtist.id);
   const before = JSON.parse(db.prepare('SELECT evaluation FROM bdr_candidates WHERE id = ?').get(recovery.id).evaluation).score;
   await addVerificationEvidence(db, 'bdr', recovery.id, [
     { source: 'musicbrainz', field: 'musicbrainz_rights', value: { ipis: ['00000000123'], worksWithoutIswc: 1 },
       url: 'https://musicbrainz.org/label/fixture', method: 'listed', verified_at: '2026-01-01T00:00:00.000Z' },
   ]);
   const queue = await request('bdr', gestor, 200);
-  assert.deepEqual(queue.map(row => row.id), [publisher.id, recovery.id, higher.id]);
-  assert.ok(queue[1].evaluation.score < queue[2].evaluation.score);
-  assert.equal(queue[1].evaluation.score, before);
+  assert.deepEqual(queue.filter(row => row.payload.segment === 'b2b').map(row => row.id), [publisher.id, recovery.id, higher.id]);
+  assert.deepEqual(new Set(queue.filter(row => row.payload.segment === 'b2c').map(row => row.id)), new Set([legacyArtist.id, currentArtist.id]));
+  assert.deepEqual(queue.map(row => row.payload.segment), ['b2c', 'b2b', 'b2c', 'b2b', 'b2b']);
+  assert.ok(queue[3].evaluation.score < queue[4].evaluation.score);
+  assert.equal(queue[3].evaluation.score, before);
   db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
     VALUES ('discovery', '2026-01-01', 'BR', '2026-01-01T00:00:00Z', 'completed')`).run();
   db.prepare("UPDATE bdr_candidates SET run_id = 'discovery', model = 'fixture' WHERE id = ?").run(publisher.id);
