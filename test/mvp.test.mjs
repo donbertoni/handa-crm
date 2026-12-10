@@ -707,6 +707,24 @@ test('Partners can request and log approved drafts only on their own lead', asyn
   assert.equal((await request(base, second, 200)).drafts.length, 3);
 });
 
+test('the SDR scheduler queues a template follow-up for approval without Gemini', async t => {
+  const { db, request, admin } = await setup(t, { gemini: null, sdrInterval: 20, verificationAdapters: {} });
+  const { id } = await request('leads', admin, 201, { name: 'Template follow-up', country: 'BR', rep: 3 });
+  const base = 'sdr/leads/' + id;
+  const { id: key } = await request(base + '/drafts', admin, 201, { kind: 'first_contact' });
+  await request(base + '/drafts/' + key, admin, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  await request(base + '/drafts/' + key, admin, 200, { action: 'sent' }, 'PATCH');
+  db.prepare("UPDATE sdr_drafts SET sent_at = '2020-01-01' WHERE id = ?").run(key);
+  let followUp;
+  for (let i = 0; i < 40 && !followUp; i++) {
+    followUp = (await request(base, admin, 200)).drafts.find(row => row.kind === 'follow_up');
+    if (!followUp) await setTimeout(10);
+  }
+  assert.equal(followUp?.status, 'draft');
+  assert.equal(followUp.model, null);
+  assert.equal(followUp.sent_at, null);
+});
+
 test('SDR uses the official Handa offer and does not pass through invented model claims', async t => {
   const retries = [];
   const { request, admin } = await setup(t, {

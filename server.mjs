@@ -1315,7 +1315,7 @@ export function createApp(store, {
     server.once('listening', () => { timer = setInterval(runCleanup, 7000); timer.unref(); runCleanup(); });
     server.once('close', () => clearInterval(timer));
   }
-  if (gemini?.draft && sdrInterval > 0) {
+  if (sdrInterval > 0) {
     let timer;
     server.once('listening', () => { timer = setInterval(runSdr, sdrInterval); timer.unref(); runSdr(); });
     server.once('close', () => clearInterval(timer));

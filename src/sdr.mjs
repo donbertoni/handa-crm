@@ -234,7 +234,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     return { id: row.id };
   }
   async function tick() {
-    if (!generate || running) return;
+    if (running) return;
     running = true;
     try {
       const due = await read(async db => {
