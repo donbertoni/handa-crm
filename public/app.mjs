@@ -111,9 +111,9 @@ async function api(path, method = 'GET', body, contentType = 'application/json')
 
 function pageGroups() {
   return isManager() ? [
-    ['Início', [['dashboard', 'Visão geral'], ['alerts', 'Alertas']]],
+    ['Início', [['approvals', 'Aprovações'], ['dashboard', 'Visão geral'], ['alerts', 'Alertas']]],
     ['Agentes', [['prospecting', 'Agente BDR'], ['sdr', 'Agente SDR'], ['icp', 'Aprendizado ICP']]],
-    ['Vendas', [['leads', 'Leads'], ['funnel', 'Funil'], ['approvals', 'Aprovações'], ...(isAdmin() ? [['import', 'Importar leads']] : [])]],
+    ['Vendas', [['leads', 'Leads'], ['funnel', 'Funil'], ...(isAdmin() ? [['import', 'Importar leads']] : [])]],
     ['Financeiro', [['wallet', 'Recebimentos']]],
     ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários'], ['settings', 'Configurações']]],
     ['Ajuda', [['documents', 'Documentação']]],
@@ -1103,10 +1103,18 @@ async function enter(user) {
   if (user.locale) setLocale(user.locale);
   else if (locale !== defaultLocale) await api('locale', 'PATCH', { locale });
   if (user.must_change) return showAuth(user);
-  await refresh();
+  const [data, queue] = await Promise.all([
+    api('bootstrap'),
+    canReview(user.role) ? api('sdr/queue').then(rows => ({ rows }), error => ({ error })) : null,
+  ]);
+  state.data = data;
+  state.sdrQueue = queue?.rows;
+  state.page = pages()[0][0];
+  render();
   auth.hidden = true;
   auth.innerHTML = '';
   q('workspace').hidden = false;
+  if (queue?.error) toast(queue.error.message);
 }
 
 async function loadUsers() {

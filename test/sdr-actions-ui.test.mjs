@@ -34,7 +34,8 @@ test('approved SDR actions keep signed copy separate from the optional channel l
         decision = JSON.parse(options.body);
         row = { ...row, status: 'approved', ...decision };
       }
-      return Response.json(path === '/api/sdr/leads/1' ? { drafts: [row], contacts: [], events: [] } : { user, leads: [] });
+      return Response.json(path === '/api/sdr/queue' ? [] : path === '/api/sdr/leads/1'
+        ? { drafts: [row], contacts: [], events: [] } : { user, leads: [] });
     },
   };
   for (const [key, value] of Object.entries(globals)) {

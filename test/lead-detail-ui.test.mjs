@@ -33,7 +33,7 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   const globals = {
     document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; } },
     fetch: async path => Response.json(path === '/api/leads/1' ? { lead, activity: [], verification: { evidence } } :
-      path.startsWith('/api/bdr?') ? [row] : path === '/api/bdr/chat' ? chat : bootstrap),
+      path === '/api/sdr/queue' ? [] : path.startsWith('/api/bdr?') ? [row] : path === '/api/bdr/chat' ? chat : bootstrap),
   };
   for (const [key, value] of Object.entries(globals)) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);

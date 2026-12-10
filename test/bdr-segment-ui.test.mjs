@@ -24,6 +24,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
     FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
     async fetch(path, options) {
       requests.push(path);
+      if (path === '/api/sdr/queue') return Response.json([{ lead: 1, name: 'Draft Fixture', kind: 'first_contact', status: 'draft' }]);
       if (path.startsWith('/api/bdr?')) {
         const segment = new URL(path, 'https://example.test').searchParams.get('segment');
         return Response.json(rows.filter(row => !segment || (row.payload.segment ?? 'b2c') === segment));
@@ -57,12 +58,14 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   });
   t.after(() => hook.deregister());
   await import('../public/app.mjs');
+  assert.equal(node('breadcrumb').textContent, 'Approvals');
+  assert.match(node('main').innerHTML, /Draft Fixture/);
   const click = dataset => handlers.click({ target: { closest: () => ({ dataset, classList: { contains: () => false } }) },
     preventDefault() {} });
   await click({ page: 'prospecting' });
   const html = () => node('main').innerHTML;
   const links = () => [...node('nav').innerHTML.matchAll(/data-page="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(links(), ['dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'approvals', 'import',
+  assert.deepEqual(links(), ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'import',
     'wallet', 'reports', 'performance', 'users', 'settings', 'documents']);
   assert.deepEqual([...node('nav').innerHTML.matchAll(/role="group" aria-label="([^"]+)"/g)].map(match => match[1]),
     ['Home', 'Agents', 'Sales', 'Finance', 'Management', 'Help']);
@@ -110,15 +113,17 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.doesNotMatch(html(), /This is the artist/);
   assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select']);
   assert.deepEqual(chatActions.at(-1).indices, [0]);
-  for (const [role, locale, expected, label] of [
-    ['gestor', 'es', ['dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'approvals',
-      'wallet', 'reports', 'performance', 'users', 'settings', 'documents'], 'Inicio'],
-    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'documents'], 'Agente BDR'],
+  for (const [role, locale, expected, label, landing] of [
+    ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
+      'wallet', 'reports', 'performance', 'users', 'settings', 'documents'], 'Inicio', 'Aprobaciones'],
+    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'documents'], 'Agente BDR', 'Meu funil'],
   ]) {
     Object.assign(user, { role, locale });
     await submit('login', {});
     assert.deepEqual(links(), expected);
     assert.match(node('nav').innerHTML, new RegExp(label));
+    assert.equal(node('breadcrumb').textContent, landing);
+    if (role === 'gestor') assert.match(html(), /Draft Fixture/);
     assert.doesNotMatch(html(), /data-form="bdr-ingest"/);
   }
 });
