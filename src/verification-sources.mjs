@@ -71,11 +71,14 @@ export function musicBrainzRightsTarget(subject, { publicOnly = false } = {}) {
   const isPublicStageName = stageName && (!publicOnly || normalized(stageName) !== normalized(subject.name));
   let name = (isPublicStageName ? stageName : '') ||
     (kind === 'label' ? subject.name?.trim() : '');
+  const spelling = value => normalizeSearch(value ?? '').replace(/\s+/g, ' ');
   if (discovered) {
-    const spelling = value => normalizeSearch(value ?? '').replace(/\s+/g, ' ');
     const publicName = discovered.artist ?? discovered.name;
     name = spelling(subject.artist) === spelling(publicName) && spelling(subject.name) === spelling(discovered.name)
       ? publicName : '';
+  } else if (publicOnly && subject.imported_public_artist) {
+    const current = stageName || (kind === 'label' ? subject.name : '');
+    name = spelling(current) === spelling(subject.imported_public_artist) ? subject.imported_public_artist : '';
   }
   if (!id && (!name || !/^[A-Z]{2}$/.test(subject.country ?? ''))) return null;
   return { kind, id, name, country: subject.country };

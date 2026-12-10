@@ -7,12 +7,14 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import pkg from '../package.json' with { type: 'json' };
 import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
+import { originalImportedArtists, restoreImportedArtists } from '../scripts/backfill-imported-artists.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
-import { createVerificationSources } from '../src/verification-sources.mjs';
-import { addVerificationEvidence, createVerification, getVerification, getVerifications, verificationQuotaColumns } from '../src/verification.mjs';
+import { createVerificationSources, musicBrainzRightsTarget } from '../src/verification-sources.mjs';
+import { addVerificationEvidence, createVerification, getVerification, getVerifications, readBackfillLeads,
+  verificationQuotaColumns } from '../src/verification.mjs';
 
 test('rights backfill preview uses public terms and saved MBIDs without changing evidence, quota, manual IPIs or ICP', async t => {
   const db = openDb(':memory:', { demo: false });
@@ -124,6 +126,57 @@ test('rights backfill accepts a same-name stage name only from the approved disc
   assert.equal(await agent.backfillLeadRights(1), true);
   for (const id of [2, 3, 4]) assert.equal(await agent.backfillLeadRights(id), false);
   assert.deepEqual(queries, Array(2).fill('artist:"Public Stagé" AND country:BR'));
+});
+
+test('legacy import activity without an original spelling cannot attest to edited names', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'handa-import-provenance-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const filename = join(directory, 'fixture.sqlite');
+  let db = openDb(filename, { demo: false });
+  db.exec(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES ('Palco Público', 'Palco Público', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new'),
+    ('Same Name Manual', 'Same Name Manual', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new');
+    INSERT INTO activity (lead, author, body, at)
+    SELECT id, 1, 'Artista importado de 50 Targets Brasil.', created FROM leads WHERE id = 1;
+    UPDATE leads SET name = 'Private Edit', artist = 'Private Edit' WHERE id = 1;`);
+  db.close();
+  db = openDb(filename, { demo: false });
+  t.after(() => db.close());
+  assert.deepEqual((await readBackfillLeads(db)).map(row => row.imported_public_artist), [null, null]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 0);
+});
+
+test('an imported label with a cleared artist field uses its attested public label spelling', () => {
+  const label = { name: 'public   label', artist: '', imported_public_artist: 'Public Lábel',
+    segment: 'b2b', business_type: 'label', country: 'BR' };
+  const options = { publicOnly: true };
+  assert.deepEqual(musicBrainzRightsTarget(label, options), { kind: 'label', id: null, name: 'Public Lábel', country: 'BR' });
+  assert.equal(musicBrainzRightsTarget({ ...label, name: 'Unattested Label Edit' }, options), null);
+  assert.equal(musicBrainzRightsTarget({ ...label, segment: 'b2c' }, options), null);
+});
+
+test('legacy artistic spelling is restored from the original backup only after a matching preview', async t => {
+  const backup = openDb(':memory:', { demo: false });
+  const live = openDb(':memory:', { demo: false });
+  t.after(() => { backup.close(); live.close(); });
+  for (const db of [backup, live]) db.exec(`INSERT INTO leads
+    (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, created)
+    VALUES ('Palco Público', 'Palco Público', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new', '2026-01-01'),
+    ('Old Stage', 'Old Stage', '', '', 'BR', '', '', '', '', '50 Targets Brasil', 1, '', 'new', '2026-01-01');
+    INSERT INTO activity (lead, author, body, at)
+    SELECT id, 1, 'Artista importado de 50 Targets Brasil.', created FROM leads;`);
+  live.exec(`UPDATE leads SET artist = 'palco  publico', name = 'palco  publico' WHERE id = 1;
+    UPDATE leads SET artist = 'Private Edit', name = 'Private Edit' WHERE id = 2;`);
+  const originals = originalImportedArtists(backup);
+  const preview = await restoreImportedArtists(live, originals);
+  assert.deepEqual([preview.originalRows, preview.matched, preview.skipped, preview.eligibleAfter, preview.written], [2, 1, 1, 1, 0]);
+  await assert.rejects(restoreImportedArtists(live, originals, 'wrong-plan'), /prévia mudou/);
+  assert.deepEqual((await readBackfillLeads(live)).map(row => row.imported_public_artist), [null, null]);
+  assert.equal((await restoreImportedArtists(live, originals, preview.plan)).written, 1);
+  assert.deepEqual((await readBackfillLeads(live)).map(row => row.imported_public_artist), ['Palco Público', null]);
+  const rerun = await restoreImportedArtists(live, originals);
+  assert.deepEqual([rerun.matched, rerun.alreadyRecorded, rerun.eligibleAfter], [0, 1, 1]);
 });
 
 test('rights backfill preview reserves one request for saved MBIDs and two for searches', async t => {

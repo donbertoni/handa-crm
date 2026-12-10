@@ -10,6 +10,7 @@ import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMa
 import { clientIp, counters } from './src/request.mjs';
 import { buildPerformance, buildReport } from './src/reports.mjs';
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
+import { importedArtistEvent } from './src/import-provenance.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
@@ -402,6 +403,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             const payload = target < 0 ? { ...match, ...fields } : fields;
             ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
               { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit, scoreIds }));
+            if (commit && mapped.artist) await log(id, mapped.artist, importedArtistEvent);
             status = target ? 'updated' : 'imported';
             if (match) Object.assign(match, fields);
             else existing.push({ ...fields, id: id ?? -row.line });
