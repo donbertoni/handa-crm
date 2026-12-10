@@ -63,6 +63,7 @@ export const verificationQuotaColumns = [
   ['bdr_chats', 'quota_day', 'TEXT'],
   ['bdr_chats', 'quota_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['bdr_discovery_runs', 'explanation_pending', 'INTEGER NOT NULL DEFAULT 0'],
+  ['bdr_discovery_runs', 'retry_count', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const iso = ms => new Date(ms).toISOString();

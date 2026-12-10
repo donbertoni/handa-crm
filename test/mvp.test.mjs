@@ -725,6 +725,49 @@ test('the SDR scheduler queues a template follow-up for approval without Gemini'
   assert.equal(followUp.sent_at, null);
 });
 
+test('the SDR daily target caps new lead approvals and scheduled follow-ups across ticks', async t => {
+  const { db, request, admin, base } = await setup(t, {
+    agentToken: 'daily-sdr-fixture', gemini: null, sdrInterval: 0, verificationAdapters: {},
+  });
+  const fixture = async name => {
+    const { id: lead } = await request('leads', admin, 201, { name, country: 'BR', rep: 3 });
+    const drafts = 'sdr/leads/' + lead + '/drafts';
+    const { id } = await request(drafts, admin, 201, { kind: 'first_contact' });
+    return { id, lead, drafts };
+  };
+  const decide = (drafts, id, action, status = 200) =>
+    request(drafts + '/' + id, admin, status, { action, channel: 'copy' }, 'PATCH');
+  const due = [await fixture('First due lead'), await fixture('Second due lead')];
+  for (const { id, drafts } of due) {
+    await decide(drafts, id, 'approve');
+    await decide(drafts, id, 'sent');
+    db.prepare("UPDATE sdr_events SET at = '2020-01-01' WHERE draft = ?").run(id);
+  }
+  db.prepare("UPDATE sdr_drafts SET sent_at = '2020-01-01'").run();
+  await request('agent/goals', admin, 200, { bdrTarget: 2, sdrTarget: 1 }, 'PATCH');
+  const tick = async () => {
+    const response = await fetch(base + '/api/agent/tick', { method: 'POST', headers: { Authorization: 'Bearer daily-sdr-fixture' } });
+    assert.equal(response.status, 202);
+  };
+  const queued = () => db.prepare("SELECT id, lead, status, sent_at FROM sdr_drafts WHERE kind = 'follow_up' AND created_by IS NULL").all();
+  await tick();
+  for (let i = 0; i < 40 && !queued().length; i++) await setTimeout(10);
+  assert.equal(queued().length, 1);
+  const [followUp] = queued();
+  assert.equal(followUp.status, 'draft');
+  assert.equal(followUp.sent_at, null);
+  await tick();
+  assert.deepEqual(await request('sdr/queue', admin, 200).then(rows => rows.map(row => row.id)), [followUp.id]);
+  const one = await fixture('First approval lead');
+  const two = await fixture('Second approval lead');
+  await decide(one.drafts, one.id, 'approve');
+  await decide(two.drafts, two.id, 'approve', 429);
+  assert.equal(db.prepare('SELECT status FROM sdr_drafts WHERE id = ?').get(two.id).status, 'draft');
+  await decide(followUp.lead === due[0].lead ? due[0].drafts : due[1].drafts, followUp.id, 'approve', 429);
+  db.prepare("UPDATE sdr_events SET at = '2020-01-01' WHERE draft = ?").run(one.id);
+  await decide(two.drafts, two.id, 'approve');
+});
+
 test('SDR uses the official Handa offer and does not pass through invented model claims', async t => {
   const retries = [];
   const { request, admin } = await setup(t, {

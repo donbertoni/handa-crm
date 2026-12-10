@@ -483,6 +483,19 @@ async function writeSdrClipboard(message) {
   } catch { return false; }
 }
 
+async function writeApprovedSdrClipboard(message, approval) {
+  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return false;
+  const content = approval.then(approved => {
+    if (!approved) throw Error('Approval failed');
+    return new Blob([message], { type: 'text/plain' });
+  });
+  content.catch(() => {});
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': content })]);
+    return true;
+  } catch { return false; }
+}
+
 async function copySdr(button, clipboard = writeSdrClipboard(button.dataset.message)) {
   const draft = button.closest('.document-item');
   const fallback = draft.querySelector('.sdr-copy-fallback');
@@ -1703,13 +1716,17 @@ document.addEventListener('submit', async event => {
       const generated = key === 'sdr-generate' ? await api(base + '/drafts', 'POST', data) : null;
       const action = event.submitter?.value;
       const approving = key === 'sdr-decision' && action === 'approve';
-      const clipboard = approving ? writeSdrClipboard([data.subject.trim(), data.body.trim(),
-        form.querySelector('[data-sdr-signature]').textContent].filter(Boolean).join('\n\n')) : null;
+      let settleApproval;
+      const clipboard = approving ? writeApprovedSdrClipboard([data.subject.trim(), data.body.trim(),
+        form.querySelector('[data-sdr-signature]').textContent].filter(Boolean).join('\n\n'),
+      new Promise(resolve => { settleApproval = resolve; })) : null;
       if (key === 'sdr-decision') {
         try {
           await api(base + '/drafts/' + form.dataset.draft, 'PATCH',
             { ...data, action, ...(approving ? { channel: 'copy' } : {}) });
+          settleApproval?.(true);
         } catch (error) {
+          settleApproval?.(false);
           if (approving) toast(t(error.message));
           throw error;
         }

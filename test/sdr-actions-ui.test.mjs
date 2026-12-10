@@ -15,7 +15,7 @@ test('approved SDR actions keep signed copy separate from the optional channel l
   };
   const draft = { id: 'key', kind: 'first_contact', language: 'pt-BR', subject: 'Subject', body: 'Copy & paste', signature: 'Sender' };
   const user = { role: 'partner', name: 'Partner Fixture', locale: 'pt-BR' };
-  let row, clipboardMode = 'success', legacyCopyResult = false, copied, selected, decision, copyButton;
+  let row, clipboardMode = 'success', legacyCopyResult = false, copied, selected, decision, copyButton, quotaExhausted = false;
   const actions = [];
   const globals = {
     document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; },
@@ -24,7 +24,14 @@ test('approved SDR actions keep signed copy separate from the optional channel l
       actions.push(['copy', message]);
       if (clipboardMode === 'blocked') throw Error('Clipboard blocked');
       copied = message;
+    }, async write([item]) {
+      actions.push(['reserve clipboard']);
+      const message = await (await item.data['text/plain']).text();
+      actions.push(['copy', message]);
+      if (clipboardMode === 'blocked') throw Error('Clipboard blocked');
+      copied = message;
     } } },
+    ClipboardItem: class { constructor(data) { this.data = data; } },
     CSS: { escape: value => value },
     FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
     fetch: async (path, options) => {
@@ -32,6 +39,7 @@ test('approved SDR actions keep signed copy separate from the optional channel l
         actions.push(['approve']);
         assert.equal(options.method, 'PATCH');
         decision = JSON.parse(options.body);
+        if (quotaExhausted) return Response.json({ error: 'Cota diária esgotada.' }, { status: 429 });
         row = { ...row, status: 'approved', ...decision };
       }
       return Response.json(path === '/api/sdr/queue' ? [] : path === '/api/sdr/leads/1'
@@ -110,8 +118,13 @@ test('approved SDR actions keep signed copy separate from the optional channel l
     querySelector: selector => controls[selector] ??= {} };
   await handlers.submit({ target: form, submitter: { value: 'approve' }, preventDefault() {} });
   assert.deepEqual(decision, { ...form.fields, action: 'approve', channel: 'copy' });
-  assert.deepEqual(actions.slice(-2), [['copy', approvedMessage], ['approve']]);
+  assert.deepEqual(actions.slice(-3), [['reserve clipboard'], ['approve'], ['copy', approvedMessage]]);
   assert.match(element('dialog').innerHTML, /class="primary" data-action="sdr-copy"/);
   assert.equal(selected, approvedMessage);
   assert.match(element('toast').textContent, /Copie o texto selecionado/);
+  quotaExhausted = true;
+  await render('draft');
+  await handlers.submit({ target: form, submitter: { value: 'approve' }, preventDefault() {} });
+  assert.deepEqual(actions.slice(-2), [['reserve clipboard'], ['approve']]);
+  assert.equal(row.status, 'draft');
 });

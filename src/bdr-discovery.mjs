@@ -10,6 +10,8 @@ import { resolveVerification, youtubeDetailUnits } from './verification-sources.
 export const maxDiscoveryCap = 20;
 const iso = ms => new Date(ms).toISOString();
 const dayMs = 86400000;
+const retryBackoffMs = 3600000;
+const maxRoundRetries = 1;
 const markets = new Intl.DisplayNames(['es'], { type: 'region' });
 const brazil = new Intl.DisplayNames(['pt-BR'], { type: 'region' });
 const emptyCounts = () => ({ found: 0, duplicate: 0, below_threshold: 0, issues: 0, explanation_pending: 0 });
@@ -270,9 +272,10 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const start = now();
       const day = iso(start).slice(0, 10);
       const expiry = iso(start - 7200000);
+      const retryBefore = iso(start - retryBackoffMs);
       const { enabled, sources, existing, pending, cap, stale } = await read(async db => ({
         enabled: await enabledMarkets(db), sources: await verification.activeSources(db), cap: await dailyCap(db),
-        existing: await db.prepare('SELECT country, status FROM bdr_discovery_runs WHERE day = ?').all(day),
+        existing: await db.prepare('SELECT country, status, finished, retry_count, queued FROM bdr_discovery_runs WHERE day = ?').all(day),
         pending: await db.prepare('SELECT DISTINCT country FROM bdr_discovery_pending').all(),
         stale: await db.prepare("SELECT 1 FROM bdr_discovery_runs WHERE status = 'running' AND started <= ? LIMIT 1").get(expiry),
       }));
@@ -282,10 +285,17 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       }
       if (!cap) return false;
       const canSearch = sources.some(source => adapters[source].discover || adapters[source].discoverPublishers);
+      const pendingMarkets = new Set(pending.map(row => row.country));
+      const byCountry = new Map(existing.map(row => [row.country, row]));
+      const hasRoom = existing.reduce((total, row) => total + row.queued, 0) < cap;
       const offset = enabled.length ? Math.floor(start / dayMs) % enabled.length : 0;
-      const ordered = [...enabled.slice(offset), ...enabled.slice(0, offset)].filter(country =>
-        !existing.some(row => row.country === country && (row.status !== 'deferred' || !canSearch)) &&
-        (canSearch || pending.some(row => row.country === country)));
+      const ordered = [...enabled.slice(offset), ...enabled.slice(0, offset)].filter(country => {
+        const row = byCountry.get(country);
+        if (!canSearch && !pendingMarkets.has(country)) return false;
+        if (!row) return true;
+        if (row.status === 'deferred') return canSearch;
+        return hasRoom && row.status === 'error' && row.retry_count < maxRoundRetries && row.finished && row.finished <= retryBefore;
+      });
       if (!ordered.length) return false;
       const leads = await read(db => db.prepare(`SELECT country, genre FROM leads WHERE is_demo = 0 AND icp_score IS NOT NULL
         AND genre <> '' ORDER BY icp_score DESC, id`).all());
@@ -293,22 +303,32 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         const runs = [];
         for (const country of ordered) {
           const id = randomUUID();
-          const claimed = await db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
+          const retry = byCountry.get(country)?.status === 'error';
+          const claimed = retry ? await db.prepare(`UPDATE bdr_discovery_runs SET status = 'running', started = ?
+            WHERE day = ? AND country = ? AND status = 'error' AND retry_count < ? AND finished <= ?
+              AND (SELECT COALESCE(SUM(queued), 0) FROM bdr_discovery_runs WHERE day = ?) <
+                COALESCE((SELECT daily_cap FROM bdr_discovery_config WHERE id = 1), ?)
+            RETURNING *`).get(iso(now()), day, country, maxRoundRetries, retryBefore, day, maxDiscoveryCap) :
+            await db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
             VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO UPDATE SET status = 'running', started = excluded.started
             WHERE bdr_discovery_runs.status = 'deferred' RETURNING *`).get(id, day, country, iso(now()));
-          if (claimed) runs.push({ ...claimed, resumed: claimed.id !== id });
+          if (claimed) runs.push({ ...claimed, resumed: claimed.id !== id, retry });
         }
         return runs;
       });
       const searches = [];
       for (const run of batch) {
-        const result = iso(now()).slice(0, 10) === day ? await searchMarket(run, sources, leads) : null;
-        if (result?.attempted || (result && !run.resumed && pending.some(row => row.country === run.country))) {
+        const retryPending = run.retry && pendingMarkets.has(run.country);
+        const result = iso(now()).slice(0, 10) !== day ? null : retryPending
+          ? { counts: { ...emptyCounts(), found: run.found }, profiles: [], attempted: true, status: 'completed' }
+          : await searchMarket(run, sources, leads);
+        if (result?.attempted || (result && !run.resumed && pendingMarkets.has(run.country))) {
           if (!result.attempted) result.status = 'deferred';
           searches.push({ run, result });
         } else await write(db => db.prepare(run.resumed
-          ? "UPDATE bdr_discovery_runs SET status = 'deferred' WHERE id = ? AND status = 'running'"
-          : "DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'").run(run.id));
+          ? "UPDATE bdr_discovery_runs SET status = ? WHERE id = ? AND status = 'running'"
+          : "DELETE FROM bdr_discovery_runs WHERE id = ? AND status = 'running'")
+          .run(...(run.resumed ? [run.retry ? 'error' : 'deferred', run.id] : [run.id])));
       }
       const ranked = [];
       for (const { run, result } of searches) {
@@ -316,7 +336,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         if (run.resumed) {
           for (const key of ['duplicate', 'below_threshold', 'explanation_pending', 'issues']) counts[key] += run[key];
         }
-        try { await studyMarket(run, sources, result, !run.resumed, ranked); }
+        try { await studyMarket(run, sources, result, !run.resumed || run.retry, ranked); }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
           counts.issues++;
@@ -331,7 +351,9 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       let prospect;
       while (queued.b2c + queued.b2b < cap && (prospect = next(queued))) {
         try {
-          if (await qualify(prospect) === 'queued') queued[bdrSegment(prospect.candidate)]++;
+          const status = await qualify(prospect);
+          if (status === 'queued') queued[bdrSegment(prospect.candidate)]++;
+          else if (status === 'explanation_pending') searches.find(({ run }) => run === prospect.run).result.status = 'error';
         }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
@@ -339,10 +361,12 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           searches.find(({ run }) => run === prospect.run).result.status = 'error';
         }
       }
-      for (const { run, result: { counts, status } } of searches) {
+      for (const { run, result: { counts, status, attempted } } of searches) {
         await write(db => db.prepare(`UPDATE bdr_discovery_runs SET found = ?, duplicate = ?, below_threshold = ?,
-          issues = ?, explanation_pending = ?, finished = ?, status = ? WHERE id = ? AND status = 'running'`)
-          .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, counts.explanation_pending, iso(now()), status, run.id));
+          issues = ?, explanation_pending = ?, finished = ?, status = ?, retry_count = retry_count + ?
+          WHERE id = ? AND status = 'running'`)
+          .run(counts.found, counts.duplicate, counts.below_threshold, counts.issues, counts.explanation_pending,
+            iso(now()), status, run.retry && attempted ? 1 : 0, run.id));
       }
       return true;
     } finally { running = false; }
