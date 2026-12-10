@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
+import pkg from '../package.json' with { type: 'json' };
 import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
@@ -263,7 +264,7 @@ test('public adapters account for quota and do not substitute for missing ICP me
       if (url.hostname === 'accounts.spotify.com') return Response.json({ access_token: 'test' });
       if (url.hostname === 'api.spotify.com') return Response.json({ followers: { total: 42 }, popularity: 54, genres: ['mpb'] });
       if (url.hostname === 'musicbrainz.org') {
-        assert.equal(options.headers['User-Agent'], 'HandaTest/1.0 (ops@example.test)');
+        assert.equal(options.headers['User-Agent'], `HandaCRM/${pkg.version} (ops@example.test)`);
         mbCalls.push(clock);
         return Response.json(url.pathname.endsWith('release-group') ?
           { 'release-group-count': 2, 'release-groups': [{ 'first-release-date': '2013' }, { 'first-release-date': '2015-01' }] } :

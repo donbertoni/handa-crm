@@ -1,61 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { createVerificationSources, musicBrainzRightsTarget, verificationSources } from '../src/verification-sources.mjs';
-import { backfillRightsOptions, createVerification, readBackfillLeads } from '../src/verification.mjs';
+import { backfillScope, previewRights } from '../src/rights-backfill.mjs';
+import { createVerificationSources } from '../src/verification-sources.mjs';
+import { createVerification } from '../src/verification.mjs';
 
-async function backfillScope(read) {
-  const leads = await read(readBackfillLeads);
-  const pending = leads.filter(lead => !lead.has_rights);
-  const eligible = pending.flatMap(lead => {
-    const target = musicBrainzRightsTarget(lead, backfillRightsOptions);
-    return target ? [{ lead, target }] : [];
-  });
-  return { eligible, leads: leads.length, skippedAlreadyVerified: leads.length - pending.length,
-    skippedNoPublicTerm: pending.length - eligible.length };
-}
-
-export async function previewRights(read, musicbrainz, now = Date.now) {
-  const day = () => new Date(now()).toISOString().slice(0, 10);
-  const started = day();
-  const { eligible, ...scope } = await backfillScope(read);
-  const applyUnits = eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0);
-  let requests = 0;
-  const quota = async () => {
-    if (day() !== started) throw new Error('O dia da cota do MusicBrainz mudou.');
-    const row = await read(db => db.prepare("SELECT enabled, budget, day, used FROM agent_sources WHERE source = 'musicbrainz'").get());
-    const used = row?.day === started ? row.used : 0;
-    const budget = row?.budget ?? verificationSources.musicbrainz;
-    if (row?.enabled === 0 || used + requests + applyUnits > budget) throw new Error('Cota do MusicBrainz insuficiente para a consulta.');
-  };
-  const spend = async (source, units) => {
-    if (source !== 'musicbrainz') return false;
-    requests += units;
-    await quota();
-    return true;
-  };
-  const summary = { ...scope, ipiFound: 0, isniFound: 0, ipiNotFound: 0, leadsWithWorksMissingIswc: 0,
-    worksMissingIswc: 0, noRightsEvidence: 0 };
-  const recovery = [];
-  await quota();
-  for (const { lead, target } of eligible) {
-    const items = await musicbrainz.rightsLookup(lead, spend, backfillRightsOptions);
-    const rights = items.find(item => item.field === 'musicbrainz_rights')?.value;
-    if (!rights) { summary.noRightsEvidence++; continue; }
-    const { ipis, isnis, worksWithoutIswc } = rights;
-    const manual = String(lead.ipi ?? '').match(/\d{11}/g) ?? [];
-    const ipiMissing = Array.isArray(ipis) && !ipis.length && !lead.ipi;
-    const ipiUnlinked = Array.isArray(ipis) && Boolean(manual.length) && !ipis.some(ipi => manual.includes(ipi));
-    summary.ipiFound += Number(Boolean(ipis?.length));
-    summary.isniFound += Number(Boolean(isnis?.length));
-    summary.ipiNotFound += Number(ipiMissing);
-    summary.leadsWithWorksMissingIswc += Number(worksWithoutIswc > 0);
-    summary.worksMissingIswc += worksWithoutIswc;
-    const signals = Number(ipiMissing) + Number(ipiUnlinked) + Number(worksWithoutIswc > 0);
-    if (signals) recovery.push({ id: lead.id, name: target.name || null, signals, ipiMissing, ipiUnlinked, worksWithoutIswc });
-  }
-  const top10 = recovery.sort((a, b) => b.signals - a.signals || b.worksWithoutIswc - a.worksWithoutIswc || a.id - b.id).slice(0, 10);
-  return { mode: 'preview', day: started, requests, ...summary, top10 };
-}
+export { previewRights };
 
 async function main() {
   const [mode, ...extra] = process.argv.slice(2);

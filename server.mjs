@@ -17,6 +17,7 @@ import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/seg
 import { createSdr } from './src/sdr.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
+import { createRightsBackfill } from './src/rights-backfill.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
   leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
@@ -845,6 +846,7 @@ export function createApp(store, {
   };
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
+  const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz, verification });
   const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
   const runSdr = () => void sdr.tick().catch(error => console.error('Falha interna: SDR:', error.code ?? error.name));
@@ -1049,8 +1051,9 @@ export function createApp(store, {
         if (apiRequests.count(ip, Date.now()) >= 300) {
           throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
         }
+        const bearer = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
         if (['/api/agent/tick', '/api/agent/discovery'].includes(path) && method === 'POST') {
-          if (!agentTokenMatches(agentToken, req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1])) {
+          if (!agentTokenMatches(agentToken, bearer)) {
             res.setHeader('WWW-Authenticate', 'Bearer');
             throw new HttpError(401, 'Token do agente ausente ou inválido.');
           }
@@ -1060,6 +1063,23 @@ export function createApp(store, {
         }
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
         const contentType = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
+        const backfill = method === 'POST' && path.match(/^\/api\/agent\/rights-backfill\/(preview|apply)$/);
+        if (backfill) {
+          if (!agentTokenMatches(agentToken, bearer)) {
+            const session = await withDatabase(db => readSession(db, req));
+            if (!session) {
+              res.setHeader('WWW-Authenticate', 'Bearer');
+              throw new HttpError(401, 'Token do agente ausente ou inválido.');
+            }
+            locale = session.user.locale ?? locale;
+            if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+            if (session.user.role !== 'admin') forbid();
+          }
+          if (contentType !== 'application/json') throw new HttpError(415, 'Envie os dados em formato JSON.');
+          const input = await body(req, Math.min(1024, maxBodyBytes));
+          const { status, data } = await rightsBackfill(backfill[1], input);
+          return send(status, data);
+        }
         const bdrIngest = path === '/api/bdr/ingest' && method === 'POST';
         const csv = bdrIngest && contentType === 'text/csv';
         if (hasBody && contentType !== 'application/json' && !csv) {
