@@ -71,6 +71,7 @@ test('Render rights backfill accepts Admin or agent auth, previews in read-only 
     db.prepare('UPDATE leads SET icp_score = 74 WHERE id = ?').run(id);
   }
   const state = () => ['leads', 'verification_evidence', 'agent_sources'].map(table => db.prepare('SELECT * FROM ' + table).all());
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 3)").run();
   const before = state();
   const batch = await request(route + 'preview', admin, 200, {});
   assert.deepEqual([batch.eligible, batch.processed, batch.done, batch.requests], [3, 2, false, 2]);
@@ -122,7 +123,7 @@ test('Render rights backfill stops on the live quota without requesting or apply
   } };
   const { db, request, admin } = await setup(t, { verificationAdapters: { musicbrainz }, verificationInterval: 0, discoveryInterval: 0 });
   await request('leads', admin, 201, { name: 'Private Name', artist: 'Public Stage', country: 'BR', rep: 3 });
-  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 2)").run();
+  db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 1, 0)").run();
   const route = 'agent/rights-backfill/';
   const preview = await request(route + 'preview', admin, 429, {});
   assert.deepEqual([preview.stopped, preview.processed, preview.requests], ['quota', 0, 0]);

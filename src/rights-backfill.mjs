@@ -39,10 +39,10 @@ function rightsReport(scope, completed) {
   return { ...summary, top10 };
 }
 
-async function createPreview(read, musicbrainz, now) {
+async function createPreview(read, musicbrainz, now, reserveApply) {
   const day = utcDay(now());
   const { eligible, ...scope } = await backfillScope(read);
-  const reserve = eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0);
+  const reserve = reserveApply ? eligible.reduce((units, { target }) => units + (target.id ? 1 : 2), 0) : 0;
   let requests = 0;
   const completed = [];
   const quota = async (next = requests) => {
@@ -72,7 +72,7 @@ async function createPreview(read, musicbrainz, now) {
 }
 
 export async function previewRights(read, musicbrainz, now = Date.now) {
-  const preview = await createPreview(read, musicbrainz, now);
+  const preview = await createPreview(read, musicbrainz, now, true);
   await preview.advance(preview.eligible);
   return preview.report();
 }
@@ -105,7 +105,7 @@ export function createRightsBackfill({ read, musicbrainz, verification, now = Da
     try {
       if (input.runId == null && mode === 'preview') {
         if (run?.preview.day === utcDay(now())) return conflict('backfill_already_started');
-        run = { id: randomUUID(), preview: await createPreview(read, musicbrainz, now), stopped: null,
+        run = { id: randomUUID(), preview: await createPreview(read, musicbrainz, now, false), stopped: null,
           applied: 0, changedOrVerified: 0, charged: false, saved: [], started: false };
       } else if (!run || run.id !== input.runId) return conflict('backfill_run_not_found');
       if (mode === 'preview') {
