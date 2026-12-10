@@ -66,7 +66,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   const html = () => node('main').innerHTML;
   const links = () => [...node('nav').innerHTML.matchAll(/data-page="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(links(), ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'import',
-    'wallet', 'reports', 'performance', 'users', 'settings', 'documents']);
+    'wallet', 'reports', 'performance', 'users', 'documents', 'settings']);
   assert.deepEqual([...node('nav').innerHTML.matchAll(/role="group" aria-label="([^"]+)"/g)].map(match => match[1]),
     ['Home', 'Agents', 'Sales', 'Finance', 'Management', 'Help']);
   assert.equal(node('breadcrumb').textContent, 'BDR agent');
@@ -115,7 +115,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.deepEqual(chatActions.at(-1).indices, [0]);
   for (const [role, locale, expected, label, landing] of [
     ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
-      'wallet', 'reports', 'performance', 'users', 'settings', 'documents'], 'Inicio', 'Aprobaciones'],
+      'wallet', 'reports', 'performance', 'users', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],
     ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'documents'], 'Agente BDR', 'Meu funil'],
   ]) {
     Object.assign(user, { role, locale });

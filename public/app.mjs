@@ -115,8 +115,9 @@ function pageGroups() {
     ['Agentes', [['prospecting', 'Agente BDR'], ['sdr', 'Agente SDR'], ['icp', 'Aprendizado ICP']]],
     ['Vendas', [['leads', 'Leads'], ['funnel', 'Funil'], ...(isAdmin() ? [['import', 'Importar leads']] : [])]],
     ['Financeiro', [['wallet', 'Recebimentos']]],
-    ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários'], ['settings', 'Configurações']]],
+    ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários']]],
     ['Ajuda', [['documents', 'Documentação']]],
+    [null, [['settings', 'Configurações']]],
   ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'], ['documents', 'Documentação']]]];
 }
 
