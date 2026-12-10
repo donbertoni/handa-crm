@@ -426,7 +426,7 @@ async function showSdr(id) {
       return `<form data-form="sdr-decision" data-id="${id}" data-draft="${e(row.id)}">
       ${field('subject', t("Assunto SDR"), row.subject, 'text', 'maxlength="160" required')}
       ${textarea('body', t("Mensagem SDR"), row.body, 5000)}
-      <p class="meeting-transcript">${e(row.signature)}</p>
+      <p class="meeting-transcript" data-sdr-signature>${e(row.signature)}</p>
       <div class="lead-actions"><button class="secondary" name="action" value="edit">${t("Salvar edição")}</button>
       <button class="primary" name="action" value="approve">${t("Aprovar e copiar")}</button>
       <button class="secondary" formnovalidate name="action" value="discard">${t("Descartar rascunho")}</button></div>${sdrError}</form>`;
@@ -468,16 +468,20 @@ async function showSdr(id) {
     </section>` : ''}</div>`);
 }
 
-async function copySdr(button) {
+async function writeSdrClipboard(message) {
+  try {
+    await navigator.clipboard.writeText(message);
+    return true;
+  } catch { return false; }
+}
+
+async function copySdr(button, clipboard = writeSdrClipboard(button.dataset.message)) {
   const draft = button.closest('.document-item');
   const fallback = draft.querySelector('.sdr-copy-fallback');
   const status = draft.querySelector('.sdr-copy-status');
   const message = button.dataset.message;
-  let copied = false;
-  try {
-    await navigator.clipboard.writeText(message);
-    copied = true;
-  } catch {
+  let copied = await clipboard;
+  if (!copied) {
     fallback.value = message;
     fallback.hidden = false;
     fallback.focus();
@@ -1651,15 +1655,25 @@ document.addEventListener('submit', async event => {
       if (key === 'sdr-quick') await api(base + '/drafts', 'POST', { kind: 'first_contact' });
       const generated = key === 'sdr-generate' ? await api(base + '/drafts', 'POST', data) : null;
       const action = event.submitter?.value;
-      if (key === 'sdr-decision') await api(base + '/drafts/' + form.dataset.draft, 'PATCH',
-        { ...data, action, ...(action === 'approve' ? { channel: 'copy' } : {}) });
+      const approving = key === 'sdr-decision' && action === 'approve';
+      const clipboard = approving ? writeSdrClipboard([data.subject.trim(), data.body.trim(),
+        form.querySelector('[data-sdr-signature]').textContent].filter(Boolean).join('\n\n')) : null;
+      if (key === 'sdr-decision') {
+        try {
+          await api(base + '/drafts/' + form.dataset.draft, 'PATCH',
+            { ...data, action, ...(approving ? { channel: 'copy' } : {}) });
+        } catch (error) {
+          if (approving) toast(t(error.message));
+          throw error;
+        }
+      }
       if (key === 'sdr-public') await api(base + '/contacts', 'POST', {});
       if (key === 'sdr-contact') await api(base + '/contacts/' + form.dataset.contact, 'PATCH', {});
       if (['approvals', 'sdr'].includes(state.page)) { state.sdrQueue = await api('sdr/queue'); render(); }
       await showSdr(lead);
-      if (key === 'sdr-decision' && action === 'approve') {
+      if (approving) {
         const copy = dialog.querySelector(`[data-sdr-draft="${CSS.escape(form.dataset.draft)}"] [data-action="sdr-copy"]`);
-        if (copy) await copySdr(copy);
+        if (copy) await copySdr(copy, clipboard);
       }
       if (generated?.quotaExhausted) toast(t("Resposta registrada. A cota diária acabou; nenhum rascunho foi gerado."));
       return;
