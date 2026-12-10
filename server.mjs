@@ -188,7 +188,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (input.country && !country) bad('Mercado inválido.');
     const segment = input.segment;
     if (segment && !['b2c', 'b2b'].includes(segment)) bad('Segmento inválido.');
-    const payload = db.dialect === 'postgres' ? 'CAST(payload AS jsonb)' : 'payload';
+    const payload = db.dialect === 'postgres'
+      ? "CAST(REPLACE(payload, CHR(92) || 'u0000', CHR(92) || 'uFFFD') AS jsonb)" : 'payload';
     const select = db.prepare(`SELECT id, run_id, country, payload, evaluation, model,
       CASE WHEN model IS NULL AND EXISTS (SELECT 1 FROM bdr_discovery_runs WHERE id = bdr_candidates.run_id) THEN 1 ELSE 0 END AS explanation_pending
       FROM bdr_candidates WHERE status = 'pending'` +
