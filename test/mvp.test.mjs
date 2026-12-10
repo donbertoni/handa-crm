@@ -879,6 +879,14 @@ test('Partner Performance returns only owned leads and contacts logged by that P
   ]);
   assert.deepEqual(result.contacted, { day: 1, week: 1, month: 1, semester: 1 });
   assert.deepEqual((await request('partner/performance', second, 200)).leads, [{ id: other.id, name: 'Other Partner lead', contacts: 1 }]);
+  const inherited = await make(second, 'Inherited verified lead');
+  stage.run(inherited.id, 'prospecting', 'verified', otherOwner);
+  db.prepare("UPDATE leads SET rep = ?, stage = 'diagnosis', workflow_stage = 'verified' WHERE id = ?").run(owner, inherited.id);
+  const afterTransfer = await request('partner/performance', first, 200);
+  assert.deepEqual(afterTransfer.conversion.slice(0, 2), [
+    { stage: 'prospecting', entered: 2, advanced: 1, conversion: 0.5 },
+    { stage: 'verified', entered: 2, advanced: 1, conversion: 0.5 },
+  ]);
   await request('partner/performance', null, 401);
   await request('partner/performance', admin, 403);
   await request('partner/performance', gestor, 403);
