@@ -65,7 +65,7 @@ async function main() {
   const backup = new DatabaseSync(source, { readOnly: true });
   let originals;
   try { originals = originalImportedArtists(backup); } finally { backup.close(); }
-  const store = await openPostgres(process.env.DATABASE_URL, { readOnly: !apply });
+  const store = await openPostgres(process.env.DATABASE_URL, { readOnly: !apply, migrate: false });
   try {
     const result = await store.withConnection(db => restoreImportedArtists(db, originals, apply ? plan : undefined), apply);
     console.log(JSON.stringify(result));
