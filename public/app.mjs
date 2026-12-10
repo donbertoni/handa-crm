@@ -189,10 +189,12 @@ const publisherProfiles = { publisher: 'Editora musical', independent_publisher:
 const subpublishingStatuses = { none: 'Sem subedição global', active: 'Com subedição global' };
 const segmentBadge = row => `<span class="pill">${row.segment === 'b2b' ? 'B2B' : 'B2C'}</span>`;
 
-function segmentSwitch() {
+function segmentSwitch(selected = state.segment, action = 'filter-segment', choices = [
+  ['', t("Todos")], ['b2c', t("B2C (individuais)")], ['b2b', t("B2B (corporativos)")],
+]) {
   return `<div class="segment-switch" role="group" aria-label="${t("Segmento")}">
-    ${[['', t("Todos")], ['b2c', t("B2C (individuais)")], ['b2b', t("B2B (corporativos)")]].map(([segment, label]) =>
-      `<button type="button" class="secondary" data-action="filter-segment" data-segment="${segment}" aria-pressed="${state.segment === segment}">${e(label)}</button>`).join('')}
+    ${choices.map(([segment, label]) =>
+      `<button type="button" class="secondary" data-action="${action}" data-segment="${segment}" aria-pressed="${selected === segment}">${e(label)}</button>`).join('')}
   </div>`;
 }
 
@@ -809,7 +811,7 @@ function prospecting() {
 }
 
 function bdrQueue() {
-  const rows = state.bdr ?? [];
+  const rows = (state.bdr ?? []).filter(row => !state.bdrSegment || (row.payload.segment ?? 'b2c') === state.bdrSegment);
   return `<section class="panel document-section"><h2>${t("Sugestões BDR")}</h2>
     ${isAdmin() ? `<form data-form="bdr-ingest" class="form-grid">
       <label class="field">${t("Arquivo JSON ou CSV")}<input type="file" name="file" accept=".json,.csv" required></label>
@@ -818,6 +820,7 @@ function bdrQueue() {
     ${state.bdrSummary ? `<p role="status">${e(t("Importadas: {queued} · Duplicadas: {duplicate} · Inválidas: {invalid}", state.bdrSummary))} · <code>${e(state.bdrSummary.runId)}</code></p>
       ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
+    ${segmentSwitch(state.bdrSegment ?? '', 'filter-bdr-segment', [['', t("Todos")], ...segments])}
     ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>${segmentBadge(row.payload)}
       ${row.payload.publisher_profile ? `<span class="pill">${e(t(publisherProfiles[row.payload.publisher_profile]))}</span>` : ''}
       ${row.payload.global_subpublishing === 'none' ? `<span class="pill">${t("Sem subedição global")}</span>` : ''}
@@ -844,8 +847,11 @@ function bdrSources(payload) {
   return links.length ? `<details><summary>${t("Fontes")}</summary><ul>${links.map(url =>
     `<li><a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(new URL(url).hostname)}</a></li>`).join('')}</ul></details>` : '';
 }
+let bdrRequest = 0;
 async function loadBdr() {
-  state.bdr = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '' }));
+  const request = ++bdrRequest;
+  const rows = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '', segment: state.bdrSegment ?? '' }));
+  if (request === bdrRequest) state.bdr = rows;
 }
 function assessmentResult(result, agent = false) {
   if (result.unscored) return `<p>${t("Sem pontuação")}</p>`;
@@ -1052,11 +1058,12 @@ async function readDocumentFile(file) {
 }
 
 function showAuth(user = null, message = '') {
+  bdrRequest++;
   navigation++;
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
-    prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
+    prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSegment: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
     performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null, sdrQueue: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
@@ -1424,6 +1431,14 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'sdr') { await showSdr(id); return; }
     if (action === 'sdr-copy') { await copySdr(button); return; }
+    if (action === 'filter-bdr-segment') {
+      state.bdrSegment = button.dataset.segment;
+      await loadBdr();
+      if (state.page !== 'prospecting') return;
+      render();
+      document.querySelector(`[data-action="filter-bdr-segment"][aria-pressed="true"]`)?.focus();
+      return;
+    }
     if (action === 'filter-segment') {
       state.segment = button.dataset.segment;
       for (const option of button.parentElement.querySelectorAll('button')) {

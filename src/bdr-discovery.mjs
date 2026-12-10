@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { bdrCandidate, bdrIdentities, bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
+import { bdrCandidate, bdrIdentities, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
 import { HttpError } from './auth.mjs';
 import { marketCode, publicUrl } from './domain.mjs';
 import { assessment, scoringResult, scoringSignal } from './icp.mjs';
@@ -260,6 +260,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     if (status === 'explanation_pending') await defer(candidate, evidence);
     else if (status === 'duplicate' || status === 'below_threshold') await write(db => clearPending(db, candidate));
     if (Object.hasOwn(counts, status)) counts[status]++;
+    return status;
   }
 
   async function tick() {
@@ -322,8 +323,16 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
           result.status = 'error';
         }
       }
-      for (const prospect of ranked.sort(compareBdrPriority)) {
-        try { await qualify(prospect); }
+      const queued = { b2c: 0, b2b: 0 };
+      const promoted = await read(db => db.prepare(`SELECT b.payload FROM bdr_candidates b JOIN bdr_discovery_runs r ON r.id = b.run_id
+        WHERE r.day = ?`).all(day));
+      for (const row of promoted) queued[bdrSegment(JSON.parse(row.payload))]++;
+      const next = bdrPriorityPicker(ranked, row => row.candidate);
+      let prospect;
+      while (queued.b2c + queued.b2b < cap && (prospect = next(queued))) {
+        try {
+          if (await qualify(prospect) === 'queued') queued[bdrSegment(prospect.candidate)]++;
+        }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
           prospect.counts.issues++;
