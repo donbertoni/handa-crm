@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { importSnapshot, snapshot } from '../scripts/migrate-sqlite-to-pg.mjs';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
@@ -167,6 +173,19 @@ test('PostgreSQL: importa snapshot SQLite sem sobrescrever e mantém as sequênc
   await assert.rejects(importSnapshot(store, { ...derived, leads: [{ ...derived.leads[0], spreadsheet_rank: 'G4' }] }), /não está vazio/);
   await store.withConnection(conn => conn.prepare("UPDATE leads SET notes = ?, spreadsheet_rank = '' WHERE id = 109")
     .run('Outra nota\nGrupo / nicho: G2 · MPB'), true);
+  const dir = await mkdtemp(join(tmpdir(), 'handa-artist-restore-'));
+  try {
+    const backupPath = join(dir, 'original.sqlite3');
+    openDb(backupPath, { demo: false }).close();
+    const script = fileURLToPath(new URL('../scripts/backfill-imported-artists.mjs', import.meta.url));
+    await assert.rejects(promisify(execFile)(process.execPath, [script, backupPath, '--apply', '0'.repeat(64)], {
+      env: { ...process.env, DATABASE_URL: localFixture(migrationUrl) },
+    }), /prévia mudou/);
+    assert.equal(await store.withConnection(async db =>
+      (await db.prepare('SELECT spreadsheet_rank FROM leads WHERE id = 109').get()).spreadsheet_rank), '');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
   await store.withConnection(async (_, client) => {
     for (const [table, column] of verificationQuotaColumns) await client.query(`ALTER TABLE ${table} DROP COLUMN ${column}`);
   }, true);

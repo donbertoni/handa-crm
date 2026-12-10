@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openDb } from './db.mjs';
 import { normalizeSearch, spreadsheetRankFromNotes, tiers } from './domain.mjs';
+import { importedArtistEvent } from './import-provenance.mjs';
 
 export function importLeads(db, source, rows) {
   const manager = db.prepare("SELECT id FROM users WHERE role = 'admin' AND name = ?").get('João Bertoni');
@@ -16,6 +17,7 @@ export function importLeads(db, source, rows) {
       (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, workflow_stage, tier, spreadsheet_rank)
       VALUES (?, ?, ?, ?, 'Brasil', '', '', '', ?, ?, ?, ?, 'new', 'prospecting', ?, ?)`);
     const log = db.prepare('INSERT INTO activity (lead, author, body) VALUES (?, ?, ?)');
+    const recordArtist = db.prepare('INSERT INTO activity (lead, author, body, event) VALUES (?, ?, ?, ?)');
     let imported = 0;
     let duplicates = 0;
     for (const row of rows) {
@@ -30,6 +32,7 @@ export function importLeads(db, source, rows) {
       const added = add.run(name, name, row.email ?? '', row.phone ?? '', row.links ?? '', source, manager.id,
         row.notes ?? '', row.tier ?? null, spreadsheetRankFromNotes(row.notes));
       log.run(added.lastInsertRowid, manager.id, 'Artista importado de ' + source + '.');
+      recordArtist.run(added.lastInsertRowid, manager.id, name, importedArtistEvent);
       seen.add(key);
       imported++;
     }

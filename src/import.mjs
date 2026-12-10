@@ -6,7 +6,7 @@ import { normalizeSearch, parseDateEntry } from './domain.mjs';
 
 export const importFields = {
   name: ['Nome completo', 'Nome civil', 'Nome civil do artista', 'Nombre legal', 'Nombre completo', 'Full name', 'Legal name', 'name'],
-  artist: ['Nome artístico', 'Artista', 'Nombre artístico', 'Artist', 'Stage name'],
+  artist: ['Nome artístico', 'Artista', 'Artista / Selo', 'Nombre artístico', 'Artist', 'Stage name'],
   email: ['E-mail', 'Email', 'Correo', 'Correo electrónico'],
   phone: ['Telefone', 'Teléfono', 'Phone'],
   country: ['País', 'Country'],

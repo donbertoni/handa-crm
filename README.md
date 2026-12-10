@@ -213,6 +213,15 @@ No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/righ
 
 Só depois da prévia completa e de um novo backup privado com modo `600`, envie `{"runId":"…","backupConfirmed":true}` à aplicação em lotes até `done: true`. A aplicação salva os resultados da prévia sem consultar novamente o provedor ou consumir cota. Leads alterados ou já verificados desde a prévia não recebem evidência antiga. O progresso fica em memória: há uma prévia por processo e dia UTC, e a aplicação exige a mesma instância. O MusicBrainz recebe `HandaCRM/<versão do pacote> (<contato>)`, com o contato informado no `MUSICBRAINZ_USER_AGENT` ou a página pública de issues do projeto.
 
+Nomes artísticos explicitamente importados de uma planilha são registrados com a grafia da fonte. Para os dois lotes legados, use o backup SQLite privado feito logo após a importação, antes de qualquer edição:
+
+```sh
+node scripts/backfill-imported-artists.mjs /caminho/privado/original.sqlite3 --preview
+node scripts/backfill-imported-artists.mjs /caminho/privado/original.sqlite3 --apply <plan-da-prévia>
+```
+
+Defina `DATABASE_URL`. Revise os totais da prévia e tire um novo backup privado (modo `600`) antes de aplicar. O comando só registra a grafia original quando o lead atual corresponde ao registro de importação e o nome artístico continua equivalente. Não altera o cadastro, IPI ou ICP e não faz solicitações ao MusicBrainz.
+
 ## Backup do banco
 
 `node scripts/backup.mjs` copia o SQLite online, sem parar o servidor, para um arquivo privado em `BACKUP_DIR` (padrão: `~/handa-backups`). O script usa `HANDA_DB` para localizar o banco e conserva os últimos `BACKUP_RETENTION` arquivos (padrão: 7). Restrinja o acesso ao diretório, mantenha uma cópia fora do host e teste a restauração com o servidor apontado para uma cópia isolada do backup.

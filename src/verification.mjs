@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { linkedMusicBrainz, musicBrainzRightsTarget, resolveVerification, verificationSources } from './verification-sources.mjs';
+import { importedArtistEvent } from './import-provenance.mjs';
 
 const hasMusicBrainzRights = `EXISTS (SELECT 1 FROM verification_evidence
   WHERE kind = 'lead' AND target = CAST(leads.id AS TEXT) AND source = 'musicbrainz' AND field = 'musicbrainz_rights')`;
@@ -8,10 +9,13 @@ const discoveryPayloadForBackfill = `(SELECT b.payload FROM bdr_candidates b JOI
   JOIN activity a ON a.lead = b.lead AND a.event = 'bdr_discovery_approved:' || b.id
   WHERE b.lead = leads.id AND b.status = 'approved' AND a.at >= leads.created
   ORDER BY a.at DESC, a.id DESC LIMIT 1) AS discovery_payload`;
+const importedArtistForBackfill = `(SELECT a.body FROM activity a
+  WHERE a.lead = leads.id AND a.event = '${importedArtistEvent}' AND a.at >= leads.created
+  ORDER BY a.at DESC, a.id DESC LIMIT 1) AS imported_public_artist`;
 export const readBackfillLeads = db => db.prepare(`SELECT id, name, artist, segment, business_type, country, links, enrichment_sources,
-  ipi, created, CASE WHEN ${hasMusicBrainzRights} THEN 1 ELSE 0 END AS has_rights, ${discoveryPayloadForBackfill}
+  ipi, created, CASE WHEN ${hasMusicBrainzRights} THEN 1 ELSE 0 END AS has_rights, ${discoveryPayloadForBackfill}, ${importedArtistForBackfill}
   FROM leads WHERE is_demo = 0 ORDER BY id`).all();
-const readUnverifiedLead = (db, id) => db.prepare(`SELECT leads.*, ${discoveryPayloadForBackfill}
+const readUnverifiedLead = (db, id) => db.prepare(`SELECT leads.*, ${discoveryPayloadForBackfill}, ${importedArtistForBackfill}
   FROM leads WHERE id = ? AND is_demo = 0 AND NOT ${hasMusicBrainzRights}`).get(id);
 export const backfillRightsOptions = { publicOnly: true };
 
@@ -315,7 +319,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
     return write(async db => {
       const current = await readUnverifiedLead(db, lead.id);
       if (!current || ['created', 'name', 'artist', 'country', 'segment', 'business_type', 'links', 'enrichment_sources',
-        'discovery_payload', 'ipi'].some(field => lead[field] !== current[field])) return false;
+        'discovery_payload', 'imported_public_artist', 'ipi'].some(field => lead[field] !== current[field])) return false;
       await addVerificationEvidence(db, 'lead', lead.id, rights, at);
       return true;
     });

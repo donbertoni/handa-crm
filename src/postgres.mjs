@@ -108,7 +108,7 @@ function adapter(client) {
   };
 }
 
-export async function openPostgres(connectionString, { readOnly = false } = {}) {
+export async function openPostgres(connectionString, { readOnly = false, migrate = !readOnly } = {}) {
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 5000 });
   pool.on('error', error => console.error('Conexão PostgreSQL interrompida:', error.code ?? error.name));
   async function withConnection(work, write = false, migrate = false) {
@@ -134,7 +134,7 @@ export async function openPostgres(connectionString, { readOnly = false } = {}) 
     }
   }
   try {
-    if (!readOnly) await withConnection(async (db, client) => {
+    if (migrate) await withConnection(async (db, client) => {
       await client.query(schema);
       const columns = await db.prepare(`SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = 'handa' AND table_name IN ('agent_sources', 'bdr_chats', 'bdr_discovery_runs')`).all();
