@@ -99,6 +99,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   const leads = [];
   const markets = ['BR', 'MX'];
   const performanceRequests = [];
+  let walletRequests = 0;
   let selectedPartnerInBrazil = true;
   let leadDetail;
   let download;
@@ -135,6 +136,16 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         if (markets.length === 1) return { ok: true, json: async () => ({ country: 'BR', partners: [
           { id: rep.id, name: rep.name, stages: [], months: [] },
         ] }) };
+      }
+      if (path.startsWith('/api/bootstrap?scope=')) {
+        const scope = path.split('=').at(-1);
+        if (scope === 'wallet') walletRequests++;
+        return { ok: true, json: async () => ({
+          user, reps: reps.slice(), managers: [user, manager], rate: 1000, markets: markets.slice(),
+          ...(scope === 'wallet' ? { recoveries: [], leads: [leadDetail] } : {}),
+          ...(['approvals', 'pipeline'].includes(scope) ? { leads: leads.filter(lead => scope !== 'approvals' || lead.signing_status === 'pending')
+            .map(lead => ({ ...lead })) } : {}),
+        }) };
       }
       return { ok: true, json: async () => ({
         '/api/session': { user },
@@ -210,6 +221,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };
     await click({ action: 'detail', id: '10' });
     assert.match(node('dialog').innerHTML, /Avaliação de prospecção[\s\S]*82\/100 · Alta aderência[\s\S]*Fórmula v2 · Pesos v0[\s\S]*09\/03\/2026/);
+    await click({ action: 'recovery', lead: '10' });
+    assert.equal(walletRequests, 1);
+    assert.match(node('dialog').innerHTML, /<option value="10" selected>Artista recém-enviado<\/option>/);
     await click({ action: 'edit', id: '10' });
     assert.match(node('dialog').innerHTML, /<option selected disabled>US<\/option>/);
     assert.match(node('dialog').innerHTML, /<option value="signed" selected>/);

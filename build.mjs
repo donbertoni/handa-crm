@@ -12,6 +12,7 @@ await cp(new URL('./src/domain.mjs', import.meta.url), new URL('domain.mjs', dis
 const files = (await readdir(dist)).filter(name => /\.(?:html|mjs|css)$/.test(name)).sort();
 const contents = await Promise.all(files.map(name => readFile(new URL(name, dist), 'utf8')));
 const version = createHash('sha256').update(JSON.stringify([files, contents])).digest('hex').slice(0, 16);
+await writeFile(new URL('asset-version.txt', dist), version);
 await Promise.all(files.map((name, index) => {
   const content = contents[index];
   if (name.endsWith('.html')) {

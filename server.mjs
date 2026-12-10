@@ -20,7 +20,7 @@ import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createRightsBackfill } from './src/rights-backfill.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
-import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification,
+import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification, getVerifications,
   leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
 import { createVerificationSources, linkedMusicBrainz, verificationSources } from './src/verification-sources.mjs';
 import { chatProfileMatches, createBdrChat, markChatLeadCreated } from './src/bdr-chat.mjs';
@@ -203,11 +203,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       return { ...row, payload: { ...payload, segment: bdrSegment(payload) }, evaluation: JSON.parse(row.evaluation) };
     })
       .filter(row => !excludedPublisher(row.payload));
-    const next = bdrPriorityPicker(await Promise.all(candidates.map(async row => {
-      const verification = await getVerification(db, 'bdr', row.id);
+    const verifications = await getVerifications(db, 'bdr', candidates.map(row => row.id));
+    const next = bdrPriorityPicker(candidates.map(row => {
+      const verification = verifications.get(row.id);
       const priority = bdrPriority(row.payload, verification.evidence);
       return { row: { ...row, verification, priority }, priority, score: row.evaluation.score };
-    })), item => item.row.payload);
+    }), item => item.row.payload);
     const shown = { b2c: 0, b2b: 0 }, sorted = [];
     for (let item; (item = next(shown));) {
       sorted.push(item.row);
@@ -302,7 +303,27 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return rows.map(row => ({ ...row, analysis: JSON.parse(row.analysis) }));
   }
   if (is('GET', 'bootstrap')) {
-    const recoveries = await getRecoveries(db, user);
+    const scope = input.scope;
+    const navigationLeadFields = {
+      dashboard: 'id, name, artist, stage, workflow_stage, estimate, next_contact, contact_note',
+      pipeline: 'id, name, artist, email, phone, ipi, society, country, stage, workflow_stage, rep, genre, tier, segment, estimate, updated, next_contact, contact_note, commission_rep, signing_status, icp_score, icp_reasons, icp_pending_revision, icp_formula_version, icp_evidence',
+      approvals: 'id, name, artist, stage, workflow_stage, rep, estimate, signing_status, signing_requested_at',
+      wallet: 'id, name, artist, stage, workflow_stage',
+      sdr: 'id, name, artist, stage, workflow_stage',
+    };
+    if (scope && !['workspace', 'settings'].includes(scope) && !Object.hasOwn(navigationLeadFields, scope)) bad('Operação inválida.');
+    const readLeads = !scope || Object.hasOwn(navigationLeadFields, scope);
+    const readWallet = !scope || scope === 'wallet' || scope === 'dashboard';
+    const columns = scope && readLeads ? navigationLeadFields[scope].split(', ').map(field => 'l.' + field).join(', ') : 'l.*';
+    const pending = scope === 'approvals' ? " AND l.signing_status = 'pending'" : '';
+    const leadRows = async () => {
+      const alias = !reviewer && (!scope || scope === 'pipeline') ? ', u.name AS commission_owner_name' : '';
+      const join = alias ? ' LEFT JOIN users u ON u.id = l.commission_rep' : '';
+      return (await db.prepare(`SELECT ${columns}${alias} FROM leads l${join}
+        WHERE ${reviewer ? '1 = 1' : 'l.rep = ?'}${pending} ORDER BY l.updated DESC, l.id DESC`)
+        .all(...(reviewer ? [] : [user.id]))).map(row => viewLead(row, reviewer));
+    };
+    const recoveries = readWallet ? await getRecoveries(db, user) : [];
     const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
     for (const row of recoveries) commissionTotals[row.status] += row.commission;
     return {
@@ -310,15 +331,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       markets: await enabledMarkets(db),
       reps: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'partner' ORDER BY id").all() : [],
       managers: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'admin' ORDER BY id").all() : [],
-      leads: (await (reviewer ? db.prepare('SELECT * FROM leads ORDER BY updated DESC, id DESC').all()
-        : db.prepare(`SELECT l.*, u.name AS commission_owner_name FROM leads l
-          LEFT JOIN users u ON u.id = l.commission_rep WHERE l.rep = ? ORDER BY l.updated DESC, l.id DESC`).all(user.id))).map(row => viewLead(row, reviewer)),
-      signedContracts: user.role === 'partner' ? await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at
+      ...(readLeads ? { leads: await leadRows() } : {}),
+      ...(!scope || scope === 'wallet' ? { signedContracts: user.role === 'partner' ? await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at
         FROM leads WHERE commission_rep = ? AND (stage = 'signed' OR signing_status = 'approved')
-        ORDER BY signed_at DESC, id DESC`).all(user.id) : [],
-      recoveries: recoveries.map(row => viewRecovery(row, user)),
-      commissionTotals,
-      ...(reviewer ? { agentGoals: await dailyAgentGoals(db) } : {}),
+        ORDER BY signed_at DESC, id DESC`).all(user.id) : [] } : {}),
+      ...(readWallet ? { recoveries: recoveries.map(row => viewRecovery(row, user)), commissionTotals } : {}),
+      ...((reviewer && (!scope || scope === 'dashboard') || manager && scope === 'settings') ? { agentGoals: await dailyAgentGoals(db) } : {}),
       ...await rates(),
     };
   }
@@ -1042,6 +1060,8 @@ export function createApp(store, {
   const staticRoot = process.env.HANDA_BUILD_DIR
     ? resolve(process.env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
+  const staticFile = name => typeof staticRoot === 'string' ? resolve(staticRoot, name) : new URL(name, staticRoot);
+  let assetVersion;
   const server = createServer(async (req, res) => {
     let locale = preferredLocale(req.headers['accept-language']);
     let operation;
@@ -1197,7 +1217,7 @@ export function createApp(store, {
           return send(200, result);
         }
         const input = hasBody ? await body(req, importing ? Math.ceil(5 * 1024 * 1024 / 3) * 4 + 4096 : maxBodyBytes)
-          : ['/api/reports', '/api/bdr', '/api/performance'].includes(path) ? Object.fromEntries(searchParams) : {};
+          : ['/api/bootstrap', '/api/reports', '/api/bdr', '/api/performance'].includes(path) ? Object.fromEntries(searchParams) : {};
         if (importing) input.sheet = await readImport(input);
         if (path === '/api/login' && method === 'POST') {
           const result = await login(withDatabase, req, input, ip);
@@ -1255,9 +1275,18 @@ export function createApp(store, {
       const file = publicFiles.get(path);
       if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
       if (path === '/onboarding') res.setHeader('Content-Security-Policy', securityHeaders['Content-Security-Policy'] + '; frame-src blob:');
-      const bytes = await readFile(typeof staticRoot === 'string' ? resolve(staticRoot, file[0]) : new URL(file[0], staticRoot));
+      const bytes = await readFile(staticFile(file[0]));
       const etag = '"' + createHash('sha256').update(bytes).digest('base64url') + '"';
-      const validators = { 'Cache-Control': 'no-cache', ETag: etag };
+      let immutable = false;
+      const versions = searchParams.getAll('v');
+      if (versions.length === 1 && /^[a-f0-9]{16}$/.test(versions[0]) && /\.(?:mjs|css)$/.test(file[0])) {
+        assetVersion ??= readFile(staticFile('asset-version.txt'), 'utf8').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        immutable = versions[0] === await assetVersion;
+      }
+      const validators = { 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache', ETag: etag };
       if (req.headers['if-none-match']?.split(',').some(tag => {
         const candidate = tag.trim().replace(/^W\//, '');
         return candidate === '*' || candidate === etag;

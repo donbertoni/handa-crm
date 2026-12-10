@@ -13,7 +13,8 @@ import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources, musicBrainzRightsTarget } from '../src/verification-sources.mjs';
-import { createVerification, getVerification, readBackfillLeads, verificationQuotaColumns } from '../src/verification.mjs';
+import { addVerificationEvidence, createVerification, getVerification, getVerifications, readBackfillLeads,
+  verificationQuotaColumns } from '../src/verification.mjs';
 
 test('rights backfill preview uses public terms and saved MBIDs without changing evidence, quota, manual IPIs or ICP', async t => {
   const db = openDb(':memory:', { demo: false });
@@ -224,6 +225,43 @@ test('SQLite upgrades existing verification tables and preserves previous usage 
     assert.deepEqual({ ...db.prepare('SELECT transcript, quota_day, quota_used FROM bdr_chats').get() }, { transcript: '{}', quota_day: null, quota_used: 0 });
     db.close();
   }
+});
+
+test('batch verification uses two reads and keeps evidence, history and jobs isolated by target', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  for (const [target, day, value] of [['a', '2026-01-01', 10], ['a', '2026-01-02', 20], ['b', '2026-01-01', 30]]) {
+    await addVerificationEvidence(db, 'bdr', target,
+      [{ source: 'youtube', field: 'youtube_views', value, url: 'https://example.test', method: 'measured' }], day);
+  }
+  db.exec("INSERT INTO verification_jobs (kind, target, source, next_at, status) VALUES ('bdr', 'b', 'youtube', '2026-01-01', 'queued')");
+  let queries = 0;
+  const tracing = { prepare: sql => { queries++; return db.prepare(sql); } };
+  const results = await getVerifications(tracing, 'bdr', ['a', 'b', 'missing']);
+  assert.equal(queries, 2);
+  assert.deepEqual([...results.values()].map(row => row.evidence.map(item => item.value)), [[20], [30], []]);
+  assert.deepEqual([...results.values()].map(row => row.jobs.map(item => item.source)), [[], ['youtube'], []]);
+  assert.deepEqual((await getVerification(db, 'bdr', 'a', true)).evidence.map(item => item.value), [20, 10]);
+});
+
+test('an idle verifier avoids write transactions and picks up new and due jobs on the next tick', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  let writes = 0, now = Date.UTC(2026, 0, 1);
+  const agent = createVerification({ read: fn => fn(db), write: fn => { writes++; return fn(db); },
+    now: () => now, adapters: { youtube: { available: true, search: async () => [] } } });
+  assert.equal(await agent.tick(), false);
+  assert.equal(writes, 0);
+  db.exec(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created)
+    VALUES ('new', 'batch', 'BR', '{"name":"Fixture"}', '{}', '2026-01-01')`);
+  assert.ok(await agent.tick());
+  assert.ok(writes > 0);
+  const previous = writes;
+  assert.equal(await agent.tick(), false);
+  assert.equal(writes, previous);
+  now += 8 * 86400000;
+  assert.ok(await agent.tick());
+  assert.ok(writes > previous);
 });
 
 test('verification only refreshes agent-owned values, even when manual values matched earlier evidence', async t => {
