@@ -847,8 +847,11 @@ function bdrSources(payload) {
   return links.length ? `<details><summary>${t("Fontes")}</summary><ul>${links.map(url =>
     `<li><a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(new URL(url).hostname)}</a></li>`).join('')}</ul></details>` : '';
 }
+let bdrRequest = 0;
 async function loadBdr() {
-  state.bdr = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '' }));
+  const request = ++bdrRequest;
+  const rows = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '', segment: state.bdrSegment ?? '' }));
+  if (request === bdrRequest) state.bdr = rows;
 }
 function assessmentResult(result, agent = false) {
   if (result.unscored) return `<p>${t("Sem pontuação")}</p>`;
@@ -1055,6 +1058,7 @@ async function readDocumentFile(file) {
 }
 
 function showAuth(user = null, message = '') {
+  bdrRequest++;
   navigation++;
   if (dialog.open) dialog.close();
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '',
@@ -1423,6 +1427,8 @@ document.addEventListener('click', async event => {
     if (action === 'sdr-copy') { await copySdr(button); return; }
     if (action === 'filter-bdr-segment') {
       state.bdrSegment = button.dataset.segment;
+      await loadBdr();
+      if (state.page !== 'prospecting') return;
       render();
       document.querySelector(`[data-action="filter-bdr-segment"][aria-pressed="true"]`)?.focus();
       return;

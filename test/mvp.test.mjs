@@ -480,6 +480,14 @@ test('the BDR queue prioritizes publishers and recovery evidence without changin
   assert.deepEqual(queue.map(row => row.payload.segment), ['b2c', 'b2b', 'b2c', 'b2b', 'b2b']);
   assert.ok(queue[3].evaluation.score < queue[4].evaluation.score);
   assert.equal(queue[3].evaluation.score, before);
+  db.exec(`WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 500)
+    INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created)
+    SELECT 'newer-' || n, 'batch', 'BR', '{"name":"Newer","segment":"b2b"}', '{"unscored":true}', '2099-01-01' FROM numbers;
+    INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created)
+    VALUES ('other-country', 'batch', 'MX', '{"name":"Other country"}', '{"unscored":true}', '2099-01-01');`);
+  const artists = await request('bdr?country=BR&segment=b2c', gestor, 200);
+  assert.deepEqual(new Set(artists.map(row => row.id)), new Set([legacyArtist.id, currentArtist.id]));
+  await request('bdr?segment=invalid', gestor, 400);
   db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
     VALUES ('discovery', '2026-01-01', 'BR', '2026-01-01T00:00:00Z', 'completed')`).run();
   db.prepare("UPDATE bdr_candidates SET run_id = 'discovery', model = 'fixture' WHERE id = ?").run(publisher.id);

@@ -186,11 +186,16 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!reviewer) forbid();
     const country = input.country ? marketCode(input.country) : null;
     if (input.country && !country) bad('Mercado inválido.');
+    const segment = input.segment;
+    if (segment && !['b2c', 'b2b'].includes(segment)) bad('Segmento inválido.');
+    const payload = db.dialect === 'postgres' ? 'CAST(payload AS jsonb)' : 'payload';
     const select = db.prepare(`SELECT id, run_id, country, payload, evaluation, model,
       CASE WHEN model IS NULL AND EXISTS (SELECT 1 FROM bdr_discovery_runs WHERE id = bdr_candidates.run_id) THEN 1 ELSE 0 END AS explanation_pending
       FROM bdr_candidates WHERE status = 'pending'` +
-      (country ? ' AND country = ?' : '') + ' ORDER BY created DESC, id LIMIT 500');
-    const rows = await select.all(...(country ? [country] : []));
+      (country ? ' AND country = ?' : '') +
+      (segment ? ` AND (CASE WHEN ${payload}->>'segment' = 'b2b' THEN 'b2b' ELSE 'b2c' END) = ?` : '') +
+      ' ORDER BY created DESC, id LIMIT 500');
+    const rows = await select.all(...[country, segment].filter(Boolean));
     const candidates = rows.map(row => {
       const payload = JSON.parse(row.payload);
       return { ...row, payload: { ...payload, segment: bdrSegment(payload) }, evaluation: JSON.parse(row.evaluation) };

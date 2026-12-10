@@ -93,6 +93,7 @@ const types = { getTypeParser: (oid, format) => oid === 20 && (format == null ||
 
 function adapter(client) {
   return {
+    dialect: 'postgres',
     inTransaction: true,
     prepare(sql) {
       let i = 0;

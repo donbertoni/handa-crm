@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
-test('BDR Suggestions switches between all, artists, and businesses without fetching again', async t => {
+test('BDR Suggestions requests all, artist, and business rows from the API', async t => {
   const handlers = {}, nodes = new Map(), requests = [];
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, { focus() {}, removeAttribute() {} });
@@ -19,7 +19,10 @@ test('BDR Suggestions switches between all, artists, and businesses without fetc
       addEventListener(event, handler) { handlers[event] = handler; } },
     async fetch(path) {
       requests.push(path);
-      if (path.startsWith('/api/bdr?')) return Response.json(rows);
+      if (path.startsWith('/api/bdr?')) {
+        const segment = new URL(path, 'https://example.test').searchParams.get('segment');
+        return Response.json(rows.filter(row => !segment || (row.payload.segment ?? 'b2c') === segment));
+      }
       if (path === '/api/bdr/chat') return Response.json({ turns: [], candidates: [] });
       return Response.json(bootstrap);
     },
@@ -56,5 +59,7 @@ test('BDR Suggestions switches between all, artists, and businesses without fetc
   await filter('');
   assert.match(html(), /Legacy Artist/);
   assert.match(html(), /Publisher Fixture/);
-  assert.equal(requests.filter(path => path.startsWith('/api/bdr?')).length, 1);
+  assert.deepEqual(requests.filter(path => path.startsWith('/api/bdr?')), [
+    '/api/bdr?country=&segment=', '/api/bdr?country=&segment=b2c', '/api/bdr?country=&segment=b2b', '/api/bdr?country=&segment=',
+  ]);
 });
