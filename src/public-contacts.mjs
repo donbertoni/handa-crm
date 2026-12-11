@@ -48,6 +48,28 @@ async function read(url) {
   });
 }
 
+function matchesRobotsRule(rule, path) {
+  const end = rule.endsWith('$');
+  const fragments = (end ? rule.slice(0, -1) : rule).split('*');
+  if (fragments.length === 1) return end ? path === fragments[0] : path.startsWith(fragments[0]);
+  const prefix = fragments.shift();
+  if (!path.startsWith(prefix)) return false;
+  let offset = prefix.length, limit = path.length;
+  if (end) {
+    const suffix = fragments.pop();
+    if (!path.endsWith(suffix)) return false;
+    limit -= suffix.length;
+    if (offset > limit) return false;
+  }
+  for (const fragment of fragments) {
+    if (!fragment) continue;
+    const match = path.indexOf(fragment, offset);
+    if (match < 0 || match + fragment.length > limit) return false;
+    offset = match + fragment.length;
+  }
+  return true;
+}
+
 export function robotsAllows(robots, url) {
   let group = null;
   const groups = [];
@@ -67,10 +89,7 @@ export function robotsAllows(robots, url) {
   let winner;
   for (const rule of rules) {
     if (!rule.value.startsWith('/')) continue;
-    const end = rule.value.endsWith('$');
-    const pattern = (end ? rule.value.slice(0, -1) : rule.value).split('*')
-      .map(fragment => fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-    if (!new RegExp('^' + pattern + (end ? '$' : '')).test(path)) continue;
+    if (!matchesRobotsRule(rule.value, path)) continue;
     if (!winner || winner.value.length < rule.value.length || (winner.value.length === rule.value.length && rule.allow)) winner = rule;
   }
   return winner?.allow ?? true;

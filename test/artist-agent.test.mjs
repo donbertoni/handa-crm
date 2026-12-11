@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createArtistAgentResearch } from '../src/artist-agent.mjs';
 import { openDb } from '../src/db.mjs';
-import { createPublicContactCollector } from '../src/public-contacts.mjs';
+import { createPublicContactCollector, robotsAllows } from '../src/public-contacts.mjs';
+
+test('public contact robots rules match long wildcards and anchored literal paths', () => {
+  const url = path => new URL(path, 'https://artist.example.test');
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /' + '*a'.repeat(80) + 'b$', url('/' + 'a'.repeat(180))), true);
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /' + '*a'.repeat(80) + 'b$', url('/' + 'a'.repeat(180) + 'b')), false);
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /a*a$', url('/a')), true);
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /a**a$', url('/aa')), false);
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /booking?ref=x$\nAllow: /booking?ref=x$', url('/booking?ref=x')), true);
+});
 
 test('artist-agent research is first for high-scoring B2C leads and backfills at most two per UTC day', async t => {
   const db = openDb(':memory:', { demo: false });
