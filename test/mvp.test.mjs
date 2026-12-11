@@ -650,6 +650,79 @@ test('approved copy uses the most recently confirmed contact when the lead has n
   assert.equal((await request(base, first, 200)).drafts[0].email, 'current@example.test');
 });
 
+test('B2C staff can save a sourced agent and SDR drafts route to that agent only after approval', async t => {
+  const { request, admin, gestor, first, second } = await setup(t, { verificationInterval: 0, sdrInterval: 0 });
+  const { id } = await request('leads', first, 201, { name: 'Private fixture name', artist: 'Artist Stage Name',
+    country: 'BR', email: 'artist@example.test' });
+  const lead = 'leads/' + id;
+  const sdr = 'sdr/' + lead;
+  const contact = { name: 'Public Agent', agency: 'Office', email: 'booking@example.test', phone: '+55 (11) 99999-0000',
+    source: 'https://artist.example.test/booking' };
+  const save = (as, status, input = contact, path = lead) => request(path + '/artist-agent', as, status, input, 'PATCH');
+  await save(first, 403);
+  await save(admin, 400, { ...contact, source: '' });
+  await save(admin, 400, { ...contact, source: 'https://www.themlc.com/' });
+  const { id: direct } = await request(sdr + '/drafts', first, 201, { kind: 'first_contact' });
+  await save(gestor, 200);
+  await request(sdr + '/drafts/' + direct, gestor, 409, { action: 'approve', channel: 'email' }, 'PATCH');
+  await request(sdr + '/drafts/' + direct, gestor, 200, { action: 'discard' }, 'PATCH');
+  assert.deepEqual((await request(lead, first, 200)).artist_agent, { ...contact, phone: '+5511999990000' });
+  await request(lead, second, 404);
+  const { id: label } = await request('leads', admin, 201, { name: 'Label artist agent fixture',
+    country: 'BR', rep: 3, segment: 'b2b', business_type: 'label' });
+  await save(admin, 404, contact, 'leads/' + label);
+  assert.equal((await request('leads/' + label, admin, 200)).artist_agent, null);
+  const { id: draft } = await request(sdr + '/drafts', first, 201, { kind: 'first_contact' });
+  const pending = (await request(sdr, first, 200)).drafts.find(row => row.id === draft);
+  assert.equal(pending.body, '');
+  const preview = (await request(sdr, gestor, 200)).drafts.find(row => row.id === draft);
+  assert.match(preview.body, /catálogo de Artist Stage Name/);
+  assert.match(preview.body, /execução pública e direitos mecânicos/);
+  assert.match(preview.body, /https:\/\/handa\.app\/#check/);
+  assert.doesNotMatch(preview.body, /Private fixture name/);
+  await request(sdr + '/drafts/' + draft, first, 403, { action: 'approve', channel: 'email' }, 'PATCH');
+  await request(sdr + '/drafts/' + draft, gestor, 200, { action: 'approve', channel: 'copy' }, 'PATCH');
+  const approved = (await request(sdr, first, 200)).drafts.find(row => row.id === draft);
+  assert.equal(approved.email, contact.email);
+  assert.equal(approved.whatsapp, '5511999990000');
+  assert.match(approved.signature, /Handa/);
+  await save(admin, 200, {});
+  const cleared = (await request(sdr, first, 200)).drafts.find(row => row.id === draft);
+  assert.equal(cleared.email, contact.email);
+});
+
+test('an approved agent contact and its follow-up and reply keep the conversation destination', async t => {
+  const { request, admin, first } = await setup(t, { verificationInterval: 0, sdrInterval: 0 });
+  const { id } = await request('leads', first, 201, { name: 'Artist conversation', country: 'BR' });
+  const sdr = 'sdr/leads/' + id, drafts = sdr + '/drafts';
+  const save = email => request('leads/' + id + '/artist-agent', admin, 200,
+    { email, phone: '+5511999990000', source: 'https://artist.example.test/booking' }, 'PATCH');
+  const decide = (key, action, channel, status = 200) =>
+    request(drafts + '/' + key, admin, status, { action, channel }, 'PATCH');
+  await save('original@example.test');
+  const newFirstContact = () => request(drafts, first, 201, { kind: 'first_contact' });
+  const { id: stale } = await newFirstContact();
+  await save('intermediate@example.test');
+  await decide(stale, 'approve', 'copy', 409);
+  await decide(stale, 'discard');
+  await save('original@example.test');
+  const { id: firstContact } = await newFirstContact();
+  await decide(firstContact, 'approve', 'copy');
+  await save('replacement@example.test');
+  const lookup = async key => (await request(sdr, first, 200)).drafts.find(row => row.id === key);
+  assert.equal((await lookup(firstContact)).email, 'original@example.test');
+  await decide(firstContact, 'sent');
+  const { id: followup } = await request(drafts, first, 201, { kind: 'follow_up', parent: firstContact });
+  await decide(followup, 'approve', 'email');
+  await save('another@example.test');
+  assert.equal((await lookup(followup)).destination, 'original@example.test');
+  await decide(followup, 'sent');
+  const { id: reply } = await request(drafts, first, 201, { kind: 'reply', parent: followup, classification: 'interested' });
+  await decide(reply, 'approve', 'whatsapp', 400);
+  await decide(reply, 'approve', 'email');
+  assert.equal((await lookup(reply)).destination, 'original@example.test');
+});
+
 test('Partners can request and log approved drafts only on their own lead', async t => {
   const { db, request, admin, gestor, first, second } = await setup(t, {
     verificationAdapters: {}, gemini: { async draft() { return { subject: 'Olá', body: 'Mensagem', model: 'fixture' }; } },

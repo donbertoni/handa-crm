@@ -15,6 +15,9 @@ test('approved SDR actions keep signed copy separate from the optional channel l
   };
   const draft = { id: 'key', kind: 'first_contact', language: 'pt-BR', subject: 'Subject', body: 'Copy & paste', signature: 'Sender' };
   const user = { role: 'partner', name: 'Partner Fixture', locale: 'pt-BR' };
+  const leadDetail = { lead: { id: 1, name: 'Artist', segment: 'b2c', stage: 'prospecting', country: 'BR',
+    created: '2026-01-01T00:00:00Z', updated: '2026-01-01T00:00:00Z' }, activity: [],
+    artist_agent: { email: 'office@example.test', source: 'https://artist.example.test/booking' } };
   let row, clipboardMode = 'success', legacyCopyResult = false, copied, selected, decision, copyButton, quotaExhausted = false;
   const actions = [];
   const globals = {
@@ -35,6 +38,7 @@ test('approved SDR actions keep signed copy separate from the optional channel l
     CSS: { escape: value => value },
     FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
     fetch: async (path, options) => {
+      if (path === '/api/leads/1') return Response.json(leadDetail);
       if (path === '/api/sdr/leads/1/drafts/key') {
         actions.push(['approve']);
         assert.equal(options.method, 'PATCH');
@@ -66,6 +70,11 @@ test('approved SDR actions keep signed copy separate from the optional channel l
     await click({ dataset: { action: 'sdr', id: '1' }, classList: { contains: () => false } });
     return element('dialog').innerHTML;
   }
+  const showLead = () => click({ dataset: { action: 'detail', id: '1' }, classList: { contains: () => false } });
+  await showLead();
+  assert.match(element('dialog').innerHTML, /Agente \/ Empresário/);
+  assert.match(element('dialog').innerHTML, /https:\/\/artist\.example\.test\/booking/);
+  assert.doesNotMatch(element('dialog').innerHTML, /data-form="artist-agent"/);
   assert.doesNotMatch(await render('draft', 'whatsapp', '5511999990000'), /data-action="sdr-copy"|https:\/\/wa\.me\/|Copy &amp; paste/);
   const phone = await render('approved', 'whatsapp', '5511999990000');
   assert.match(phone, /data-action="sdr-copy" data-message="Subject\n\nCopy &amp; paste\n\nSender"/);
@@ -106,6 +115,11 @@ test('approved SDR actions keep signed copy separate from the optional channel l
   user.role = 'admin';
   const login = { fields: {}, dataset: { form: 'login' }, closest() { return this; }, querySelector() { return {}; } };
   await handlers.submit({ target: login, preventDefault() {} });
+  await showLead();
+  assert.match(element('dialog').innerHTML, /data-form="artist-agent"/);
+  leadDetail.lead.segment = 'b2b';
+  await showLead();
+  assert.doesNotMatch(element('dialog').innerHTML, /Agente \/ Empresário|data-form="artist-agent"/);
   const pending = await render('draft');
   assert.match(pending, /Aprovar e copiar/);
   assert.doesNotMatch(pending, /<select name="channel"/);
