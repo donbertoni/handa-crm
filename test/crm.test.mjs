@@ -202,7 +202,8 @@ test('API: escopo por perfil, ciclo de leads, histórico e comissões', async t 
   assert.equal(withNewInstallment.lead.commission_rep, 3);
   assert.equal(withNewInstallment.activity[0].body, 'Etapa atualizada automaticamente: Comissão paga → Valor recuperado');
   const managerReceipts = (await req('bootstrap')).recoveries.filter(row => row.lead === transferred);
-  assert.deepEqual(managerReceipts.map(row => row.rep), [3, 3]);
+  assert.deepEqual(managerReceipts.map(row => row.rep), [null, null]);
+  assert.deepEqual(managerReceipts.map(row => row.split.find(slice => slice.role === 'partner').user), [3, 3]);
   const { id: reSigned } = await req('leads', { method: 'POST', data: { name: 'Artista com novo contrato', rep: 2, stage: 'signed' }, status: 201 });
   await req('leads/' + reSigned, { method: 'PATCH', data: { rep: 3, stage: 'prospecting' } });
   assert.equal((await req('leads/' + reSigned)).lead.commission_rep, null);

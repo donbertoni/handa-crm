@@ -172,7 +172,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
           analysis: { summary: { 'pt-BR': 'Resumo de teste' }, critiques: {}, suggestions: {}, flags: [] } }],
         '/api/reports?': { conversion: [], partners: [], recoveries: [
-          { artist: 'Split receipt', rep: rep.id, commission: 100000, amount: 1000000,
+          { artist: 'Split receipt', rep: null, commission: 100000, amount: 1000000,
             split: [{ role: 'partner', commission: 60000 }, { role: 'team_lead', commission: 10000 }, { role: 'manager', commission: 30000 }] },
           { artist: 'Old receipt', rep: rep.id, commission: 800, amount: 10000 },
         ], leads: [

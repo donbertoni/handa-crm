@@ -228,7 +228,7 @@ function seed(db) {
 export async function getRecoveries(db, user) {
   const staff = canReview(user.role);
   const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.fee_pct, r.paid_on, r.payment_reference, r.created,
-    r.latam_split, CASE WHEN r.latam_split IS NULL THEN COALESCE(l.commission_rep, l.rep) ELSE r.rep END AS rep,
+    r.latam_split, CASE WHEN r.latam_split IS NULL THEN COALESCE(l.commission_rep, l.rep) END AS rep,
     l.rep AS follow_up_rep, l.name, l.artist, l.segment
     FROM recoveries r JOIN leads l ON l.id = r.lead
     ${staff ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ? OR r.latam_split IS NOT NULL'} ORDER BY r.due IS NULL, r.due, r.id`)
@@ -239,7 +239,7 @@ export async function getRecoveries(db, user) {
     const own = split.filter(slice => slice.user === user.id);
     if (!staff && !own.length) return [];
     const shares = (staff ? split : own).map(slice => ({ ...slice, commission: commission(row.amount, slice.rate) }));
-    return [{ ...row, rate: shares.reduce((total, slice) => total + slice.rate, 0),
+    return [{ ...row, rep: staff ? null : user.id, rate: shares.reduce((total, slice) => total + slice.rate, 0),
       commission: shares.reduce((total, slice) => total + slice.commission, 0), split: shares }];
   });
 }

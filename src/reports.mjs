@@ -8,6 +8,7 @@ const days = (start, end) => Math.max(0, (crmDateMillis(end) - crmDateMillis(sta
 const average = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const ratio = (converted, total) => total ? converted / total : null;
 const signingPartner = (event, lead) => event.partner ?? lead.commission_rep ?? lead.rep;
+const isRecipient = (row, owner) => row.split ? row.split.some(slice => slice.user === owner) : row.rep === owner;
 const ownerCommission = (row, owner) => row.split ?
   row.split.filter(slice => slice.user === owner).reduce((sum, slice) => sum + slice.commission, 0) : row.commission;
 
@@ -63,13 +64,13 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
     return { stage, entered, advanced: index < forward.length - 1 ? advanced : null,
       conversion: index < forward.length - 1 ? ratio(advanced, entered) : null, days: average(durations) };
   });
-  const receipts = recoveries.filter(row => all.has(row.lead) && (!partner || row.rep === partner) &&
+  const receipts = recoveries.filter(row => all.has(row.lead) && (!partner || isRecipient(row, partner)) &&
     ((!from && !to) || inPeriod(row.recovered || row.due || row.created)))
     .map(row => ({ ...row, segment: all.get(row.lead).segment ?? 'b2c' }));
   const ranking = partners.filter(row => !partner || row.id === partner).map(owner => {
     const owned = current.filter(lead => lead.rep === owner.id);
     const cohort = owned.filter(lead => inPeriod(lead.created));
-    const ownerReceipts = receipts.filter(row => row.rep === owner.id && row.status !== 'expected' && row.recovered);
+    const ownerReceipts = receipts.filter(row => isRecipient(row, owner.id) && row.status !== 'expected' && row.recovered);
     const contactLeads = new Set();
     const signingTimes = [];
     const approvalTimes = [];
@@ -141,7 +142,10 @@ export function buildPerformance(data, filters) {
     signings.set(entry.lead, { partner, at: event.at });
     owners.add(partner);
   }
-  for (const recovery of data.recoveries) if (leads.has(recovery.lead)) owners.add(recovery.rep);
+  for (const recovery of data.recoveries) if (leads.has(recovery.lead)) {
+    if (recovery.split) for (const slice of recovery.split) owners.add(slice.user);
+    else owners.add(recovery.rep);
+  }
   const rows = data.partners.filter(partner => owners.has(partner.id)).map(partner => {
     const report = buildReport(data, { ...filters, partner: partner.id });
     const result = report.partners[0];

@@ -336,9 +336,13 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   const staffReport = await request('reports', gestor, 200);
   for (const rows of [staffWallet.recoveries, staffReport.recoveries]) {
     const row = rows.find(row => row.id === inserted[crm]);
+    assert.equal(row.rep, null);
     assert.equal(row.rate, 1000);
     assert.equal(row.commission, 100000);
   }
+  const filteredReport = await request('reports?partner=3', gestor, 200);
+  assert.ok(filteredReport.recoveries.some(row => row.id === inserted[crm]));
+  assert.equal(filteredReport.partners[0].commission, 140000);
   assert.deepEqual(teamWallet.recoveries.map(row => row.rate).sort((a, b) => a - b), [50, 100, 700]);
   assert.equal(teamWallet.commissionTotals.pending, 85000);
   assert.ok(teamWallet.recoveries.every(row => row.due === '2024-03-01' && row.split.every(slice => slice.user === team.id)));
@@ -394,7 +398,7 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   assert.ok(recoveries.every(row => !Object.hasOwn(row, 'fee_pct')));
   await request('leads/' + id, first, 403, { segment: 'b2c' }, 'PATCH');
   const report = await request('reports?segment=b2b', gestor, 200);
-  assert.deepEqual(report.leads.map(row => row.id), [id]);
+  assert.deepEqual(report.leads.map(row => row.id), [unsigned, id]);
   assert.equal(report.recoveries.length, 2);
   assert.equal((await request('performance?country=BR&segment=b2c', gestor, 200)).partners[0].leads, 1);
 });
