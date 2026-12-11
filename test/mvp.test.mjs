@@ -433,11 +433,34 @@ test('Strategy, lead notes and free-text ICP reasons use persisted lazy translat
   assert.equal((await request('strategy', admin, 200))[0].localized.body, 'English: ' + text);
   assert.deepEqual(calls.filter(([locale]) => locale === 'en').flatMap(([, ...texts]) => texts).sort(), [text, reason].sort());
   await request('locale', admin, 200, { locale: 'es' }, 'PATCH');
-  assert.equal((await request('strategy', admin, 200))[0].title, text);
-  for (let i = 0; i < 20 && !calls.some(([locale]) => locale === 'es'); i++) await setTimeout(10);
-  assert.equal((await request('strategy', admin, 200))[0].localized, undefined);
+  const [fallback] = await request('strategy', admin, 200);
+  assert.equal(fallback.title, text);
+  assert.equal(fallback.localized, undefined);
+  const spanish = db.prepare("SELECT translated FROM content_translations WHERE locale = 'es'");
+  for (let i = 0; i < 20 && (!calls.some(([locale]) => locale === 'es') || spanish.get()); i++) await setTimeout(10);
   assert.equal(calls.filter(([locale]) => locale === 'es').length, 1);
-  assert.equal(db.prepare("SELECT translated FROM content_translations WHERE locale = 'es'").get().translated, null);
+  assert.equal(spanish.get(), undefined);
+});
+
+test('a partially invalid Gemini batch caches only valid items and retries only failed items', async t => {
+  const calls = [];
+  const { db, request, first } = await setup(t, { gemini: { async translate(texts) {
+    calls.push(texts);
+    return texts.map(text => text === 'Shared body' && calls.length === 1 ? 'x'.repeat(5001) : 'PT: ' + text);
+  } } });
+  await request('strategy', first, 201, { title: 'Shared title', body: 'Shared body', country: 'BR' });
+  await request('strategy', first, 200);
+  const entries = db.prepare('SELECT translated FROM content_translations');
+  for (let i = 0; i < 20 && !entries.all().some(row => row.translated); i++) await setTimeout(10);
+  assert.deepEqual(entries.all().map(row => row.translated), ['PT: Shared title']);
+  const [partial] = await request('strategy', first, 200);
+  assert.equal(partial.localized.title, 'PT: Shared title');
+  assert.equal(partial.body, 'Shared body');
+  assert.equal(partial.localized.body, undefined);
+  for (let i = 0; i < 20 && !entries.all().some(row => row.translated === 'PT: Shared body'); i++) await setTimeout(10);
+  const [complete] = await request('strategy', first, 200);
+  assert.equal(complete.localized.body, 'PT: Shared body');
+  assert.deepEqual(calls, [['Shared title', 'Shared body'], ['Shared body']]);
 });
 
 test('additive Strategy migration preserves four legacy proposals and their decision history', async t => {

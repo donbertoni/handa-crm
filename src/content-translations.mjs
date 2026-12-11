@@ -24,35 +24,43 @@ export function contentTranslations(read, write, translateBatch) {
         const [{ locale }] = queue.values();
         const batch = [];
         let size = 0;
-        for (const [key, row] of queue) {
+        for (const row of queue.values()) {
           if (row.locale !== locale || batch.length === 12 || size + row.text.length > 15000) continue;
-          batch.push({ ...row, key });
+          batch.push(row);
           size += row.text.length;
         }
         try {
           const claimed = await write(async db => {
             const rows = [];
             for (const row of batch) {
-              if (!queue.has(row.key)) continue;
+              if (queue.get(row.key) !== row) continue;
               if (await db.prepare(`INSERT INTO content_translations (content_hash, locale) VALUES (?, ?)
                 ON CONFLICT (content_hash, locale) DO NOTHING RETURNING content_hash`).get(row.hash, locale)) rows.push(row);
             }
             return rows;
           });
           if (claimed.length) {
-            const translated = await translateBatch(claimed.map(row => row.text), locale);
-            if (!Array.isArray(translated) || translated.length !== claimed.length || !translated.every(textValue)) continue;
+            let translated;
+            try { translated = await translateBatch(claimed.map(row => row.text), locale); }
+            catch { translated = null; }
             await write(async db => {
               for (const [index, row] of claimed.entries()) {
-                await db.prepare('UPDATE content_translations SET translated = ? WHERE content_hash = ? AND locale = ? AND translated IS NULL')
-                  .run(translated[index], row.hash, locale);
+                if (queue.get(row.key) !== row) continue;
+                const value = Array.isArray(translated) ? translated[index] : null;
+                if (textValue(value)) {
+                  await db.prepare('UPDATE content_translations SET translated = ? WHERE content_hash = ? AND locale = ? AND translated IS NULL')
+                    .run(value, row.hash, locale);
+                } else {
+                  await db.prepare('DELETE FROM content_translations WHERE content_hash = ? AND locale = ? AND translated IS NULL')
+                    .run(row.hash, locale);
+                }
               }
             });
           }
         } catch {
-          // A null entry keeps the original visible and prevents repeated provider calls.
+          // Keep serving the original if the cache is unavailable.
         } finally {
-          for (const row of batch) queue.delete(row.key);
+          for (const row of batch) if (queue.get(row.key) === row) queue.delete(row.key);
         }
       }
     } finally { working = false; }
@@ -116,7 +124,10 @@ export function contentTranslations(read, write, translateBatch) {
           if (Array.isArray(row)) row[key] = cache.get(digest);
           else (row.localized ??= { locale })[key] = cache.get(digest);
         }
-        else if (!cache.has(digest) && queue.size < 48) queue.set(locale + ':' + digest, { hash: digest, locale, text: row[key] });
+        else if (!cache.has(digest) && queue.size < 48) {
+          const queueKey = locale + ':' + digest;
+          if (!queue.has(queueKey)) queue.set(queueKey, { key: queueKey, hash: digest, locale, text: row[key] });
+        }
       }
       setImmediate(() => void drain());
     },
