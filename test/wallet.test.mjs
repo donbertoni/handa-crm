@@ -307,11 +307,24 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     await listeners.get('change')({ target: { dataset: { move: '10' }, value: 'signed' } });
     assert.match(node('dialog').innerHTML, /data-form="signing-confirm" data-id="10" data-mode="move" data-stage="signed"/);
     assert.equal(signingWrites.length, 2);
-    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id, country: 'US',
+    leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', segment: 'b2b', commission_rep: rep.id, country: 'US',
       created: '2026-03-10 12:00:00', icp_snapshot: JSON.stringify({ score: 82, verdict: 'high', reasons: ['streaming'],
         at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };
     await click({ action: 'detail', id: '10' });
     assert.match(node('dialog').innerHTML, /Avaliação de prospecção[\s\S]*82\/100 · Alta aderência[\s\S]*Fórmula v2 · Pesos v0[\s\S]*09\/03\/2026/);
+    for (const role of ['admin', 'gestor']) {
+      user.role = role;
+      await click({ action: 'detail', id: '10' });
+      assert.match(node('dialog').innerHTML, /<h3>Contrato assinado<\/h3>\s*<button[^>]*data-action="correct-signing"[^>]*>Corrigir comissão/);
+      assert.doesNotMatch(node('dialog').innerHTML, /data-form="handa-route"|data-form="deal-split"/);
+      await click({ action: 'correct-signing', id: '10' });
+      assert.match(node('dialog').innerHTML, /Corrigir comissão[\s\S]*data-form="handa-route"[\s\S]*data-form="deal-split"/);
+      assert.doesNotMatch(node('dialog').innerHTML, /data-form="signing-confirm"/);
+    }
+    user.role = 'partner';
+    await click({ action: 'detail', id: '10' });
+    assert.doesNotMatch(node('dialog').innerHTML, /correct-signing|Corrigir comissão/);
+    user.role = 'admin';
     await click({ action: 'recovery', lead: '10' });
     assert.equal(walletRequests, 1);
     assert.match(node('dialog').innerHTML, /<option value="10" selected>Artista recém-enviado<\/option>/);

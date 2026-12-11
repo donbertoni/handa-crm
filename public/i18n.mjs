@@ -16,6 +16,7 @@ export function preferredLocale(header = '') {
 const messages = {
   "Nenhum contato de agente ou empresário cadastrado.": ["No hay ningún contacto de agente o representante registrado.", "No agent or manager contact on file."],
   "Remuneração na assinatura": ["Remuneración en la firma", "Compensation at signing"],
+  "Corrigir comissão": ["Corregir comisión", "Correct commission"],
   "Percentuais sobre os royalties recuperados. Recebimentos anteriores não mudam.": ["Porcentajes sobre las regalías recuperadas. Los cobros anteriores no cambian.", "Percentages apply to recovered royalties. Previous receipts are unchanged."],
   "Nenhuma comissão para o seu perfil neste contrato.": ["No hay comisión para tu rol en este contrato.", "There is no commission for your role on this contract."],
   "Confirmar etapa": ["Confirmar etapa", "Confirm stage"],

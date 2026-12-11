@@ -1408,7 +1408,7 @@ async function showSigning(id, mode = 'review', stage = '') {
   const params = `data-id="${e(id)}" data-mode="${e(mode)}" data-stage="${e(stage)}"`;
   const confirm = mode === 'move' ? t("Confirmar etapa") : mode === 'approve' ? t("Aprovar assinatura") :
     mode === 'request' ? t("Enviar para assinatura") : null;
-  showDialog(t("Remuneração na assinatura"), `<div class="form-content">
+  showDialog(mode === 'correct' ? t("Corrigir comissão") : t("Remuneração na assinatura"), `<div class="form-content">
     <h3>${e(terms.artist)}</h3>
     <p>${t("Percentuais sobre os royalties recuperados. Recebimentos anteriores não mudam.")}</p>
     ${terms.fee == null ? '' : `<p>${t("Taxa da Handa (%)")} · ${percent(terms.fee)}</p>`}
@@ -1467,6 +1467,8 @@ async function showDetail(id) {
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
   </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: localized(lead, 'signing_reason') }))}</p>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
+  ${isManager() && hasSignedContract(lead.stage) ? `<section class="document-item"><h3>${t("Contrato assinado")}</h3>
+    <button class="secondary" data-action="correct-signing" data-id="${id}">${t("Corrigir comissão")}</button></section>` : ''}
   ${prospectAssessment(lead)}
   ${verificationView(verification, true)}
   ${royaltySignals(lead, verification)}
@@ -1799,7 +1801,7 @@ document.addEventListener('click', async event => {
       ]);
       downloadCsv(`handa-${id}.csv`, [[...(aggregate ? [t("Segmento")] : []), ...columns.map(([, label]) => t(label))], ...rows]);
     }
-    if (['request-signing', 'approve-signing', 'review-signing'].includes(action)) {
+    if (['request-signing', 'approve-signing', 'review-signing'].includes(action) || (action === 'correct-signing' && isManager())) {
       await showSigning(id, action.replace('-signing', ''));
     }
     if (action === 'reject-signing') {
