@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { latamDefaults } from '../src/commissions.mjs';
 import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
 import { createPublicContactCollector } from '../src/public-contacts.mjs';
+import { strategyRoute } from '../src/strategy.mjs';
 import { addVerificationEvidence, createVerification } from '../src/verification.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
 
@@ -268,21 +270,34 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   db.prepare("UPDATE users SET market = CASE id WHEN 3 THEN 'BR' ELSE 'MX' END WHERE id IN (3, 4)").run();
   assert.deepEqual((await request('users', teamSession, 200)).map(({ id }) => id), [3]);
   const idea = { title: 'Local onboarding', body: 'Pair new Partners with an experienced closer.', country: 'BR' };
-  await request('strategy', first, 403);
-  await request('strategy', first, 403, idea);
+  assert.deepEqual(await request('strategy', first, 200), []);
+  const { id: partnerIdea } = await request('strategy', first, 201, idea);
   await request('strategy', teamSession, 403, { ...idea, country: 'MX' });
   const { id: brazilIdea } = await request('strategy', teamSession, 201, idea);
   const { id: mexicoIdea } = await request('strategy', gestor, 201, { ...idea, country: 'MX' });
-  assert.deepEqual((await request('strategy', teamSession, 200)).map(row => row.id), [brazilIdea]);
-  assert.equal((await request('strategy', admin, 200)).length, 2);
+  const { id: adminIdea } = await request('strategy', admin, 201, idea);
+  assert.deepEqual(new Set((await request('strategy', teamSession, 200)).map(row => row.id)), new Set([partnerIdea, brazilIdea, adminIdea]));
+  assert.deepEqual((await request('strategy', first, 200)).map(row => row.id), [partnerIdea]);
+  assert.deepEqual(await request('strategy', second, 200), []);
+  assert.equal((await request('strategy', admin, 200)).length, 4);
+  assert.deepEqual(new Set((await request('strategy', gestor, 200)).map(row => row.id)), new Set([mexicoIdea, adminIdea]));
+  await request('strategy/' + adminIdea, admin, 403, { status: 'approved' }, 'PATCH');
+  await request('strategy/' + mexicoIdea, gestor, 403, { status: 'approved' }, 'PATCH');
+  await request('strategy/' + adminIdea, gestor, 200, { status: 'approved' }, 'PATCH');
+  await request('strategy/' + partnerIdea, admin, 200, { status: 'rejected' }, 'PATCH');
+  await request('strategy/' + partnerIdea, gestor, 409, { status: 'approved' }, 'PATCH');
   await request('strategy/' + brazilIdea, gestor, 403, { status: 'rejected' }, 'PATCH');
   await request('strategy/' + brazilIdea, teamSession, 403, { status: 'approved' }, 'PATCH');
   await request('strategy/' + brazilIdea, admin, 200, { status: 'approved', note: 'Pilot approved' }, 'PATCH');
-  await request('strategy/' + mexicoIdea, admin, 200, { status: 'rejected' }, 'PATCH');
+  const escalated = (await request('strategy', gestor, 200)).find(row => row.id === brazilIdea);
+  assert.deepEqual([escalated.pending_role, escalated.can_decide, escalated.latam_by, escalated.latam_note],
+    ['gestor', true, 1, 'Pilot approved']);
+  await request('strategy/' + brazilIdea, admin, 403, { status: 'rejected' }, 'PATCH');
+  await request('strategy/' + brazilIdea, gestor, 200, { status: 'approved', note: 'Final approval' }, 'PATCH');
   await request('strategy/' + brazilIdea, admin, 409, { status: 'rejected' }, 'PATCH');
-  const [approved] = await request('strategy', teamSession, 200);
-  assert.deepEqual([approved.submitted_by, approved.decided_by, approved.status, approved.decision_note],
-    [team.id, 1, 'approved', 'Pilot approved']);
+  const approved = (await request('strategy', teamSession, 200)).find(row => row.id === brazilIdea);
+  assert.deepEqual([approved.submitted_by, approved.submitted_role, approved.decided_by, approved.decided_role, approved.status, approved.decision_note],
+    [team.id, 'team_lead', 2, 'gestor', 'approved', 'Final approval']);
   assert.ok(approved.decided_at >= approved.submitted_at);
   const create = (name, rep, country = 'BR', origin = 'handa') =>
     request('leads', admin, 201, { name, rep, country, origin, stage: 'signed' });
@@ -365,6 +380,143 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   await request('users/' + team.id, admin, 200, { active: false }, 'PATCH');
   await request('users/' + otherTeam.id, admin, 200, replacement, 'PATCH');
   await request('users/' + team.id + '/reset-password', admin, 409, {});
+});
+
+test('deleting a lead removes cached translations of its fields and cascading activities', async t => {
+  const { db, request, admin } = await setup(t);
+  const { id } = await request('leads', admin, 201, { name: 'Deleted fixture', rep: 3, notes: 'Lead note', contact_note: 'Follow up note' });
+  await request('strategy', admin, 201, { title: 'Lead note', body: 'Shared Strategy text', country: 'BR' });
+  await request('leads/' + id + '/activity', admin, 201, { note: 'Activity note' });
+  db.prepare('UPDATE leads SET signing_reason = ?, icp_reasons = ? WHERE id = ?')
+    .run('Decision note', JSON.stringify(['ICP reason']), id);
+  db.prepare("INSERT INTO activity (lead, author, event, body) VALUES (?, 1, 'signing_rejected', ?)").run(id, 'Assinatura rejeitada: Historical note');
+  const insert = db.prepare('INSERT INTO content_translations VALUES (?, ?, ?)');
+  for (const text of ['Lead note', 'Follow up note', 'Activity note', 'Decision note', 'Historical note', 'ICP reason', 'Unrelated']) {
+    for (const locale of ['en', 'es', 'pt-BR']) insert.run(createHash('sha256').update(text).digest('hex'), locale, text);
+  }
+  await request('leads/' + id, admin, 200, undefined, 'DELETE');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity WHERE lead = ?').get(id).n, 0);
+  assert.deepEqual(db.prepare('SELECT translated FROM content_translations ORDER BY translated').all().map(row => row.translated),
+    [...Array(3).fill('Lead note'), ...Array(3).fill('Unrelated')]);
+});
+
+test('replacing a contact note or rescoring prunes only unreferenced translations', async t => {
+  const { db, request, admin } = await setup(t, { gemini: { async score() { return { reasons: ['streaming'], model: 'fixture' }; } } });
+  const { id } = await request('leads', admin, 201, { name: 'Updated fixture', rep: 3, contact_note: 'Obsolete contact note' });
+  const { id: shared } = await request('leads', admin, 201, { name: 'Shared fixture', rep: 3 });
+  const reasons = db.prepare('UPDATE leads SET icp_reasons = ? WHERE id = ?');
+  reasons.run(JSON.stringify(['Old reason', 'Shared reason']), id);
+  reasons.run(JSON.stringify(['Shared reason']), shared);
+  const insert = db.prepare('INSERT INTO content_translations VALUES (?, ?, ?)');
+  for (const text of ['Obsolete contact note', 'Old reason', 'Shared reason']) {
+    insert.run(createHash('sha256').update(text).digest('hex'), 'en', text);
+  }
+  await request('leads/' + id, admin, 200, { contact_note: 'New contact note', spotify_monthly_listeners: 4000 }, 'PATCH');
+  const cache = db.prepare('SELECT translated FROM content_translations ORDER BY translated');
+  for (let i = 0; i < 20 && cache.all().some(row => row.translated === 'Old reason'); i++) await setTimeout(10);
+  assert.deepEqual(cache.all().map(row => row.translated), ['Shared reason']);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT icp_reasons FROM leads WHERE id = ?').get(id).icp_reasons), ['streaming']);
+});
+
+test('Strategy, lead notes and free-text ICP reasons use persisted lazy translations', async t => {
+  const calls = [];
+  const { db, request, admin, first } = await setup(t, { gemini: { async translate(items, locale) {
+    calls.push([locale, ...items.map(item => item.text)]);
+    if (locale === 'es') throw new Error('Gemini HTTP 429');
+    return items.map(({ id, text }) => ({ id, translation: locale === 'pt-BR' ? 'Ideia compartilhada' : 'English: ' + text }));
+  } } });
+  const text = 'Shared idea';
+  const reason = 'Audiência em crescimento';
+  const { id } = await request('leads', admin, 201, { name: 'Translation fixture', rep: 3, notes: text });
+  await request('strategy', first, 201, { title: text, body: text, country: 'BR' });
+  db.prepare('UPDATE leads SET icp_score = 70, icp_reasons = ? WHERE id = ?').run(JSON.stringify(['streaming', reason]), id);
+  assert.equal(calls.length, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM content_translations').get().n, 0);
+  for (let i = 0; i < 20; i++) {
+    const [proposal] = await request('strategy', first, 200);
+    if (proposal.localized?.title) break;
+    await setTimeout(10);
+  }
+  assert.equal((await request('strategy', first, 200))[0].localized.title, 'Ideia compartilhada');
+  assert.deepEqual(calls, [['pt-BR', text]]);
+  await request('locale', admin, 200, { locale: 'en' }, 'PATCH');
+  let view;
+  for (let i = 0; i < 20; i++) {
+    view = await request('leads/' + id, admin, 200);
+    if (view.lead.localized.notes && view.lead.localized.icp_reasons[1] !== reason) break;
+    await setTimeout(10);
+  }
+  assert.equal(view.lead.notes, text);
+  assert.equal(view.lead.localized.notes, 'English: ' + text);
+  assert.equal(view.activity[0].localized.body, 'English: ' + text);
+  assert.deepEqual((await request('icp/explain/' + id, admin, 200)).reasons, ['streaming', 'English: ' + reason]);
+  assert.equal((await request('strategy', admin, 200))[0].localized.body, 'English: ' + text);
+  assert.deepEqual(calls.filter(([locale]) => locale === 'en').flatMap(([, ...texts]) => texts).sort(), [text, reason].sort());
+  await request('locale', admin, 200, { locale: 'es' }, 'PATCH');
+  const [fallback] = await request('strategy', admin, 200);
+  assert.equal(fallback.title, text);
+  assert.equal(fallback.localized, undefined);
+  const spanish = db.prepare("SELECT translated FROM content_translations WHERE locale = 'es'");
+  for (let i = 0; i < 20 && (!calls.some(([locale]) => locale === 'es') || spanish.get()); i++) await setTimeout(10);
+  assert.equal(calls.filter(([locale]) => locale === 'es').length, 1);
+  assert.equal(spanish.get(), undefined);
+});
+
+test('Gemini batches match by ID when middle items are omitted or invalid', async t => {
+  const calls = [];
+  const { db, request, first, admin } = await setup(t, { gemini: { async translate(items) {
+    calls.push(items.map(item => item.text));
+    return items.filter(item => calls.length > 1 || item.text !== 'Shared body')
+      .map(({ id, text }) => ({ id, translation: calls.length === 1 && text === 'Invalid note' ? 'x'.repeat(5001) : 'PT: ' + text }))
+      .reverse();
+  } } });
+  const { id } = await request('strategy', first, 201, { title: 'Shared title', body: 'Shared body', country: 'BR' });
+  await request('strategy/' + id, admin, 200, { status: 'approved', note: 'Valid note' }, 'PATCH');
+  db.prepare('UPDATE strategy_ideas SET decision_note = ? WHERE id = ?').run('Invalid note', id);
+  await request('strategy', first, 200);
+  const entries = db.prepare('SELECT translated FROM content_translations');
+  for (let i = 0; i < 20 && !entries.all().some(row => row.translated); i++) await setTimeout(10);
+  assert.deepEqual(entries.all().map(row => row.translated).sort(), ['PT: Shared title', 'PT: Valid note']);
+  const [partial] = await request('strategy', first, 200);
+  assert.equal(partial.localized.title, 'PT: Shared title');
+  assert.equal(partial.body, 'Shared body');
+  assert.equal(partial.localized.body, undefined);
+  assert.equal(partial.localized.latam_note, 'PT: Valid note');
+  assert.equal(partial.localized.decision_note, undefined);
+  for (let i = 0; i < 20 && !entries.all().some(row => row.translated === 'PT: Shared body'); i++) await setTimeout(10);
+  const [complete] = await request('strategy', first, 200);
+  assert.equal(complete.localized.body, 'PT: Shared body');
+  assert.equal(complete.localized.decision_note, 'PT: Invalid note');
+  assert.deepEqual(calls, [['Shared title', 'Shared body', 'Valid note', 'Invalid note'], ['Shared body', 'Invalid note']]);
+});
+
+test('additive Strategy migration preserves four legacy proposals and their decision history', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'handa-strategy-'));
+  const file = join(dir, 'legacy.sqlite');
+  const legacy = openDb(file);
+  legacy.exec(`
+    INSERT INTO users (id, name, role) VALUES (2, 'Partner', 'partner'), (3, 'Team Lead', 'team_lead'), (4, 'Handa Global', 'gestor');
+    ALTER TABLE strategy_ideas DROP COLUMN submitted_role;
+    ALTER TABLE strategy_ideas DROP COLUMN latam_by;
+    ALTER TABLE strategy_ideas DROP COLUMN latam_at;
+    ALTER TABLE strategy_ideas DROP COLUMN latam_note;
+    ALTER TABLE strategy_ideas DROP COLUMN decided_role;
+    INSERT INTO strategy_ideas VALUES
+      ('one', 'One', 'BR', 'Idea one', 1, '2026-01-01', 'submitted', NULL, NULL, NULL),
+      ('two', 'Two', 'BR', 'Idea two', 2, '2026-01-02', 'submitted', NULL, NULL, NULL),
+      ('three', 'Three', 'BR', 'Idea three', 3, '2026-01-03', 'submitted', NULL, NULL, NULL),
+      ('four', 'Four', 'MX', 'Idea four', 4, '2026-01-04', 'rejected', 1, '2026-01-05', 'Previous decision');
+  `);
+  const original = legacy.prepare('SELECT * FROM strategy_ideas ORDER BY id').all();
+  legacy.close();
+  const db = openDb(file);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const migrated = db.prepare('SELECT * FROM strategy_ideas ORDER BY id').all();
+  assert.deepEqual(migrated.map(({ submitted_role, latam_by, latam_at, latam_note, decided_role, ...row }) => ({ ...row })),
+    original.map(row => ({ ...row })));
+  const rows = await strategyRoute(db, { id: 1, role: 'admin' }, 'GET', '/api/strategy', {}, ['BR', 'MX']);
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, [row.submitted_role, row.pending_role, row.decided_role]])),
+    { one: ['admin', 'gestor', null], two: ['partner', 'admin', null], three: ['team_lead', 'admin', null], four: ['gestor', null, 'admin'] });
 });
 
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {

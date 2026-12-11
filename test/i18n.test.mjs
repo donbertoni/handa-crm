@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { globSync } from 'node:fs';
 import { test } from 'node:test';
 import { dictionaries, errorCode, locales, preferredLocale, translate } from '../public/i18n.mjs';
 import { parseDateEntry, parseUSD, stages, statuses } from '../src/domain.mjs';
 
 test('interface e erros têm traduções em português, espanhol e inglês', async () => {
   const app = (await Promise.all(['app.mjs', 'onboarding.mjs'].map(file => readFile(new URL('../public/' + file, import.meta.url), 'utf8')))).join('\n');
+  const server = (await Promise.all(['server.mjs', ...globSync('src/*.mjs')].map(file => readFile(new URL('../' + file, import.meta.url), 'utf8')))).join('\n');
   const required = [
-    ...Array.from(app.matchAll(/\bt\("([^"]+)"(?:\)|,)/g), match => match[1]),
+    ...Array.from(app.matchAll(/\b(?:t\(|translate\(locale,\s*)(['"])([^\n]+?)\1(?=\s*[,)]|\s*\?)/g), match => match[2]),
+    ...Array.from(server.matchAll(/(?:\bbad\(|\bHttpError\(\d+,\s*)(['"])([^\n]+?)\1/g), match => match[2]),
     ...[...stages, ...statuses].map(([, label]) => label),
   ];
   for (const locale of locales) {
@@ -27,4 +30,14 @@ test('interface e erros têm traduções em português, espanhol e inglês', asy
   assert.equal(parseUSD('1,234', 'en'), 123400);
   assert.equal(parseUSD('12,345,678', 'en'), 1234567800);
   for (const locale of ['pt-BR', 'es']) assert.throws(() => parseUSD('1,234', locale), /1\.234 ou 1234/);
+});
+
+test('templates do not add literal visible text or accessibility labels', async () => {
+  const app = (await Promise.all(['app.mjs', 'onboarding.mjs'].map(file => readFile(new URL('../public/' + file, import.meta.url), 'utf8')))).join('\n');
+  const invariant = new Set(['Handa', 'Handa.', 'Gov.br', 'MusicBrainz', 'Fireflies', 'IPI/CAE (MusicBrainz):', 'ISNI (MusicBrainz):', 'SHA-256:', '(JSON/CSV)']);
+  const literals = [
+    ...Array.from(app.matchAll(/>([^<>`\n$${}]*\p{L}[^<>`\n$${}]*)(?=<\/?[a-z][\w-]*(?:\s|>))/gu), match => match[1]),
+    ...Array.from(app.matchAll(/\b(?:title|placeholder|aria-label|alt)="([^"$]*\p{L}[^"$]*)"/gu), match => match[1]),
+  ].map(value => value.trim());
+  assert.deepEqual([...new Set(literals.filter(value => !invariant.has(value)))], []);
 });

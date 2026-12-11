@@ -127,7 +127,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   for (const [role, locale, expected, label, landing] of [
     ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
       'wallet', 'reports', 'performance', 'users', 'strategy', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],
-    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'performance', 'documents'], 'Agente BDR', 'Meu funil'],
+    ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'performance', 'strategy', 'documents'], 'Agente BDR', 'Meu funil'],
   ]) {
     Object.assign(user, { role, locale });
     await submit('login', {});

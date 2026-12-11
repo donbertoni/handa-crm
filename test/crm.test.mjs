@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -315,6 +316,8 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'signed' WHERE is_demo = 0");
   db.exec("UPDATE users SET email = 'preservar@example.test', active = 1, must_change = 0, password_hash = 'teste' WHERE id = 2");
   db.exec("INSERT INTO sessions VALUES ('demo-session', 2, 99999)");
+  db.exec("UPDATE leads SET contact_note = 'Demo note' WHERE is_demo = 1");
+  db.prepare('INSERT INTO content_translations VALUES (?, ?, ?)').run(createHash('sha256').update('Demo note').digest('hex'), 'en', 'Demo note');
   assert.throws(() => resetProspection(db, { [brasil]: 'A' }, 1), /Falta o mapeamento/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leads WHERE is_demo = 1').get().n, 12);
   const result = resetProspection(db, { [brasil]: { 'Tier 1': 'A' }, [emerging]: 'B' }, 1);
@@ -325,6 +328,7 @@ test('limpa somente a demonstração após confirmar os tiers de todas as origen
   assert.deepEqual(db.prepare('SELECT spreadsheet_rank FROM leads ORDER BY tier').all().map(row => row.spreadsheet_rank), ['Tier 1', null]);
   assert.deepEqual(result.retainedDemoUsers, ['Camila Torres']);
   assert.equal(result.recoveries, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM content_translations').get().n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE body LIKE 'Artista importado de %'").get().n, 2);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM activity WHERE event = 'spreadsheet_public_artist'").get().n, 2);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);

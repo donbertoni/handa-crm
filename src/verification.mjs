@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
+import { freeTextReasons, purgeUnusedTranslations } from './content-translations.mjs';
 import { linkedMusicBrainz, musicBrainzRightsTarget, resolveVerification, verificationSources } from './verification-sources.mjs';
 import { importedArtistEvent } from './import-provenance.mjs';
 
@@ -242,6 +243,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
         icp_model = NULL WHERE id = ?`)
         .run(...Object.values(changed), withModel ? randomUUID() : null, result.score, JSON.stringify(result.reasons),
           JSON.stringify(result.evidence), version, icpFormulaVersion, at, Number(job.target));
+      await purgeUnusedTranslations(db, freeTextReasons(subject.icp_reasons));
     } else {
       const { evaluation: _old, ...payload } = subject;
       Object.assign(payload, changed, { verification_owners: owners });

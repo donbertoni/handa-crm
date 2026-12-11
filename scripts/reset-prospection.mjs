@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openDb } from '../src/db.mjs';
+import { deleteUnusedTranslation, leadTranslationTexts } from '../src/content-translations.mjs';
 import { spreadsheetRankFromNotes } from '../src/domain.mjs';
 
 const sources = ['50 Targets Brasil', '50 Targets Emergentes Brasil'];
@@ -29,10 +30,13 @@ export function resetProspection(db, mapping, expectedPerSource = 50) {
         AND NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = users.id) AS removable
       FROM users WHERE role = 'partner' AND
       ((id = 2 AND name = 'Camila Torres') OR (id = 3 AND name = 'Rafael Costa') OR (id = 4 AND name = 'Valentina Rojas'))`).all();
+    const demoTexts = db.prepare('SELECT id, notes, contact_note, signing_reason, icp_reasons FROM leads WHERE is_demo = 1').all()
+      .flatMap(lead => leadTranslationTexts(lead, db.prepare('SELECT event, body FROM activity WHERE lead = ?').all(lead.id)));
     db.exec(`
       DELETE FROM recoveries WHERE lead IN (SELECT id FROM leads WHERE is_demo = 1);
       DELETE FROM leads WHERE is_demo = 1;
     `);
+    for (const text of new Set(demoTexts)) deleteUnusedTranslation(db, text);
     const update = db.prepare("UPDATE leads SET tier = ?, spreadsheet_rank = ?, stage = 'new', workflow_stage = 'prospecting', commission_rep = NULL WHERE id = ?");
     for (const args of tiers) update.run(...args);
     for (const { id, removable } of demo) {
