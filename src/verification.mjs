@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS bdr_discovery_pending (
   PRIMARY KEY (country, identity)
 );`;
 export const verificationQuotaColumns = [
+  ['leads', 'artist_agent', 'TEXT'],
+  ['sdr_drafts', 'artist_agent_recipient', 'TEXT'],
   ['agent_sources', 'chat_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['agent_sources', 'discovery_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['bdr_chats', 'quota_day', 'TEXT'],

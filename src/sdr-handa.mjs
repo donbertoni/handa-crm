@@ -11,6 +11,8 @@ const locales = {
     catalog: 'A Handa ajuda a identificar e recuperar royalties autorais de execução pública e direitos mecânicos não reclamados, auditando as obras do catálogo e dos compositores que vocês representam.',
     publisher: 'A Handa oferece auditoria e administração autoral internacional para identificar e recuperar royalties de execução pública e direitos mecânicos não reclamados no catálogo que vocês administram.',
     writer: 'A Handa ajuda a identificar e recuperar royalties autorais de execução pública e direitos mecânicos não reclamados pelas suas composições.',
+    artistAgent: artist => 'A Handa ajuda a identificar e recuperar royalties autorais de execução pública e direitos mecânicos não reclamados ' +
+      (artist ? 'pelas composições do catálogo de ' + artist + '.' : 'pelas composições do catálogo do artista que vocês representam.'),
     process: 'Quando há lacunas, a Handa registra as obras, vincula as gravações às composições e solicita os valores retidos junto às sociedades arrecadadoras.',
     subject: 'Royalties autorais',
     openings: ['Tudo bem?', 'Gostaria de conversar sobre royalties autorais.', 'Retomo meu contato sobre royalties autorais.',
@@ -26,6 +28,8 @@ const locales = {
     catalog: 'Handa ayuda a identificar y recuperar regalías de autor no reclamadas de ejecución pública y derechos mecánicos mediante auditorías de las obras del catálogo y de las personas compositoras que representan.',
     publisher: 'Handa ofrece auditoría y administración editorial internacional para identificar y recuperar regalías de ejecución pública y derechos mecánicos no reclamadas en el catálogo que administran.',
     writer: 'Handa ayuda a identificar y recuperar regalías de autor no reclamadas de ejecución pública y derechos mecánicos por tus composiciones.',
+    artistAgent: artist => 'Handa ayuda a identificar y recuperar regalías de autor no reclamadas de ejecución pública y derechos mecánicos ' +
+      (artist ? 'por las composiciones del catálogo de ' + artist + '.' : 'por las composiciones del catálogo del artista que representan.'),
     process: 'Cuando faltan registros o datos, Handa registra las obras, vincula las grabaciones con las composiciones y reclama los importes retenidos ante las entidades de gestión.',
     subject: 'Regalías de autor',
     openings: ['¿Qué tal?', 'Me gustaría conversar sobre regalías de autor.', 'Retomo mi mensaje sobre regalías de autor.',
@@ -41,6 +45,8 @@ const locales = {
     catalog: 'Handa helps identify and recover unclaimed songwriting royalties for public performance and mechanical rights by auditing the compositions in your catalogue and those of the writers you represent.',
     publisher: 'Handa offers catalogue audits and international publishing administration to help identify and recover unclaimed public-performance and mechanical royalties for the works you administer.',
     writer: 'Handa helps identify and recover unclaimed songwriting royalties for public performance and mechanical rights earned by your compositions.',
+    artistAgent: artist => 'Handa helps identify and recover unclaimed songwriting royalties for public performance and mechanical rights ' +
+      (artist ? 'for the compositions in the catalogue of ' + artist + '.' : 'for the compositions in the catalogue of the artist you represent.'),
     process: 'Where there are gaps, Handa registers songs, matches recordings to compositions and claims held royalties with collecting societies.',
     subject: 'Songwriting royalties',
     openings: ['I hope you’re doing well.', 'I’d like to discuss songwriting royalties.', 'I’m following up about songwriting royalties.',
@@ -78,14 +84,15 @@ export function handaSignature(language, sender, country) {
   return `${copy.close}\n${signature}`;
 }
 
-export function handaDraft({ body, kind, classification, language, segment, businessType }) {
+export function handaDraft({ body, kind, classification, language, segment, businessType, agentRecipient, artist }) {
   const copy = locales[language];
   const openings = handaOpenings(language, kind, classification);
   const introduction = body ?? openings[0];
   if (kind === 'reply' && classification !== 'interested') {
     return { subject: copy.subject, body: introduction };
   }
-  const offer = segment === 'b2b' ? businessType === 'catalog_owner' ? copy.publisher : copy.catalog : copy.writer;
+  const offer = segment === 'b2b' ? businessType === 'catalog_owner' ? copy.publisher : copy.catalog :
+    agentRecipient ? copy.artistAgent(artist) : copy.writer;
   const rights = segment === 'b2b' && businessType !== 'label' ? {
     'pt-BR': 'A análise abrange apenas direitos autorais que sua empresa administra ou está autorizada a reclamar.',
     es: 'La revisión cubre solo los derechos de autor que su empresa administra o está autorizada a reclamar.',

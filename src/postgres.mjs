@@ -137,7 +137,7 @@ export async function openPostgres(connectionString, { readOnly = false, migrate
     if (migrate) await withConnection(async (db, client) => {
       await client.query(schema);
       const columns = await db.prepare(`SELECT table_name, column_name FROM information_schema.columns
-        WHERE table_schema = 'handa' AND table_name IN ('agent_sources', 'bdr_chats', 'bdr_discovery_runs')`).all();
+        WHERE table_schema = 'handa' AND table_name IN ('agent_sources', 'bdr_chats', 'bdr_discovery_runs', 'leads', 'sdr_drafts')`).all();
       const present = new Set(columns.map(row => row.table_name + '.' + row.column_name));
       for (const [table, column, type] of verificationQuotaColumns) {
         if (!present.has(table + '.' + column)) await client.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);

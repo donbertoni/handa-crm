@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
+import { artistAgent } from './artist-agent.mjs';
 import { marketCode } from './domain.mjs';
 import { latestInstruction, redactTranscript } from './meetings.mjs';
 import { handaDraft, handaKnowledgeVersion, handaOpenings, handaSignature } from './sdr-handa.mjs';
 
 export const sdrTables = {
   sdr_drafts: ['id', 'lead', 'kind', 'parent', 'status', 'language', 'classification', 'subject', 'body', 'model',
-    'instruction_version', 'channel', 'destination', 'created_at', 'created_by', 'sent_at', 'sent_by'],
+    'instruction_version', 'channel', 'destination', 'created_at', 'created_by', 'sent_at', 'sent_by', 'artist_agent_recipient'],
   sdr_events: ['id', 'draft', 'actor', 'event', 'at', 'details'],
   sdr_contacts: ['id', 'lead', 'kind', 'value', 'source_url', 'listed_at', 'confirmed_by', 'confirmed_at'],
   sdr_contact_checks: ['lead', 'day'],
@@ -64,15 +65,23 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
   }
   const contacts = (db, id) => db.prepare('SELECT * FROM sdr_contacts WHERE lead = ? ORDER BY listed_at DESC, id').all(id);
   const confirmedContacts = (db, id) => db.prepare('SELECT kind, value, confirmed_at FROM sdr_contacts WHERE lead = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id').all(id);
-  function destinations(lead, rows, channel) {
+  const agentRecipient = lead => {
+    const contact = artistAgent(lead);
+    return contact && (normalizeContact('email', contact.email) || normalizeContact('phone', contact.phone)) ? 'agent' : null;
+  };
+  function destinations(lead, rows, channel, recipient) {
     if (channel !== 'email' && channel !== 'whatsapp') return [];
     const kind = channel === 'email' ? 'email' : 'phone';
+    if (recipient) {
+      const value = normalizeContact(kind, artistAgent(lead)?.[kind]);
+      return value ? [value] : [];
+    }
     return [lead[kind], ...rows.filter(row => row.kind === kind && row.confirmed_at).map(row => row.value)]
       .map(value => normalizeContact(kind, value)).filter(Boolean);
   }
   function approvedDestination(lead, rows, draft) {
     if (draft.status !== 'approved' || !draft.destination) return null;
-    const current = destinations(lead, rows, draft.channel);
+    const current = destinations(lead, rows, draft.channel, draft.artist_agent_recipient);
     if (draft.channel !== 'email') return current.includes(draft.destination) ? draft.destination : null;
     const email = normalizeContact('email', draft.destination);
     return email && current.some(value => value.toLowerCase() === email.toLowerCase()) ? email : null;
@@ -88,8 +97,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
         signature: signatureFor(row, user, lead),
         destination: approvedDestination(lead, publicContacts, row),
         ...(row.status === 'approved' && row.channel === 'copy' ? {
-          email: destinations(lead, copyContacts, 'email')[0] ?? null,
-          whatsapp: destinations(lead, copyContacts, 'whatsapp')[0] ?? null,
+          email: destinations(lead, copyContacts, 'email', row.artist_agent_recipient)[0] ?? null,
+          whatsapp: destinations(lead, copyContacts, 'whatsapp', row.artist_agent_recipient)[0] ?? null,
         } : {}),
       } : row);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
@@ -108,9 +117,11 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     if (!country) bad('Defina o mercado do lead antes de gerar um rascunho.');
     if (!['first_contact', 'follow_up', 'reply'].includes(kind)) bad('Tipo de rascunho inválido.');
     if (kind === 'reply' && !classifications.includes(classification)) bad('Classifique a resposta recebida.');
+    let recipient = agentRecipient(lead);
     if (kind !== 'first_contact') {
       const sent = await db.prepare("SELECT * FROM sdr_drafts WHERE id = ? AND lead = ? AND status = 'sent' AND kind IN ('first_contact', 'follow_up')").get(parent, id);
       if (!sent) bad('Registre o envio antes de criar uma ação de acompanhamento.');
+      recipient = sent.artist_agent_recipient;
       parent = kind === 'reply' ? sent.id : sent.kind === 'first_contact' ? sent.id : bad('Já existe um acompanhamento.', 409);
     } else parent = null;
     if (await db.prepare("SELECT 1 FROM sdr_drafts WHERE lead = ? AND kind = 'reply' LIMIT 1").get(id)) {
@@ -121,7 +132,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       : await db.prepare('SELECT 1 FROM sdr_drafts WHERE parent = ? AND kind = ?').get(parent, kind);
     if (previous) bad('Já existe um rascunho para esta ação.', 409);
     const instruction = await latestInstruction(db, 'sdr:' + country);
-    return { lead, country, language: languageFor(country), instruction, parent,
+    return { lead, country, language: languageFor(country), instruction, parent, recipient,
       classification: kind === 'reply' ? classification : null };
   }
   async function draft(id, kind, parent, classification, actor, partner) {
@@ -144,9 +155,9 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       const prepared = await prepare(db, id, kind, parent, classification, partner);
       if (replyId) {
         await db.prepare(`INSERT INTO sdr_drafts
-          (id, lead, kind, parent, status, language, classification, subject, body, instruction_version, created_at, created_by)
-          VALUES (?, ?, 'reply', ?, 'reply_logged', ?, ?, '', '', ?, ?, ?)`)
-          .run(replyId, id, prepared.parent, prepared.language, classification, prepared.instruction.version, instant(), actor);
+          (id, lead, kind, parent, status, language, classification, subject, body, instruction_version, created_at, created_by, artist_agent_recipient)
+          VALUES (?, ?, 'reply', ?, 'reply_logged', ?, ?, '', '', ?, ?, ?, ?)`)
+          .run(replyId, id, prepared.parent, prepared.language, classification, prepared.instruction.version, instant(), actor, prepared.recipient);
         await audit(db, replyId, actor, 'reply_logged', { classification });
         const superseded = await db.prepare(`UPDATE sdr_drafts SET status = 'superseded' WHERE lead = ?
           AND kind IN ('first_contact', 'follow_up') AND status IN ('draft', 'approved') RETURNING id`).all(id);
@@ -178,20 +189,21 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       }
     }
     const message = handaDraft({ body: output?.body, kind, classification: data.classification, language,
-      segment: lead.segment, businessType: lead.business_type });
+      segment: lead.segment, businessType: lead.business_type, agentRecipient: data.recipient, artist: publicName });
     return write(async db => {
       const fresh = replyId ? { ...data, lead: await getLead(db, id, partner) } :
         await prepare(db, id, kind, parent, classification, partner);
-      if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type) {
+      if (fresh.country !== country || fresh.lead.segment !== lead.segment || fresh.lead.business_type !== lead.business_type ||
+          fresh.recipient !== data.recipient || (data.recipient && fresh.lead.artist !== lead.artist)) {
         bad('O perfil do lead mudou. Tente novamente.', 409);
       }
       const key = replyId ?? randomUUID();
       if (replyId) await db.prepare("UPDATE sdr_drafts SET status = 'draft', subject = ?, body = ?, model = ? WHERE id = ?")
         .run(message.subject, message.body, output?.model ?? null, key);
       else await db.prepare(`INSERT INTO sdr_drafts
-        (id, lead, kind, parent, status, language, classification, subject, body, model, instruction_version, created_at, created_by)
-        VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(key, id, kind, fresh.parent, language, data.classification, message.subject, message.body, output?.model ?? null, instruction.version, instant(), actor);
+        (id, lead, kind, parent, status, language, classification, subject, body, model, instruction_version, created_at, created_by, artist_agent_recipient)
+        VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(key, id, kind, fresh.parent, language, data.classification, message.subject, message.body, output?.model ?? null, instruction.version, instant(), actor, data.recipient);
       await audit(db, key, actor, 'generated', {
         classification: data.classification, knowledgeVersion: handaKnowledgeVersion, instructionVersion: instruction.version,
         source: output ? 'model' : 'template',
@@ -218,6 +230,9 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       if (!subject || !body) bad('Preencha o assunto e a mensagem.');
       let destination = null;
       if (action === 'approve') {
+        if (row.kind === 'first_contact' && row.artist_agent_recipient !== agentRecipient(lead)) {
+          bad('O contato do agente mudou. Descarte este rascunho e gere outro.', 409);
+        }
         if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');
         if (!lead.is_demo) {
           const since = dayStart();
@@ -229,7 +244,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
         }
         if (input.channel !== 'copy') {
           const confirmed = await confirmedContacts(db, lead.id);
-          destination = destinations(lead, confirmed, input.channel)[0] ?? null;
+          destination = destinations(lead, confirmed, input.channel, row.artist_agent_recipient)[0] ?? null;
           if (!destination) bad('Não há contato válido para este canal.');
         }
       }

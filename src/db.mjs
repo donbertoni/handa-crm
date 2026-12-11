@@ -16,7 +16,7 @@ const legacyLabels = {
 };
 
 export function viewLead({ stage, workflow_stage, commission_rep, deal_fee_pct, deal_partner_pct,
-  split_approved_by, split_approved_at, ...lead }, manager = true) {
+  split_approved_by, split_approved_at, artist_agent: _artistAgent, ...lead }, manager = true) {
   const workflow = workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting');
   return {
     ...lead,
@@ -78,6 +78,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     db.exec(assessmentSchema);
     db.exec(bdrSchema);
     db.exec(verificationSchema);
+    db.exec(sdrSchema);
     for (const [table, column, type] of verificationQuotaColumns) {
       if (!db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === column)) {
         db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -97,7 +98,6 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     if (!settingsColumns.has('handa_supplied_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_supplied_pct INTEGER NOT NULL DEFAULT 800');
     if (!settingsColumns.has('enabled_markets')) db.exec('ALTER TABLE settings ADD COLUMN enabled_markets TEXT');
     if (!settingsColumns.has('sdr_followup_days')) db.exec('ALTER TABLE settings ADD COLUMN sdr_followup_days INTEGER NOT NULL DEFAULT 4');
-    db.exec(sdrSchema);
     const activityColumns = new Set(db.prepare('PRAGMA table_info(activity)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
       if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);

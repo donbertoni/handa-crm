@@ -17,6 +17,7 @@ import { bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPubl
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createSdr } from './src/sdr.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
+import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './src/artist-agent.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createRightsBackfill } from './src/rights-backfill.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
@@ -153,11 +154,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
   const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
+  const agentWrite = method === 'PATCH' && path.match(/^\/api\/leads\/([1-9]\d*)\/artist-agent$/);
   const splitWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/split$/.test(path);
   const handaRouteWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/handa-route$/.test(path);
   const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
   const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss)$/);
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
+  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !agentWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -537,11 +539,22 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   }
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
+  if (agentWrite) {
+    if (!reviewer) forbid();
+    const id = integer(Number(agentWrite[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
+    if ((await getLead(id)).segment !== 'b2c') missing();
+    const contact = sourcedArtistAgent(input);
+    if (contact === undefined) bad('Informe um contato profissional válido e a fonte pública (HTTPS).');
+    await db.prepare("UPDATE leads SET artist_agent = ? WHERE id = ? AND segment = 'b2c'")
+      .run(contact && JSON.stringify(contact), id);
+    return { id };
+  }
   if (match && !Number.isSafeInteger(Number(match[1]))) missing();
   const stored = match ? await getLead(Number(match[1])) : null;
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
     return {
+      artist_agent: artistAgent(stored),
       lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.segment === 'b2b' &&
         (old.commission_rep ?? old.rep) === user.id ? { partner_commission_pct: receiptTerms(stored, await rates()).partner } : {}),
         ...(!reviewer && old.commission_rep ? {
@@ -908,8 +921,20 @@ export function createApp(store, {
   const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz, verification });
   const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
+  const researchArtistAgents = createArtistAgentResearch({ read: withDatabase, write, collect: collectPublicContacts,
+    spend: day => verification.spend('public_contacts', 1, undefined, 0, false, day),
+    youtubeBio: verificationAdapters.youtube?.available && verificationAdapters.youtube.artistAgentBio
+      ? (lead, day) => verificationAdapters.youtube.artistAgentBio(lead,
+        (source, units) => verification.spend(source, units, undefined, 0, false, day)) : undefined });
   const runSdr = () => void sdr.tick().catch(error => console.error('Falha interna: SDR:', error.code ?? error.name));
-  const runVerification = () => void verification.tick().catch(error => console.error('Falha interna: verification:', error.code ?? error.name));
+  let verifying = false;
+  const runVerification = () => {
+    if (verifying) return;
+    verifying = true;
+    void researchArtistAgents().catch(error => console.error('Falha interna: artist agent:', error.code ?? error.name))
+      .then(() => verification.tick()).catch(error => console.error('Falha interna: verification:', error.code ?? error.name))
+      .finally(() => { verifying = false; });
+  };
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
   const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
@@ -1343,7 +1368,7 @@ export function createApp(store, {
     server.once('listening', () => { timer = setInterval(runSdr, sdrInterval); timer.unref(); runSdr(); });
     server.once('close', () => clearInterval(timer));
   }
-  if (verificationInterval > 0 && Object.values(verificationAdapters).some(adapter => adapter.available)) {
+  if (verificationInterval > 0) {
     let timer;
     server.once('listening', () => { timer = setInterval(runVerification, verificationInterval); timer.unref(); runVerification(); });
     server.once('close', () => clearInterval(timer));

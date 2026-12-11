@@ -14,6 +14,13 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  "Agente / Empresário": ["Agente / Mánager", "Agent / Manager"],
+  "Nome profissional": ["Nombre profesional", "Professional name"],
+  "Agência / Escritório": ["Agencia / Oficina", "Agency / Office"],
+  "Fonte pública": ["Fuente pública", "Public source"],
+  "Salvar contato do agente": ["Guardar contacto del agente", "Save agent contact"],
+  "O contato do agente mudou. Descarte este rascunho e gere outro.": ["El contacto del agente cambió. Descarta este borrador y genera otro.", "The agent contact changed. Discard this draft and generate a new one."],
+  "Informe um contato profissional válido e a fonte pública (HTTPS).": ["Indica un contacto profesional válido y la fuente pública (HTTPS).", "Enter valid professional contact details and a public source (HTTPS)."],
   "Fonte": ["Fuente", "Source"],
   "Lead não encontrado.": ["Prospecto no encontrado.", "Lead not found."],
   "Acesso negado.": ["Acceso denegado.", "Access denied."],

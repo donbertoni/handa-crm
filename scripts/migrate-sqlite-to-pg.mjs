@@ -15,7 +15,7 @@ export const tables = {
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
     'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin',
-    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields), 'handa_route'],
+    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields), 'handa_route', 'artist_agent'],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
@@ -56,6 +56,7 @@ const optionalFields = new Map([
   ...Object.keys({ ...segmentFields, ...splitFields }).map(field => ['leads.' + field, field === 'segment' ? 'b2c' : null]),
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
   ['settings.sdr_followup_days', 4],
+  ['leads.artist_agent', null], ['sdr_drafts.artist_agent_recipient', null],
   ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),
 ]);
 

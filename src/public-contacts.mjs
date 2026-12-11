@@ -9,11 +9,12 @@ for (const [ip, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10],
   ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3]]) {
   privateIPs.addSubnet(ip, prefix);
 }
-const webPage = value => {
+export const webPage = value => {
   try {
     const url = new URL(value);
     if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        !url.hostname.startsWith('[') && !isIP(url.hostname)) {
+        !url.hostname.startsWith('[') && !isIP(url.hostname) && url.hostname.includes('.') &&
+        !/(?:ecad|iswc|themlc|mlcnet|mlc-net)/i.test(url.hostname)) {
       url.hash = '';
       return url;
     }
@@ -96,12 +97,39 @@ function extract(html, url) {
   return rows;
 }
 
+const agentRole = /(?:\b(?:booking|management|manager|mánager|empresári[oa]|empresari[oa]|contratación|contrataciones|contratação|contratacao|representación|agenciamento)\b)/iu;
+const agentAgency = /(?:agência|agency|agencia|escritório|oficina)\s*:\s*([^<>|\r\n]{1,120})/iu;
+const agentName = /(?:manager|mánager|empresári[oa]|empresari[oa])\s*:\s*([^<>|@:\r\n]{1,100})(?=[|\r\n<]|$)/iu;
+const emailAddress = /[a-z\d._%+-]+@[a-z\d.-]+\.[a-z]{2,}/i;
+const phoneNumber = /\+[1-9](?:[\d(). -]{6,24})\d/;
+
+export function extractAgent(html, url) {
+  const clean = html.replace(/<!--[\s\S]*?-->|<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, '');
+  const descriptions = [...clean.matchAll(/<meta\s+(?:name|property)=["'](?:og:)?description["']\s+content=["']([^"']+)["']/gi)].map(match => match[1]);
+  for (const block of [...clean.split(/<\/(?:div|p|li|section|footer)>|<br\s*\/?>|\r?\n/i), ...descriptions]) {
+    const plain = block.replace(/<[^>]+>/g, ' ').replace(/&(?:nbsp|#160);/gi, ' ').trim();
+    if (plain.length > 600) continue;
+    const contactLink = block.match(/href\s*=\s*["'](?:mailto:|tel:|https:\/\/wa\.me\/)([^"'?#]+)(?:[?#][^"']*)?["']/i)?.[1];
+    const handle = (contactLink ?? '').split('@')[0].replace(/[._-]/g, ' ');
+    if (!agentRole.test(plain) && !agentRole.test(handle)) continue;
+    const email = (contactLink?.match(emailAddress) ?? plain.match(emailAddress))?.[0];
+    const phone = (contactLink?.match(phoneNumber) ?? plain.match(phoneNumber))?.[0] ??
+      block.match(/href\s*=\s*["']https:\/\/wa\.me\/([1-9]\d{7,14})(?=[/?#"'])/i)?.[1]?.replace(/^/, '+');
+    const agency = plain.match(agentAgency)?.[1].trim();
+    const labeledName = block.match(agentName)?.[1].trim();
+    const name = labeledName && /^[\p{L}\p{M}][\p{L}\p{M} .'-]{1,99}$/u.test(labeledName) ? labeledName : '';
+    if (email || phone || agency || name) return { name, agency, email, phone, source: url.href };
+  }
+  return null;
+}
+
 export function createPublicContactCollector({ fetchPage = read } = {}) {
-  return async (links, spend) => {
-    const selected = [...new Set(links)].slice(0, 2).map(webPage).filter(Boolean);
+  return async (links, spend, { artistAgent = false } = {}) => {
+    const selected = [...new Set(links)].map(webPage).filter(Boolean).slice(0, 2);
     const found = [];
     const policies = new Map();
-    for (const page of selected) {
+    for (let index = 0; index < selected.length && index < 2; index++) {
+      const page = selected[index];
       try {
         if (!policies.has(page.origin)) {
           if (!await spend()) break;
@@ -111,9 +139,22 @@ export function createPublicContactCollector({ fetchPage = read } = {}) {
         if (!robots || (robots.status !== 404 && (robots.status !== 200 || !robotsAllows(robots.body, page)))) continue;
         if (!await spend()) break;
         const result = await fetchPage(page);
-        if (result?.status === 200) found.push(...extract(result.body, page));
+        if (result?.status === 200) {
+          if (artistAgent) {
+            const contact = extractAgent(result.body, page);
+            if (contact) return contact;
+            for (const [, href, label] of result.body.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([^<]{1,100})<\/a>/gi)) {
+              if (!agentRole.test(label) && !/\b(?:website|site oficial|sitio oficial)\b/i.test(label)) continue;
+              const linked = webPage(new URL(href, page).href);
+              if (linked && !selected.some(existing => existing.href === linked.href)) {
+                selected.splice(index + 1, 0, linked);
+                break;
+              }
+            }
+          } else found.push(...extract(result.body, page));
+        }
       } catch {}
     }
-    return found;
+    return artistAgent ? null : found;
   };
 }

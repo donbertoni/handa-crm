@@ -187,6 +187,13 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const item = result.items?.[0];
         return item && candidate('youtube', item.id, item.snippet?.title, ytLink(item.id))[0];
       },
+      async artistAgentBio(subject, spend) {
+        const { id, handle } = youtubeChannel(subject.youtube_url) ?? {};
+        if (!id && !handle) return null;
+        const result = await youtube('channels', { part: 'snippet', ...(id ? { id } : { forHandle: handle }) }, spend, youtubeDetailUnits);
+        const item = result.items?.[0];
+        return item?.id && item.snippet?.description ? { text: item.snippet.description, url: ytLink(item.id) + '/about' } : null;
+      },
       async fetch(identity, spend) {
         const result = await youtube('channels', { part: 'statistics,snippet', id: identity.id }, spend, youtubeDetailUnits);
         const stats = result.items?.[0]?.statistics;

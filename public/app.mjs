@@ -1290,8 +1290,23 @@ function linkList(value) {
   }).join(' ');
 }
 
+const artistAgentFields = [['name', 'Nome profissional', 'text'], ['agency', 'Agência / Escritório', 'text'],
+  ['email', 'E-mail', 'email'], ['phone', 'Telefone / WhatsApp', 'tel'], ['source', 'Fonte pública', 'url']];
+
+function artistAgentBlock(id, agent = {}) {
+  const title = t("Agente / Empresário");
+  if (isManager()) return `<section class="document-item"><h3>${title}</h3>
+    <form data-form="artist-agent" data-id="${id}" class="form-grid">
+      ${artistAgentFields.map(([key, label, type]) => field(key, t(label), agent[key], type, key === 'source' ? 'maxlength="2000"' : 'maxlength="250"')).join('')}
+      <button class="secondary">${t("Salvar contato do agente")}</button>${sdrError}
+    </form></section>`;
+  return `<section class="document-item"><h3>${title}</h3><dl class="details">
+    ${artistAgentFields.map(([key, label]) => `<div><dt>${t(label)}</dt><dd>${(key === 'source' ? linkList(agent[key]) : e(agent[key])) || '—'}</dd></div>`).join('')}
+    </dl></section>`;
+}
+
 async function showDetail(id) {
-  const { lead, activity, can_delete, verification } = await api('leads/' + id);
+  const { lead, activity, can_delete, verification, artist_agent } = await api('leads/' + id);
   const pairs = [[t("Nome completo"), e(lead.name)], [t("Nome artístico"), e(lead.artist)], ['IPI', e(lead.ipi)], [t("Sociedade de gestão coletiva"), e(lead.society)],
     [t("E-mail"), e(lead.email)], [t("Telefone / WhatsApp"), e(lead.phone)],
     [t("País"), e(countryName(lead.country))], [t("Gênero musical"), e(lead.genre)], [t("Representante"), e(repName(lead.rep))],
@@ -1341,6 +1356,7 @@ async function showDetail(id) {
     <p>${t("Em branco usa a taxa padrão. Só vale para novos recebimentos.")}</p>
     <button class="secondary">${t("Aprovar divisão comercial")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
+  ${lead.segment === 'b2c' ? artistAgentBlock(id, artist_agent ?? {}) : ''}
   ${prospectAssessment(lead)}
   ${verificationView(verification, true)}
   ${royaltySignals(lead, verification)}
@@ -1973,6 +1989,12 @@ document.addEventListener('submit', async event => {
     if (key === 'settings') {
       if (rateFields.some(([key]) => data[key] === '' || !Number.isFinite(Number(data[key])))) throw new Error(t("Informe um percentual de 0 a 100."));
       await api('settings', 'PATCH', Object.fromEntries(rateFields.map(([key]) => [key, Math.round(Number(data[key]) * 100)])));
+    }
+    if (key === 'artist-agent') {
+      if (!form.reportValidity()) return;
+      await api('leads/' + id + '/artist-agent', 'PATCH', data);
+      await showDetail(id);
+      return;
     }
     if (key === 'origin') {
       await api('leads/' + id + '/origin', 'PATCH', data);
