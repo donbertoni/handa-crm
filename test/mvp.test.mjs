@@ -403,15 +403,22 @@ test('Strategy, lead notes and free-text ICP reasons use persisted lazy translat
   const { db, request, admin, first } = await setup(t, { gemini: { async translate(texts, locale) {
     calls.push([locale, ...texts]);
     if (locale === 'es') throw new Error('Gemini HTTP 429');
-    return texts.map(text => 'English: ' + text);
+    return texts.map(text => locale === 'pt-BR' ? 'Ideia compartilhada' : 'English: ' + text);
   } } });
-  const text = 'Ideia compartilhada';
+  const text = 'Shared idea';
   const reason = 'Audiência em crescimento';
   const { id } = await request('leads', admin, 201, { name: 'Translation fixture', rep: 3, notes: text });
   await request('strategy', first, 201, { title: text, body: text, country: 'BR' });
   db.prepare('UPDATE leads SET icp_score = 70, icp_reasons = ? WHERE id = ?').run(JSON.stringify(['streaming', reason]), id);
-  assert.equal((await request('strategy', first, 200))[0].localized.title, text);
   assert.equal(calls.length, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM content_translations').get().n, 0);
+  for (let i = 0; i < 20; i++) {
+    const [proposal] = await request('strategy', first, 200);
+    if (proposal.localized?.title) break;
+    await setTimeout(10);
+  }
+  assert.equal((await request('strategy', first, 200))[0].localized.title, 'Ideia compartilhada');
+  assert.deepEqual(calls, [['pt-BR', text]]);
   await request('locale', admin, 200, { locale: 'en' }, 'PATCH');
   let view;
   for (let i = 0; i < 20; i++) {
@@ -424,7 +431,7 @@ test('Strategy, lead notes and free-text ICP reasons use persisted lazy translat
   assert.equal(view.activity[0].localized.body, 'English: ' + text);
   assert.deepEqual((await request('icp/explain/' + id, admin, 200)).reasons, ['streaming', 'English: ' + reason]);
   assert.equal((await request('strategy', admin, 200))[0].localized.body, 'English: ' + text);
-  assert.deepEqual(calls.flatMap(([, ...texts]) => texts).sort(), [text, reason].sort());
+  assert.deepEqual(calls.filter(([locale]) => locale === 'en').flatMap(([, ...texts]) => texts).sort(), [text, reason].sort());
   await request('locale', admin, 200, { locale: 'es' }, 'PATCH');
   assert.equal((await request('strategy', admin, 200))[0].title, text);
   for (let i = 0; i < 20 && !calls.some(([locale]) => locale === 'es'); i++) await setTimeout(10);

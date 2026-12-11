@@ -120,15 +120,5 @@ export function contentTranslations(read, write, translateBatch) {
       }
       setImmediate(() => void drain());
     },
-    async remember(db, path, input, locale) {
-      if (!translateBatch) return;
-      const keys = path === '/api/strategy' ? ['title', 'body'] : path.startsWith('/api/strategy/') || path.endsWith('/activity') ? ['note'] :
-        path.endsWith('/signing') && input.decision === 'reject' ? ['reason'] : path === '/api/leads' || /^\/api\/leads\/\d+$/.test(path) ? ['notes', 'contact_note'] : [];
-      for (const key of keys) if (textValue(input[key])) {
-        const text = input[key].trim();
-        await db.prepare(`INSERT INTO content_translations (content_hash, locale, translated) VALUES (?, ?, ?)
-          ON CONFLICT (content_hash, locale) DO NOTHING`).run(hash(text), locale, text);
-      }
-    },
   };
 }

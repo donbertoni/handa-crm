@@ -1377,7 +1377,6 @@ export function createApp(store, {
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
           const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification, translations });
-          if (method !== 'GET') await translations.remember(db, path, input, locale);
           return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
         if (result[1]?.duplicate instanceof HttpError) throw result[1].duplicate;
