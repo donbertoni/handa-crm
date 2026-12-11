@@ -537,6 +537,21 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   const custom = await request(signing, gestor, 200);
   assert.equal(custom.fee, 2300);
   assert.deepEqual(custom.split, [{ role: 'partner', user: 3, rate: 900 }]);
+  await request('leads/' + unsigned, admin, 200, { stage: 'splits_confirmed' }, 'PATCH');
+  await request(signing, first, 201, { decision: 'request' });
+  const terms = { origin: { origin: 'partner' }, split: { deal_fee_pct: 800, deal_partner_pct: 900 },
+    'handa-route': { route: 'direct' } };
+  const signingState = () => ({ ...db.prepare(`SELECT origin, handa_route, deal_fee_pct, deal_partner_pct,
+    signing_status, workflow_stage FROM leads WHERE id = ?`).get(unsigned) });
+  const before = signingState();
+  await request(signing, first, 403, terms, 'PATCH');
+  await request(signing, gestor, 400, terms, 'PATCH');
+  assert.deepEqual(signingState(), before);
+  await request(signing, gestor, 400, { decision: 'approve', terms });
+  assert.deepEqual(signingState(), before);
+  await request(signing, gestor, 201, { decision: 'approve', terms: { ...terms, split: { deal_fee_pct: 2400, deal_partner_pct: 1000 } } });
+  assert.deepEqual(signingState(), { origin: 'partner', handa_route: 'direct', deal_fee_pct: 2400, deal_partner_pct: 1000,
+    signing_status: 'approved', workflow_stage: 'signed' });
   const { id } = await request('leads', admin, 201, company);
   await request('leads/' + id + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const consumer = await request('leads', admin, 201, { name: 'Fixture artist', country: 'BR', rep: 3 });

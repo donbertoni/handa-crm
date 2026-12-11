@@ -167,7 +167,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   if (path === '/api/strategy' || path.startsWith('/api/strategy/')) {
     return strategyRoute(db, user, method, path, input, await enabledMarkets(db));
   }
-  if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !agentWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
+  if (user.role === 'gestor' && method !== 'GET' && !(signingAction && ['POST', 'PATCH'].includes(method)) && !settingsWrite && !originWrite && !agentWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'A Handa Global só pode revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -210,6 +210,52 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   };
   const customTerms = lead => lead.segment === 'b2b' && (lead.deal_fee_pct != null || lead.deal_partner_pct != null);
   const validateOrigin = value => ['handa', 'partner'].includes(value) ? value : bad('Origem do lead inválida.');
+  const saveOrigin = async (lead, data) => {
+    const origin = validateOrigin(data.origin);
+    await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(origin, timestamp(), lead.id);
+    return { ...lead, origin };
+  };
+  const saveHandaRoute = async (lead, data) => {
+    if (lead.origin !== 'handa' || !['direct', 'handoff'].includes(data.route)) bad('Canal Handa inválido.');
+    const handoff = data.route === 'handoff';
+    const rep = handoff ? await db.prepare("SELECT id, role, market FROM users WHERE id = ? AND active = 1 AND role IN ('partner', 'team_lead')").get(
+      integer(data.partner, Number.MAX_SAFE_INTEGER, 'Partner', 1)) : null;
+    if (handoff && !rep) bad('Responsável inválido.');
+    validateOwnerCountry(rep, lead.country);
+    const view = viewLead(lead);
+    if (handoff && hasSignedContract(view.stage) && rep.id !== view.commission_rep) {
+      bad('A comissão permanece com o responsável na assinatura.');
+    }
+    if (handoff && lead.signing_status === 'pending' && rep.id !== lead.rep) {
+      throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
+    }
+    const owner = rep?.id ?? lead.rep;
+    await db.prepare('UPDATE leads SET handa_route = ?, rep = ?, updated = ? WHERE id = ?')
+      .run(data.route, owner, timestamp(), lead.id);
+    await log(lead.id, handoff ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.');
+    return { ...lead, handa_route: data.route, rep: owner };
+  };
+  const saveDealSplit = async (lead, data) => {
+    if (lead.segment !== 'b2b') bad('A divisão personalizada exige um lead B2B.');
+    const percentage = field => !Object.hasOwn(data, field) ? lead[field] :
+      data[field] == null ? null : integer(data[field], 10000, 'Percentual');
+    const proposed = { ...lead, deal_fee_pct: percentage('deal_fee_pct'), deal_partner_pct: percentage('deal_partner_pct') };
+    const { fee } = receiptTerms(proposed, await rates());
+    if (proposed.deal_partner_pct > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
+    await db.prepare('UPDATE leads SET deal_fee_pct = ?, deal_partner_pct = ?, split_approved_by = ?, split_approved_at = ?, updated = ? WHERE id = ?')
+      .run(proposed.deal_fee_pct, proposed.deal_partner_pct, user.id, timestamp(), timestamp(), lead.id);
+    await log(lead.id, 'Divisão comercial aprovada.');
+  };
+  const signingTermWriters = { 'handa-route': saveHandaRoute, origin: saveOrigin, split: saveDealSplit };
+  const saveSigningTerms = async (lead, terms) => {
+    if (!terms || typeof terms !== 'object' || Array.isArray(terms) || Object.entries(terms).some(([key, value]) =>
+      !Object.hasOwn(signingTermWriters, key) || !value || typeof value !== 'object' || Array.isArray(value))) bad('Operação inválida.');
+    if (terms.origin?.origin === 'handa') lead = await saveOrigin(lead, terms.origin);
+    if (terms['handa-route']) lead = await saveHandaRoute(lead, terms['handa-route']);
+    if (terms.origin && terms.origin.origin !== 'handa') lead = await saveOrigin(lead, terms.origin);
+    if (terms.split) await saveDealSplit(lead, terms.split);
+    return lead;
+  };
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
   if (is('GET', 'bdr')) {
@@ -496,9 +542,19 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       split: reviewer ? split : split.filter(slice => slice.user === user.id).map(({ role, rate }) => ({ role, rate })),
     };
   }
+  if (signingAction && method === 'PATCH' && Number.isSafeInteger(Number(signingAction[1]))) {
+    if (!reviewer) forbid();
+    return transaction(db, async () => {
+      const lead = await getLead(Number(signingAction[1]));
+      await saveSigningTerms(lead, input);
+      return { id: lead.id };
+    });
+  }
   if (signingAction && method === 'POST' && Number.isSafeInteger(Number(signingAction[1]))) {
     return transaction(db, async () => {
-      const lead = viewLead(await getLead(Number(signingAction[1])));
+      const stored = await getLead(Number(signingAction[1]));
+      let lead = viewLead(stored);
+      if (Object.hasOwn(input, 'terms') && input.decision !== 'approve') bad('Operação inválida.');
       if (input.decision === 'request') {
         if (user.role !== 'partner' && !teamLead) forbid();
         if (lead.stage !== 'splits_confirmed' || lead.signing_status === 'pending') {
@@ -514,6 +570,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           throw new HttpError(409, 'Não há assinatura pendente para este lead.');
         }
         if (input.decision === 'approve') {
+          if (Object.hasOwn(input, 'terms')) lead = viewLead(await saveSigningTerms(stored, input.terms));
           await db.prepare(`UPDATE leads SET stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
             signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, commission_role = ?, updated = ? WHERE id = ?`)
             .run(timestamp(), user.id, lead.rep, await commissionRole(lead.rep), timestamp(), lead.id);
@@ -545,47 +602,12 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       .run(sourced, fee, supplied, JSON.stringify(latam), 1);
     return rates();
   }
-  if (originWrite) {
+  if (originWrite || handaRouteWrite || splitWrite) {
     if (!reviewer) forbid();
-    const lead = await getLead(Number(path.split('/')[3]));
-    await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(validateOrigin(input.origin), timestamp(), lead.id);
-    return { id: lead.id };
-  }
-  if (handaRouteWrite) {
-    if (!reviewer) forbid();
-    const lead = await getLead(Number(path.split('/')[3]));
-    if (lead.origin !== 'handa' || !['direct', 'handoff'].includes(input.route)) bad('Canal Handa inválido.');
-    const handoff = input.route === 'handoff';
-    const rep = handoff ? await db.prepare("SELECT id, role, market FROM users WHERE id = ? AND active = 1 AND role IN ('partner', 'team_lead')").get(
-      integer(input.partner, Number.MAX_SAFE_INTEGER, 'Partner', 1)) : null;
-    if (handoff && !rep) bad('Responsável inválido.');
-    validateOwnerCountry(rep, lead.country);
-    if (handoff && hasSignedContract(viewLead(lead).stage) && rep.id !== viewLead(lead).commission_rep) {
-      bad('A comissão permanece com o responsável na assinatura.');
-    }
-    if (handoff && lead.signing_status === 'pending' && rep.id !== lead.rep) {
-      throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
-    }
+    const [, , , id, key] = path.split('/');
     return transaction(db, async () => {
-      await db.prepare('UPDATE leads SET handa_route = ?, rep = ?, updated = ? WHERE id = ?')
-        .run(input.route, rep?.id ?? lead.rep, timestamp(), lead.id);
-      await log(lead.id, handoff ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.');
-      return { id: lead.id };
-    });
-  }
-  if (splitWrite) {
-    if (!reviewer) forbid();
-    const lead = await getLead(Number(path.split('/')[3]));
-    if (lead.segment !== 'b2b') bad('A divisão personalizada exige um lead B2B.');
-    const percentage = field => !Object.hasOwn(input, field) ? lead[field] :
-      input[field] == null ? null : integer(input[field], 10000, 'Percentual');
-    const proposed = { ...lead, deal_fee_pct: percentage('deal_fee_pct'), deal_partner_pct: percentage('deal_partner_pct') };
-    const { fee } = receiptTerms(proposed, await rates());
-    if (proposed.deal_partner_pct > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
-    return transaction(db, async () => {
-      await db.prepare('UPDATE leads SET deal_fee_pct = ?, deal_partner_pct = ?, split_approved_by = ?, split_approved_at = ?, updated = ? WHERE id = ?')
-        .run(proposed.deal_fee_pct, proposed.deal_partner_pct, user.id, timestamp(), timestamp(), lead.id);
-      await log(lead.id, 'Divisão comercial aprovada.');
+      const lead = await getLead(Number(id));
+      await signingTermWriters[key](lead, input);
       return { id: lead.id };
     });
   }

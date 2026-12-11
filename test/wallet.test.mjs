@@ -151,7 +151,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     };
     globalThis.fetch = async (path, { method, headers, body }) => {
       if (path.startsWith('/api/leads/10') && method !== 'GET') signingWrites.push([path, JSON.parse(body)]);
-      if (path === '/api/leads/10/split' && method === 'PATCH' && signingError) {
+      if (path === '/api/leads/10/signing' && method === 'POST' && signingError) {
         return { ok: false, json: async () => ({ error: 'A comissão não pode ultrapassar a taxa da Handa.' }) };
       }
       if (path === '/api/bdr/ingest') {
@@ -276,27 +276,36 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     assert.deepEqual(signingWrites, []);
     const signingForm = (form, values, saved = values) => ({
       dataset: { form, id: '10', mode: 'approve', stage: '', signingTerms: JSON.stringify(saved) },
-      querySelector: selector => selector === '.form-error' ? signingErrorBox : {}, reportValidity: () => true, values,
+      querySelector: selector => selector === '.form-error' ? signingErrorBox : selector === 'input:invalid' ? null : {},
+      elements: { namedItem: () => ({}) }, reportValidity: () => true, values,
     });
     const submit = form => listeners.get('submit')({ target: { closest: () => form }, preventDefault() {} });
     const split = signingForm('deal-split', { deal_fee_pct: '23', deal_partner_pct: '9' }, { deal_fee_pct: '', deal_partner_pct: '' });
-    signingForms = [signingForm('handa-route', { route: '', partner: '5' }), split];
+    const origin = signingForm('origin', { origin: 'partner' }, { origin: 'handa' });
+    signingForms = [signingForm('handa-route', { route: '', partner: '5' }), origin, split];
+    await submit(origin);
+    assert.deepEqual(signingWrites.splice(0), [['/api/leads/10/origin', { origin: 'partner' }]]);
+    origin.dataset.signingTerms = JSON.stringify(origin.values);
     await submit(split);
+    split.dataset.signingTerms = JSON.stringify(split.values);
     const confirm = signingForm('signing-confirm', {});
     await submit(confirm);
     assert.deepEqual(signingWrites, [['/api/leads/10/split', { deal_fee_pct: 2300, deal_partner_pct: 900 }],
       ['/api/leads/10/signing', { decision: 'approve' }]]);
     await click({ action: 'approve-signing', id: '10' });
     split.values = { deal_fee_pct: '24', deal_partner_pct: '10' };
+    origin.values = { origin: 'handa' };
+    const atomicRequest = ['/api/leads/10/signing', { decision: 'approve', terms: {
+      origin: { origin: 'handa' }, split: { deal_fee_pct: 2400, deal_partner_pct: 1000 },
+    } }];
     signingError = true;
     await submit(confirm);
-    assert.deepEqual(signingWrites.slice(2), [['/api/leads/10/split', { deal_fee_pct: 2400, deal_partner_pct: 1000 }]]);
+    assert.deepEqual(signingWrites.slice(2), [atomicRequest]);
     assert.equal(signingErrorBox.textContent, 'A comissão não pode ultrapassar a taxa da Handa.');
     assert.equal(node('dialog').open, true);
     signingError = false;
     await submit(confirm);
-    assert.deepEqual(signingWrites.slice(3), [['/api/leads/10/split', { deal_fee_pct: 2400, deal_partner_pct: 1000 }],
-      ['/api/leads/10/signing', { decision: 'approve' }]]);
+    assert.deepEqual(signingWrites.slice(3), [atomicRequest]);
     signingForms = [];
     await click({ page: 'leads' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
@@ -330,7 +339,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     assert.match(node('main').innerHTML, /Artista em avaliação[\s\S]*Artista sem evidência/);
     await listeners.get('change')({ target: { dataset: { move: '10' }, value: 'signed' } });
     assert.match(node('dialog').innerHTML, /data-form="signing-confirm" data-id="10" data-mode="move" data-stage="signed"/);
-    assert.equal(signingWrites.length, 5);
+    assert.equal(signingWrites.length, 4);
     leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', segment: 'b2b', commission_rep: rep.id, country: 'US',
       created: '2026-03-10 12:00:00', icp_snapshot: JSON.stringify({ score: 82, verdict: 'high', reasons: ['streaming'],
         at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };

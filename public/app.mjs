@@ -1407,24 +1407,19 @@ const signingTermsSelector = '[data-signing-terms]';
 const signingTermForms = ['origin', 'handa-route', 'deal-split'];
 let signingWritePending = false;
 
-async function saveSigningTerms(id, submitted = null) {
-  const edits = [...dialog.querySelectorAll(signingTermsSelector)].map(form => ({
-    form, values: Object.fromEntries(new FormData(form)), saved: JSON.parse(form.dataset.signingTerms),
-  })).filter(({ form, values, saved }) => form === submitted ||
-    Object.entries(values).some(([key, value]) => value !== saved[key]));
-  if (edits.some(({ form }) => !form.reportValidity())) return false;
-  for (const { form, values } of edits) {
-    const key = form.dataset.form;
-    const payload = key === 'handa-route' ? { route: values.route, partner: Number(values.partner) || null }
-      : key === 'deal-split' ? Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
-        .map(field => [field, values[field] === '' ? null : Math.round(Number(values[field]) * 100)])) : values;
-    await api('leads/' + id + '/' + (key === 'deal-split' ? 'split' : key), 'PATCH', payload);
-    form.dataset.signingTerms = JSON.stringify(values);
-  }
-  return true;
-}
+const signingTermPath = key => key === 'deal-split' ? 'split' : key;
+const signingTermPayload = (key, data) => key === 'handa-route' ?
+  { route: data.route, partner: Number(data.partner) || null } :
+  key === 'deal-split' ? Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
+    .map(field => [field, data[field] === '' ? null : Math.round(Number(data[field]) * 100)])) : data;
+const signingDrafts = () => [...dialog.querySelectorAll(signingTermsSelector)].map(form => {
+  const values = Object.fromEntries(new FormData(form));
+  const saved = JSON.parse(form.dataset.signingTerms);
+  const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== saved[key]));
+  return { form, key: form.dataset.form, values, changed };
+});
 
-async function showSigning(id, mode = 'review', stage = '') {
+async function showSigning(id, mode = 'review', stage = '', drafts = {}) {
   const terms = await api('leads/' + id + '/signing');
   const params = `data-id="${e(id)}" data-mode="${e(mode)}" data-stage="${e(stage)}"`;
   const saved = values => `data-signing-terms="${e(JSON.stringify(values))}"`;
@@ -1454,6 +1449,12 @@ async function showSigning(id, mode = 'review', stage = '') {
       <p>${t("Em branco usa a taxa padrão. Só vale para novos recebimentos.")}</p>
       <button class="secondary">${t("Aprovar divisão comercial")}</button>${sdrError}</form>` : ''}
     </div>${confirm ? `<form data-form="signing-confirm" ${params}>${actions(confirm)}</form>` : ''}`);
+  for (const form of dialog.querySelectorAll(signingTermsSelector)) {
+    for (const [name, value] of Object.entries(drafts[form.dataset.form] ?? {})) {
+      const control = form.elements.namedItem(name);
+      if (control) control.value = value;
+    }
+  }
 }
 
 async function showDetail(id) {
@@ -1869,16 +1870,26 @@ document.addEventListener('submit', async event => {
   if (signingWrite) signingWritePending = true;
   try {
     if (signingTermForms.includes(key)) {
-      if (!await saveSigningTerms(id, form)) return;
+      if (!form.reportValidity()) return;
+      const drafts = Object.fromEntries(signingDrafts().filter(draft => draft.key !== key).map(draft => [draft.key, draft.changed]));
+      await api('leads/' + id + '/' + signingTermPath(key), 'PATCH', signingTermPayload(key, data));
       await refresh();
-      await showSigning(id, form.dataset.mode, form.dataset.stage);
+      await showSigning(id, form.dataset.mode, form.dataset.stage, drafts);
       return;
     }
     if (key === 'signing-confirm') {
       const { mode, stage } = form.dataset;
-      if (isManager() && !await saveSigningTerms(id)) return;
-      if (mode === 'move') await api('leads/' + id, 'PATCH', { stage });
-      else await api('leads/' + id + '/signing', 'POST', { decision: mode });
+      const edits = isManager() ? signingDrafts().filter(({ form, changed }) =>
+        Object.keys(changed).length || form.querySelector('input:invalid')) : [];
+      if (edits.some(({ form }) => !form.reportValidity())) return;
+      const terms = Object.fromEntries(edits.map(({ key, values }) => [signingTermPath(key), signingTermPayload(key, values)]));
+      const hasEdits = edits.length > 0;
+      if (mode === 'move') {
+        if (hasEdits) await api('leads/' + id + '/signing', 'PATCH', terms);
+        await api('leads/' + id, 'PATCH', { stage });
+      } else {
+        await api('leads/' + id + '/signing', 'POST', { decision: mode, ...(hasEdits ? { terms } : {}) });
+      }
       dialog.close();
       await refresh();
       toast(t(mode === 'move' ? "Etapa atualizada." : mode === 'approve' ? "Assinatura aprovada." : "Contrato enviado para assinatura."));
