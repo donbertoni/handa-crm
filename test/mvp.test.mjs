@@ -385,6 +385,7 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
 test('deleting a lead removes cached translations of its fields and cascading activities', async t => {
   const { db, request, admin } = await setup(t);
   const { id } = await request('leads', admin, 201, { name: 'Deleted fixture', rep: 3, notes: 'Lead note', contact_note: 'Follow up note' });
+  await request('strategy', admin, 201, { title: 'Lead note', body: 'Shared Strategy text', country: 'BR' });
   await request('leads/' + id + '/activity', admin, 201, { note: 'Activity note' });
   db.prepare('UPDATE leads SET signing_reason = ?, icp_reasons = ? WHERE id = ?')
     .run('Decision note', JSON.stringify(['ICP reason']), id);
@@ -395,7 +396,26 @@ test('deleting a lead removes cached translations of its fields and cascading ac
   }
   await request('leads/' + id, admin, 200, undefined, 'DELETE');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity WHERE lead = ?').get(id).n, 0);
-  assert.deepEqual(db.prepare('SELECT translated FROM content_translations').all().map(row => row.translated), Array(3).fill('Unrelated'));
+  assert.deepEqual(db.prepare('SELECT translated FROM content_translations ORDER BY translated').all().map(row => row.translated),
+    [...Array(3).fill('Lead note'), ...Array(3).fill('Unrelated')]);
+});
+
+test('replacing a contact note or rescoring prunes only unreferenced translations', async t => {
+  const { db, request, admin } = await setup(t, { gemini: { async score() { return { reasons: ['streaming'], model: 'fixture' }; } } });
+  const { id } = await request('leads', admin, 201, { name: 'Updated fixture', rep: 3, contact_note: 'Obsolete contact note' });
+  const { id: shared } = await request('leads', admin, 201, { name: 'Shared fixture', rep: 3 });
+  const reasons = db.prepare('UPDATE leads SET icp_reasons = ? WHERE id = ?');
+  reasons.run(JSON.stringify(['Old reason', 'Shared reason']), id);
+  reasons.run(JSON.stringify(['Shared reason']), shared);
+  const insert = db.prepare('INSERT INTO content_translations VALUES (?, ?, ?)');
+  for (const text of ['Obsolete contact note', 'Old reason', 'Shared reason']) {
+    insert.run(createHash('sha256').update(text).digest('hex'), 'en', text);
+  }
+  await request('leads/' + id, admin, 200, { contact_note: 'New contact note', spotify_monthly_listeners: 4000 }, 'PATCH');
+  const cache = db.prepare('SELECT translated FROM content_translations ORDER BY translated');
+  for (let i = 0; i < 20 && cache.all().some(row => row.translated === 'Old reason'); i++) await setTimeout(10);
+  assert.deepEqual(cache.all().map(row => row.translated), ['Shared reason']);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT icp_reasons FROM leads WHERE id = ?').get(id).icp_reasons), ['streaming']);
 });
 
 test('Strategy, lead notes and free-text ICP reasons use persisted lazy translations', async t => {

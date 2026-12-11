@@ -12,6 +12,39 @@ const textValue = value => typeof value === 'string' && value.trim() && value.le
 const leadFields = ['notes', 'contact_note', 'signing_reason'];
 const strategyFields = ['title', 'body', 'latam_note', 'decision_note'];
 const reasonCodes = new Set([...icpReasons, ...Object.keys(businessWeights)]);
+export const freeTextReasons = serialized => {
+  try {
+    const reasons = JSON.parse(serialized ?? '[]');
+    return Array.isArray(reasons) ? reasons.filter(value => textValue(value) && !reasonCodes.has(value)) : [];
+  } catch { return []; }
+};
+const rejection = 'Assinatura rejeitada: ';
+const activityNote = row => row.event === 'signing_rejected' && row.body.startsWith(rejection) ? row.body.slice(rejection.length) :
+  ['note', 'contact', 'signing_rejected'].includes(row.event) && row.body !== 'Contato realizado.' ? row.body : null;
+export const leadTranslationTexts = (lead, activity = []) => [
+  ...leadFields.map(field => lead[field]), ...freeTextReasons(lead.icp_reasons), ...activity.map(activityNote),
+].filter(textValue);
+
+const matchingSources = db => `
+  SELECT 1 FROM leads WHERE notes = ? OR contact_note = ? OR signing_reason = ?
+  UNION ALL SELECT 1 FROM activity WHERE
+    (event IN ('note', 'contact') AND body <> 'Contato realizado.' AND body = ?)
+    OR (event = 'signing_rejected' AND (body = ? OR (body NOT LIKE '${rejection}%' AND body = ?)))
+  UNION ALL SELECT 1 FROM strategy_ideas WHERE title = ? OR body = ? OR latam_note = ? OR decision_note = ?
+  UNION ALL SELECT 1 FROM leads WHERE ${db.dialect === 'postgres'
+    ? 'jsonb_exists(CAST(icp_reasons AS jsonb), ?)'
+    : 'EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(icp_reasons) THEN icp_reasons END) WHERE value = ?)'}
+`;
+const sourceArgs = text => [text, text, text, text, rejection + text, text, text, text, text, text, text];
+export function deleteUnusedTranslation(db, text) {
+  if (!textValue(text)) return;
+  return db.prepare(`DELETE FROM content_translations WHERE content_hash = ?
+    AND NOT EXISTS (${matchingSources(db)})`).run(hash(text), ...sourceArgs(text));
+}
+
+export async function purgeUnusedTranslations(db, texts) {
+  for (const text of new Set(texts)) await deleteUnusedTranslation(db, text);
+}
 
 export function contentTranslations(read, write, translateBatch) {
   const queue = new Map();
@@ -34,8 +67,10 @@ export function contentTranslations(read, write, translateBatch) {
             const rows = [];
             for (const row of batch) {
               if (queue.get(row.key) !== row) continue;
-              if (await db.prepare(`INSERT INTO content_translations (content_hash, locale) VALUES (?, ?)
-                ON CONFLICT (content_hash, locale) DO NOTHING RETURNING content_hash`).get(row.hash, locale)) rows.push(row);
+              if (await db.prepare(`INSERT INTO content_translations (content_hash, locale)
+                SELECT ?, ? WHERE EXISTS (${matchingSources(db)})
+                ON CONFLICT (content_hash, locale) DO NOTHING RETURNING content_hash`)
+                .get(row.hash, locale, ...sourceArgs(row.text))) rows.push(row);
             }
             return rows;
           });
@@ -91,8 +126,8 @@ export function contentTranslations(read, write, translateBatch) {
     }
     if (/^\/api\/leads\/\d+$/.test(path) && data.lead) return [...leadRows(data.lead, leadFields),
       ...data.activity.flatMap(row => {
-        if (row.event === 'signing_rejected') {
-          row.reason = row.body.replace(/^Assinatura rejeitada: /, '');
+        if (row.event === 'signing_rejected' && activityNote(row)) {
+          row.reason = activityNote(row);
           return [[row, ['reason']]];
         }
         return ['note', 'contact'].includes(row.event) && row.body !== 'Contato realizado.' ? [[row, ['body']]] : [];
@@ -100,12 +135,6 @@ export function contentTranslations(read, write, translateBatch) {
     return [];
   }
   return {
-    async purge(db, path, data) {
-      const hashes = new Set(fields(path, data).flatMap(([row, keys]) =>
-        keys.filter(key => textValue(row[key])).map(key => hash(row[key]))));
-      for (const [key, row] of queue) if (hashes.has(row.hash)) queue.delete(key);
-      for (const digest of hashes) await db.prepare('DELETE FROM content_translations WHERE content_hash = ?').run(digest);
-    },
     async localize(path, data, locale) {
       if (!translateBatch) return;
       const rows = fields(path, data);

@@ -18,7 +18,7 @@ import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/seg
 import { createSdr } from './src/sdr.mjs';
 import { latamDefaults, latamSplit, validLatamRates } from './src/commissions.mjs';
 import { strategyRoute } from './src/strategy.mjs';
-import { contentTranslations } from './src/content-translations.mjs';
+import { contentTranslations, freeTextReasons, leadTranslationTexts, purgeUnusedTranslations } from './src/content-translations.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './src/artist-agent.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
@@ -147,7 +147,7 @@ async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
   return true;
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, discoveryId, verificationAgent, translations } = {}) {
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, discoveryId, verificationAgent } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -511,6 +511,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           await log(lead.id, 'Assinatura rejeitada: ' + reason, 'signing_rejected', null, null, lead.rep, lead.signing_requested_at);
         }
       }
+      if (lead.signing_reason) await purgeUnusedTranslations(db, [lead.signing_reason]);
       return { id: lead.id };
     });
   }
@@ -796,6 +797,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (nextContact !== (old?.next_contact ?? null)) {
         await log(id, nextContact ? 'Próximo contato agendado para ' + nextContact.split('-').reverse().join('/') + '.' : 'Próximo contato removido.');
       }
+      if (old) await purgeUnusedTranslations(db, [
+        savedNotes !== old.notes ? old.notes : null,
+        values[leadFields.indexOf('contact_note')] !== old.contact_note ? old.contact_note : null,
+        stageChanged ? old.signing_reason : null,
+      ]);
       return { id };
     });
   }
@@ -812,10 +818,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     }
     return transaction(db, async () => {
       const activity = await db.prepare('SELECT body, event FROM activity WHERE lead = ?').all(old.id);
-      await translations.purge(db, path, { lead: old, activity });
       await db.prepare("DELETE FROM verification_jobs WHERE kind = 'lead' AND target = ?").run(String(old.id));
       await db.prepare("DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?").run(String(old.id));
       await db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
+      await purgeUnusedTranslations(db, leadTranslationTexts(old, activity));
       return { id: old.id };
     });
   }
@@ -1057,11 +1063,15 @@ export function createApp(store, {
           });
           if (!data) continue;
           const result = await evaluate(data.signals, data.weights, data.instruction.instruction);
-          await withDatabase(db => db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
+          await write(async db => {
+            const previous = await db.prepare('SELECT icp_reasons FROM leads WHERE id = ?').get(id);
+            const updated = await db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
             icp_scored_at = ?, icp_evidence = ?, icp_formula_version = ?, icp_pending_revision = NULL
-            WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ?`)
-            .run(result.score, JSON.stringify(result.reasons), result.model ?? gemini.model, data.version, timestamp(),
-              JSON.stringify(result.evidence), icpFormulaVersion, id, data.revision), true);
+            WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ? RETURNING id`)
+              .get(result.score, JSON.stringify(result.reasons), result.model ?? gemini.model, data.version, timestamp(),
+                JSON.stringify(result.evidence), icpFormulaVersion, id, data.revision);
+            if (updated) await purgeUnusedTranslations(db, freeTextReasons(previous?.icp_reasons));
+          });
         } catch {
           failedScores++;
         } finally { activeScore = null; }
@@ -1376,7 +1386,7 @@ export function createApp(store, {
             const manage = async () => manageUsers(db, user, method, path, input, await enabledMarkets(db));
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification, translations });
+          const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification });
           return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
         if (result[1]?.duplicate instanceof HttpError) throw result[1].duplicate;

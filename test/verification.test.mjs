@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -270,6 +271,9 @@ test('verification only refreshes agent-owned values, even when manual values ma
   db.exec(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, youtube_views)
     VALUES (1, 'One', 'One', '', '', '', '', '', '', '', '', 1, '', 'new', 100),
            (2, 'Two', 'Two', '', '', '', '', '', '', '', '', 1, '', 'new', NULL)`);
+  db.prepare('UPDATE leads SET icp_reasons = ? WHERE id = 2').run(JSON.stringify(['Obsolete verification reason']));
+  db.prepare('INSERT INTO content_translations VALUES (?, ?, ?)')
+    .run(createHash('sha256').update('Obsolete verification reason').digest('hex'), 'en', 'Obsolete verification reason');
   let now = Date.UTC(2026, 0, 1), views = 100;
   const agent = createVerification({ read: fn => fn(db), write: fn => fn(db), now: () => now,
     currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {},
@@ -281,6 +285,7 @@ test('verification only refreshes agent-owned values, even when manual values ma
   await agent.tick();
   const agentOwned = '{"youtube_views":"youtube"}';
   assert.deepEqual(values(), [{ youtube_views: 100, verification_owners: null }, { youtube_views: 100, verification_owners: agentOwned }]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM content_translations').get().n, 0);
   now += 8 * 86400000;
   views = 200;
   await agent.tick();
