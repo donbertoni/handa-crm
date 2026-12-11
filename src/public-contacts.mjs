@@ -124,6 +124,7 @@ const emailAddress = /[a-z\d._%+-]+@[a-z\d.-]+\.[a-z]{2,}/i;
 const phoneNumber = /\+[1-9](?:[\d(). -]{6,24})\d/;
 const plainText = html => html.replace(/<[^>]+>/g, ' ').replace(/&(?:nbsp|#160);/gi, ' ');
 const agentAnchors = /<a\b[^>]*\bhref\s*=\s*["']([^"'?#]+)(?:[?#][^"']*)?["'][^>]*>([\s\S]*?)<\/a>/gi;
+const emailRole = value => value.split('@')[0].replace(/[._%+-]/g, ' ');
 
 function contactValues(block) {
   const claims = { email: [], phone: [] };
@@ -134,7 +135,9 @@ function contactValues(block) {
     const phone = href.match(/^tel:(.+)$/i)?.[1].match(phoneNumber)?.[0] ??
       href.match(/^https:\/\/wa\.me\/([1-9]\d{7,14})\/?$/i)?.[1]?.replace(/^/, '+');
     if (!email && !phone) return anchor;
-    if (pressRole.test(label)) return ' ' + label.replace(emailAddress, '').replace(phoneNumber, '') + ' ';
+    if (pressRole.test(label) || (email && pressRole.test(emailRole(email)))) {
+      return ' Press: ' + label.replace(emailAddress, '').replace(phoneNumber, '') + ' ';
+    }
     if (agentRole.test(label)) {
       if (email) add('email', email, 0);
       if (phone) add('phone', phone, 0);
@@ -150,9 +153,9 @@ function contactValues(block) {
   const roles = [...rolesText.matchAll(new RegExp(agentRole.source + '|' + pressRole.source, 'giu'))];
   for (const { kind, value, at } of candidates) {
     const end = at + value.length;
-    const local = kind === 'email' ? value.split('@')[0].replace(/[._-]/g, ' ') : '';
+    const local = kind === 'email' ? emailRole(value) : '';
     if (pressRole.test(local)) continue;
-    let nearest;
+    let nearest, field;
     for (const match of roles) {
       const roleEnd = match.index + match[0].length;
       const before = roleEnd <= at;
@@ -160,10 +163,12 @@ function contactValues(block) {
       if (/[|;•]/u.test(gap)) continue;
       const distance = gap.trim().length;
       const press = pressRole.test(match[0]);
+      if (before && /^\s*[:–—]/u.test(gap)) field = { distance, press };
       if (!nearest || distance < nearest.distance || (distance === nearest.distance && (press || (!nearest.press && before)))) {
         nearest = { distance, press };
       }
     }
+    nearest = field ?? nearest;
     if (nearest ? !nearest.press : agentRole.test(local)) add(kind, value, nearest?.distance ?? 0);
   }
   return Object.fromEntries(Object.entries(claims).map(([kind, values]) =>
