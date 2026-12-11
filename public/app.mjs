@@ -345,7 +345,7 @@ function wallet() {
     row.recovered ? date(row.recovered) : '—', row.due ? date(row.due) : '—', row.status ? statusBadge(row.status) : '—',
     row.paid_on ? date(row.paid_on) : '—',
   ] : [
-    `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [e(repName(row.rep))] : []), money(row.amount),
+    `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [row.split ? e(t("Pool LatAm")) : e(repName(row.rep))] : []), money(row.amount),
     commissionCell(row),
     date(row.recovered), date(row.due), statusBadge(row.status),
     row.status === 'paid' ? (row.paid_on ? date(row.paid_on) : t("Data não registrada")) +
@@ -1709,12 +1709,16 @@ document.addEventListener('click', async event => {
       render();
     }
     if (action === 'report-export') {
-      const columns = reportColumns[id];
+      const sourceRows = reportRows(id);
+      const splitRoles = id === 'recoveries' && sourceRows.some(row => row.split) ? ['partner', 'team_lead', 'manager'] : [];
+      const columns = [...reportColumns[id], ...splitRoles.map(role => [role, roleLabel(role), 'money'])];
       const aggregate = id === 'partners' || id === 'funnel';
       const segment = state.reportFilters?.segment?.toUpperCase() || t("Todos os segmentos");
-      const rows = reportRows(id).map(row => [
+      const rows = sourceRows.map(row => [
         ...(aggregate ? [segment] : []),
-        ...columns.map(([key, , format]) => key === 'segment' ? row.segment?.toUpperCase() :
+        ...columns.map(([key, , format]) => splitRoles.includes(key) ?
+          reportValue(row.split?.filter(slice => slice.role === key).reduce((sum, slice) => sum + slice.commission, 0), format) :
+          id === 'recoveries' && row.split && key === 'rep' ? t("Pool LatAm") : key === 'segment' ? row.segment?.toUpperCase() :
           key === 'business_type' && row.business_type ? t(Object.fromEntries(businessTypes)[row.business_type]) :
             reportValue(row[key] || (key === 'artist' ? row.name : row[key]), format)),
       ]);

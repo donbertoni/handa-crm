@@ -14,7 +14,9 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
   const user = { id: 1, name: 'João Bertoni', role: 'admin' };
   const leads = [];
   const recoveries = [{ id: 1, lead: 10, artist: 'Artista exemplo', rep: 2, amount: 1000000, recovered: '2024-02-01',
-    due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001' },
+    due: null, status: 'paid', rate: 1000, commission: 100000, paid_on: '2024-03-01', payment_reference: 'REF-001',
+    split: [{ role: 'partner', user: 2, rate: 600, commission: 60000 },
+      { role: 'team_lead', user: 3, rate: 100, commission: 10000 }, { role: 'manager', user: 1, rate: 300, commission: 30000 }] },
   { id: 2, lead: 11, artist: 'Artista anterior', rep: 2, amount: 10000, recovered: '2024-02-01',
     due: null, status: 'paid', rate: 1000, commission: 1000, paid_on: null }];
   const node = id => {
@@ -47,6 +49,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     await go('wallet');
     assert.match(node('main').innerHTML, /<h1>Recebimentos<\/h1>/);
     assert.match(node('main').innerHTML, /Artista exemplo/);
+    assert.match(node('main').innerHTML, /Pool LatAm[\s\S]*1\.000,00[\s\S]*600,00[\s\S]*100,00[\s\S]*300,00/);
     assert.match(node('main').innerHTML, /<th scope="col">Status<\/th>/);
     assert.match(node('main').innerHTML, /REF-001/);
     assert.match(node('main').innerHTML, /01\/02\/2024/);
@@ -168,7 +171,11 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         '/api/performance?country=MX': { country: 'MX', partners: [{ id: 9, name: 'Partner MX', stages: [], months: [] }] },
         '/api/leads/10/meetings': [{ created: '2026-03-10T12:00:00.000Z', source: 'manual', transcript: 'Transcrição de teste',
           analysis: { summary: { 'pt-BR': 'Resumo de teste' }, critiques: {}, suggestions: {}, flags: [] } }],
-        '/api/reports?': { conversion: [], partners: [], recoveries: [], leads: [
+        '/api/reports?': { conversion: [], partners: [], recoveries: [
+          { artist: 'Split receipt', rep: rep.id, commission: 100000, amount: 1000000,
+            split: [{ role: 'partner', commission: 60000 }, { role: 'team_lead', commission: 10000 }, { role: 'manager', commission: 30000 }] },
+          { artist: 'Old receipt', rep: rep.id, commission: 800, amount: 10000 },
+        ], leads: [
           { id: 10, name: 'Artista recém-enviado', created: '2026-03-10 01:00:00', next_contact: '2026-03-10' },
         ] },
         '/api/bdr?country=': [],
@@ -261,6 +268,12 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     assert.equal(download.filename, 'handa-leads.csv');
     const csv = await (await originalFetch(download.url)).text();
     assert.match(csv, /;"10\/03\/2026";"";"09\/03\/2026"\r?$/m);
+    await click({ action: 'report-export', id: 'recoveries' });
+    assert.equal(download.filename, 'handa-recoveries.csv');
+    const receiptsCsv = await (await originalFetch(download.url)).text();
+    assert.match(receiptsCsv, /"Partner";"Team Lead do país";"Manager LatAm"\r?$/m);
+    assert.match(receiptsCsv, /"Split receipt";"";"Pool LatAm";"10\.000,00";"1\.000,00";.*;"600,00";"100,00";"300,00"\r?$/m);
+    assert.match(receiptsCsv, /"Old receipt";"";"Nova representante";"100,00";"8,00";.*;"";"";""\r?$/m);
     await click({ page: 'alerts' });
     assert.match(node('main').innerHTML, /Revisar promessas/);
     await click({ action: 'meetings', id: '10' });
