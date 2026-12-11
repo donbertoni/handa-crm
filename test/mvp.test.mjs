@@ -368,6 +368,10 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };
   await request('leads', admin, 400, { ...company, business_type: '' });
   await request('leads', admin, 403, { ...company, deal_partner_pct: 500 });
+  const { id: unsigned } = await request('leads', admin, 201, { ...company, name: 'Unsigned label', stage: 'prospecting' });
+  await request('leads/' + unsigned + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
+  const { lead: preview } = await request('leads/' + unsigned, first, 200);
+  assert.equal(preview.partner_commission_pct, 600);
   const { id } = await request('leads', admin, 201, company);
   await request('leads/' + id + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const consumer = await request('leads', admin, 201, { name: 'Fixture artist', country: 'BR', rep: 3 });

@@ -202,7 +202,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const latamManager = staff.find(row => row.role === 'admin')?.id;
     if (!latamManager) bad('Configure um gerente ativo para o pool LatAm.');
     const market = marketCode(lead.country);
-    return latamSplit({ role: lead.commission_role, origin: lead.origin,
+    const signed = hasSignedContract(lead.workflow_stage ?? lead.stage);
+    return latamSplit({ role: signed ? lead.commission_role : await commissionRole(lead.rep), origin: lead.origin,
       route: lead.handa_route, closer, manager: latamManager,
       teamLead: market && staff.find(row => row.role === 'team_lead' && row.market === market)?.id }, config.latam_rates);
   };
