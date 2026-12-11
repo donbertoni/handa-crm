@@ -349,6 +349,13 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   assert.deepEqual(db.prepare('SELECT * FROM recoveries WHERE id = ?').get(legacy.id), legacy);
   await request('users/' + team.id, admin, 200, { ...profile, market: 'MX' }, 'PATCH');
   await request('bootstrap', teamSession, 401);
+  const replacement = { ...profile, email: 'replacement@example.test', market: 'MX' };
+  assert.equal((await request('users', admin, 409, replacement)).error, 'Já existe um Team Lead ativo neste país.');
+  const { user: otherTeam } = await request('users', admin, 201, { ...replacement, market: 'BR' });
+  await request('users/' + otherTeam.id, admin, 409, replacement, 'PATCH');
+  await request('users/' + team.id, admin, 200, { active: false }, 'PATCH');
+  await request('users/' + otherTeam.id, admin, 200, replacement, 'PATCH');
+  await request('users/' + team.id + '/reset-password', admin, 409, {});
 });
 
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {

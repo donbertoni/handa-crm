@@ -49,6 +49,7 @@ const messages = {
   "Lead próprio: Partner (%)": ["Lead propio: Partner (%)", "Partner-sourced lead: Partner (%)"],
   "Lead próprio: Team Lead (%)": ["Lead propio: líder de equipo (%)", "Partner-sourced lead: Team Lead (%)"],
   "Informe o país do Team Lead.": ["Indica el país del líder de equipo.", "Enter the Team Lead’s country."],
+  "Já existe um Team Lead ativo neste país.": ["Ya hay un líder de equipo activo en este país.", "This country already has an active Team Lead."],
   "A divisão da LatAm deve respeitar o pool de 10%.": ["El reparto de LatAm debe respetar el fondo del 10%.", "The LatAm split must stay within the 10% pool."],
   "Configure um gerente ativo para o pool LatAm.": ["Configura un Manager activo para el fondo LatAm.", "Configure an active Manager for the LatAm pool."],
   "Agente / Empresário": ["Agente / Mánager", "Agent / Manager"],
