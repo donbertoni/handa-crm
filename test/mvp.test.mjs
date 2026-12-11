@@ -400,10 +400,10 @@ test('deleting a lead removes cached translations of its fields and cascading ac
 
 test('Strategy, lead notes and free-text ICP reasons use persisted lazy translations', async t => {
   const calls = [];
-  const { db, request, admin, first } = await setup(t, { gemini: { async translate(texts, locale) {
-    calls.push([locale, ...texts]);
+  const { db, request, admin, first } = await setup(t, { gemini: { async translate(items, locale) {
+    calls.push([locale, ...items.map(item => item.text)]);
     if (locale === 'es') throw new Error('Gemini HTTP 429');
-    return texts.map(text => locale === 'pt-BR' ? 'Ideia compartilhada' : 'English: ' + text);
+    return items.map(({ id, text }) => ({ id, translation: locale === 'pt-BR' ? 'Ideia compartilhada' : 'English: ' + text }));
   } } });
   const text = 'Shared idea';
   const reason = 'Audiência em crescimento';
@@ -442,25 +442,32 @@ test('Strategy, lead notes and free-text ICP reasons use persisted lazy translat
   assert.equal(spanish.get(), undefined);
 });
 
-test('a partially invalid Gemini batch caches only valid items and retries only failed items', async t => {
+test('Gemini batches match by ID when middle items are omitted or invalid', async t => {
   const calls = [];
-  const { db, request, first } = await setup(t, { gemini: { async translate(texts) {
-    calls.push(texts);
-    return texts.map(text => text === 'Shared body' && calls.length === 1 ? 'x'.repeat(5001) : 'PT: ' + text);
+  const { db, request, first, admin } = await setup(t, { gemini: { async translate(items) {
+    calls.push(items.map(item => item.text));
+    return items.filter(item => calls.length > 1 || item.text !== 'Shared body')
+      .map(({ id, text }) => ({ id, translation: calls.length === 1 && text === 'Invalid note' ? 'x'.repeat(5001) : 'PT: ' + text }))
+      .reverse();
   } } });
-  await request('strategy', first, 201, { title: 'Shared title', body: 'Shared body', country: 'BR' });
+  const { id } = await request('strategy', first, 201, { title: 'Shared title', body: 'Shared body', country: 'BR' });
+  await request('strategy/' + id, admin, 200, { status: 'approved', note: 'Valid note' }, 'PATCH');
+  db.prepare('UPDATE strategy_ideas SET decision_note = ? WHERE id = ?').run('Invalid note', id);
   await request('strategy', first, 200);
   const entries = db.prepare('SELECT translated FROM content_translations');
   for (let i = 0; i < 20 && !entries.all().some(row => row.translated); i++) await setTimeout(10);
-  assert.deepEqual(entries.all().map(row => row.translated), ['PT: Shared title']);
+  assert.deepEqual(entries.all().map(row => row.translated).sort(), ['PT: Shared title', 'PT: Valid note']);
   const [partial] = await request('strategy', first, 200);
   assert.equal(partial.localized.title, 'PT: Shared title');
   assert.equal(partial.body, 'Shared body');
   assert.equal(partial.localized.body, undefined);
+  assert.equal(partial.localized.latam_note, 'PT: Valid note');
+  assert.equal(partial.localized.decision_note, undefined);
   for (let i = 0; i < 20 && !entries.all().some(row => row.translated === 'PT: Shared body'); i++) await setTimeout(10);
   const [complete] = await request('strategy', first, 200);
   assert.equal(complete.localized.body, 'PT: Shared body');
-  assert.deepEqual(calls, [['Shared title', 'Shared body'], ['Shared body']]);
+  assert.equal(complete.localized.decision_note, 'PT: Invalid note');
+  assert.deepEqual(calls, [['Shared title', 'Shared body', 'Valid note', 'Invalid note'], ['Shared body', 'Invalid note']]);
 });
 
 test('additive Strategy migration preserves four legacy proposals and their decision history', async t => {

@@ -40,14 +40,20 @@ export function contentTranslations(read, write, translateBatch) {
             return rows;
           });
           if (claimed.length) {
-            let translated;
-            try { translated = await translateBatch(claimed.map(row => row.text), locale); }
-            catch { translated = null; }
+            const items = claimed.map(({ hash, text }) => ({ id: hash, text }));
+            const translated = await translateBatch(items, locale).catch(() => null);
+            const values = new Map();
+            if (Array.isArray(translated)) {
+              for (const item of translated) {
+                if (typeof item?.id !== 'string') continue;
+                values.set(item.id, !values.has(item.id) && textValue(item.translation) ? item.translation : null);
+              }
+            }
             await write(async db => {
-              for (const [index, row] of claimed.entries()) {
+              for (const row of claimed) {
                 if (queue.get(row.key) !== row) continue;
-                const value = Array.isArray(translated) ? translated[index] : null;
-                if (textValue(value)) {
+                const value = values.get(row.hash);
+                if (value) {
                   await db.prepare('UPDATE content_translations SET translated = ? WHERE content_hash = ? AND locale = ? AND translated IS NULL')
                     .run(value, row.hash, locale);
                 } else {
