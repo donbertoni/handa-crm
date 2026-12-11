@@ -1,4 +1,4 @@
-import { audienceFields, canReview, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, crmDateMillis, csvText, currentRole, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -6,6 +6,7 @@ const main = q('main');
 const dialog = q('dialog');
 const auth = q('auth');
 const t = (key, values) => translate(locale, key, values);
+const localized = (row, field) => row.localized?.locale === locale ? row.localized[field] ?? row[field] : row[field];
 let locale, number, amountFormat, timestamp;
 const countryName = code => marketCode(code) ? new Intl.DisplayNames([locale], { type: 'region' }).of(marketCode(code)) : code ?? '';
 const countries = (codes = latamMarkets) => codes.map(code => [code, countryName(code)])
@@ -23,6 +24,8 @@ function storedLocale() {
   try { return globalThis.localStorage?.getItem('handa-locale'); } catch { return null; }
 }
 setLocale(storedLocale());
+if (auth.firstElementChild) auth.firstElementChild.textContent = t("Carregando…");
+if (main.firstElementChild) main.firstElementChild.textContent = t("Carregando…");
 const money = value => value == null ? '—' : `<span class="money">US$ ${amountFormat.format(value / 100)}</span>`;
 const dateEntry = value => {
   if (!value) return '';
@@ -88,10 +91,10 @@ const isAdmin = () => state.data.user.role === 'admin';
 const isManager = () => canReview(state.data.user.role);
 const isTeamLead = () => state.data.user.role === 'team_lead';
 const canEdit = lead => state.data.user.role !== 'gestor' && (!isTeamLead() || !lead || lead.rep === state.data.user.id);
-const roleLabel = role => t({ admin: 'Gerente (Admin)', gestor: 'Gestor', partner: 'Partner', team_lead: 'Team Lead do país', manager: 'Manager LatAm' }[role]);
+const roleLabel = role => t({ admin: 'LATAM Manager', gestor: 'Handa Global', partner: 'Partner', team_lead: 'Team Lead do país', manager: 'LATAM Manager' }[currentRole(role)]);
 const managementPages = new Set(['approvals', 'dashboard', 'alerts', 'sdr', 'icp', 'import', 'reports', 'users', 'strategy', 'settings']);
 const title = (tag, name, description, action = '') => `<section class="page-heading"><div><p class="eyebrow"><i></i> ${tag}</p><h1>${name}</h1>
-  ${(managementPages.has(state.page) || isManager() && ['wallet', 'performance'].includes(state.page)) ? `<span class="pill stage-verified">${t("Acesso restrito à gestão")}</span>` : ''}
+  ${(managementPages.has(state.page) && !(state.page === 'strategy' && state.data.user.role === 'partner') || isManager() && ['wallet', 'performance'].includes(state.page)) ? `<span class="pill stage-verified">${t("Acesso restrito à gestão")}</span>` : ''}
   <p class="subtitle">${description}</p></div>${action}</section>`;
 const stat = (label, value, caption, glyph) => `<article class="metric"><div class="metric-top"><span>${label}</span><i>${icon(glyph)}</i></div><strong>${value}</strong><small>${caption}</small></article>`;
 const addLead = () => canEdit() ? `<button class="primary" data-action="new">${icon('plus')} ${t("Cadastrar artista")}</button>` : '';
@@ -124,7 +127,7 @@ function pageGroups() {
     ['Ajuda', [['documents', 'Documentação']]],
     [null, [['settings', 'Configurações']]],
   ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'],
-    ...(isTeamLead() ? [['users', 'Equipe'], ['strategy', 'Estratégia']] : [['performance', 'Performance']]), ['documents', 'Documentação']]]];
+    ...(isTeamLead() ? [['users', 'Equipe']] : [['performance', 'Performance']]), ['strategy', 'Estratégia'], ['documents', 'Documentação']]]];
 }
 
 const pages = () => pageGroups().flatMap(([, tabs]) => tabs);
@@ -267,7 +270,7 @@ function followUps() {
     .sort((a, b) => a.next_contact.localeCompare(b.next_contact) || a.id - b.id);
   return `<section class="panel follow-ups"><div class="panel-heading"><div><h2>${t("Próximos contatos")}</h2><p>${t("Lembretes dos artistas com data agendada, começando pelos atrasados.")}</p></div></div>
     ${contacts.length ? `<ul class="due-list">${contacts.map(lead => `<li><button class="text-button follow-up" data-action="detail" data-id="${lead.id}">${icon('calendar')} <span>
-      <strong>${e(lead.artist || lead.name)}</strong>${lead.contact_note ? `<small>${e(lead.contact_note)}</small>` : ''}</span>
+      <strong>${e(lead.artist || lead.name)}</strong>${lead.contact_note ? `<small>${e(localized(lead, 'contact_note'))}</small>` : ''}</span>
       <b>${date(lead.next_contact)} ${lead.next_contact < today ? `<span class="pill stage-lost">${t("Atrasado")}</span>` : ''}</b>
     </button></li>`).join('')}</ul>` : empty(t("Nenhum próximo contato agendado. Abra um artista e edite a data para criar um lembrete."))}</section>`;
 }
@@ -384,11 +387,14 @@ function wallet() {
 const strategyStatuses = { submitted: 'Enviada', approved: 'Aprovada', rejected: 'Rejeitada' };
 function strategyHistory(review = false) {
   return `<section class="panel document-section"><h2>${t("Propostas de estratégia")}</h2>
-    ${(state.strategyIdeas ?? []).map(idea => `<article class="document-item"><h3>${e(idea.title)} · ${e(countryName(idea.country))}</h3>
-      <p>${t("Enviada")} · ${e(idea.submitted_name)} · ${e(at(idea.submitted_at))}</p>
-      <p>${e(idea.body).replaceAll('\n', '<br>')}</p>
-      ${idea.status !== 'submitted' ? `<p>${t(strategyStatuses[idea.status])} · ${e(idea.decided_name)} · ${e(at(idea.decided_at))}
-        ${idea.decision_note ? ' · ' + e(idea.decision_note) : ''}</p>` : review && isAdmin() ?
+    ${(state.strategyIdeas ?? []).filter(idea => !review || idea.can_decide || idea.status !== 'submitted').map(idea => `<article class="document-item"><h3>${e(localized(idea, 'title'))} · ${e(countryName(idea.country))}</h3>
+      <p>${t("Enviada")} · ${e(idea.submitted_name)} · ${e(roleLabel(idea.submitted_role))} · ${e(at(idea.submitted_at))}</p>
+      <p>${e(localized(idea, 'body')).replaceAll('\n', '<br>')}</p>
+      ${idea.latam_at ? `<p>${t("Aprovada")} · ${e(idea.latam_name)} · ${roleLabel('admin')} · ${e(at(idea.latam_at))}
+        ${idea.latam_note ? ' · ' + e(localized(idea, 'latam_note')) : ''}</p>` : ''}
+      ${idea.status !== 'submitted' ? `<p>${t(strategyStatuses[idea.status])} · ${e(idea.decided_name)} · ${e(roleLabel(idea.decided_role))} · ${e(at(idea.decided_at))}
+        ${idea.decision_note ? ' · ' + e(localized(idea, 'decision_note')) : ''}</p>` : `<p>${e(t("Aguardando {role}", { role: roleLabel(idea.pending_role) }))}</p>`}
+      ${review && idea.can_decide ?
         `<form data-form="strategy-decision" data-id="${e(idea.id)}">
           ${field('note', t("Nota da decisão (opcional)"), '', 'text', 'maxlength="1000"')}
           <div class="lead-actions"><button class="primary" name="status" value="approved">${t("Aprovar")}</button>
@@ -399,7 +405,7 @@ function strategyHistory(review = false) {
 
 function strategy() {
   const markets = isTeamLead() ? state.data.markets.filter(code => code === state.data.user.market) : state.data.markets;
-  return title(t("Gestão"), t("Estratégia"), t("Envie ideias e playbooks para aprovação e acompanhe as decisões.")) +
+  return title(t(state.data.user.role === 'partner' ? "Relacionamento" : "Gestão"), t("Estratégia"), t("Envie ideias e playbooks para aprovação e acompanhe as decisões.")) +
     `<section class="panel document-section"><form data-form="strategy-submit" class="form-grid">
       ${field('title', t("Título"), '', 'text', 'required maxlength="150"')}
       ${select('country', t("País"), countries(markets), state.data.user.market ?? '', 'required')}
@@ -740,7 +746,9 @@ const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
   roster: 'Artistas no catálogo', distribution: 'Mercados de distribuição', latam: 'Mercado na América Latina',
   ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes' };
-const icpReasonText = lead => icpReasons(lead).map(reason => t(icpLabels[reason])).join(' · ');
+const icpReasonLabel = reason => Object.hasOwn(icpLabels, reason) ? t(icpLabels[reason]) : reason;
+const icpReasonText = lead => (lead.localized?.locale === locale ? lead.localized.icp_reasons ?? icpReasons(lead) : icpReasons(lead))
+  .map(icpReasonLabel).join(' · ');
 const icpEvidenceFields = {
   youtubeViews: 'Visualizações no YouTube', spotifyMonthlyListeners: 'Ouvintes mensais no Spotify',
   usListeners: 'Ouvintes nos EUA', usShareBps: 'Parcela do público nos EUA (%)', usPotential: 'Potencial nos EUA',
@@ -941,7 +949,7 @@ function assessmentResult(result, agent = false) {
   const verdict = { high: 'Alta aderência', medium: 'Aderência moderada', low: 'Baixa aderência', insufficient: 'Evidência insuficiente' };
   return `<p><strong>${result.score == null ? '' : result.score + '/100 · '}${t(verdict[result.verdict])}</strong>
     ${result.stale ? `<small> · ${t("Pontuação desatualizada")}</small>` : ''}</p>
-    <p>${result.reasons.map(reason => t(icpLabels[reason])).join(' · ')}</p>
+    <p>${e(result.reasons.map(icpReasonLabel).join(' · '))}</p>
     ${icpEvidenceText(result.evidence, agent).map(line => `<p>${e(line)}</p>`).join('')}`;
 }
 
@@ -1189,7 +1197,7 @@ async function loadUsers() {
 }
 
 function orgChart() {
-  showDialog(t("Organograma"), `<p>${t("Handa Global (Kosi e Matt) → Manager LatAm → Team Leads por país → Partners locais")}</p>
+  showDialog(t("Organograma"), `<p>${t("Handa Global (Kosi e Matt) → LATAM Manager → Team Leads por país → Partners locais")}</p>
     <p>${t("O Team Lead lidera a performance dos Partners do seu país e cria playbooks e estratégias para desenvolver todos.")}</p>
     <p>${t("No Q1, o Partner de melhor desempenho pode evoluir para Team Lead. Liderar o desempenho da equipe e desenvolver os outros faz parte do papel.")}</p>
     <h3>${t("Pool de 10% da LatAm")}</h3>
@@ -1356,6 +1364,24 @@ function artistAgentBlock(id, agent = {}) {
     </dl></section>`;
 }
 
+function activityText(item) {
+  if (item.event === 'signing_rejected') {
+    return t("Assinatura rejeitada: {reason}", { reason: localized(item, 'reason') ?? item.body.replace(/^Assinatura rejeitada: /, '') });
+  }
+  if (['note', 'contact'].includes(item.event) && item.body !== 'Contato realizado.') return localized(item, 'body');
+  if (item.to_stage && (item.event === 'stage' || item.event?.startsWith('bdr_discovery_approved:'))) {
+    const to = t(names[item.to_stage]);
+    if (!item.from_stage) return t("Lead cadastrado · {stage}", { stage: to });
+    const from = t(names[item.from_stage]);
+    const transition = from + ' → ' + to;
+    return item.body.startsWith('Etapa atualizada automaticamente: ')
+      ? t("Etapa atualizada automaticamente: {transition}", { transition })
+      : item.body.includes(' (antes: ') ? t("{from} (antes: {previous}) → {to}", { from, previous: t(item.body.split(' (antes: ')[1].split(') → ')[0]), to }) : transition;
+  }
+  const scheduled = item.body.match(/^Próximo contato agendado para (\d{2})\/(\d{2})\/(\d{4})\.$/);
+  return scheduled ? t("Próximo contato agendado para {date}.", { date: date([scheduled[3], scheduled[2], scheduled[1]].join('-')) }) : t(item.body);
+}
+
 async function showDetail(id) {
   const { lead, activity, can_delete, verification, artist_agent } = await api('leads/' + id);
   const pairs = [[t("Nome completo"), e(lead.name)], [t("Nome artístico"), e(lead.artist)], ['IPI', e(lead.ipi)], [t("Sociedade de gestão coletiva"), e(lead.society)],
@@ -1363,7 +1389,7 @@ async function showDetail(id) {
     [t("País"), e(countryName(lead.country))], [t("Gênero musical"), e(lead.genre)], [t("Representante"), e(repName(lead.rep))],
     [t("Distribuidora"), e(lead.distributor)], [t("Editora / publishing"), e(lead.publisher)], [t("Faixas"), lead.tracks ?? '—'],
     [t("Estimativa da Handa"), money(lead.estimate)], [t("Origem"), e(lead.source)], [t("Cadastrado em"), at(lead.created)],
-    [t("Atualizado em"), at(lead.updated)], [t("Plataformas / links"), linkList(lead.links)], [t("Notas"), e(lead.notes)]];
+    [t("Atualizado em"), at(lead.updated)], [t("Plataformas / links"), linkList(lead.links)], [t("Notas"), e(localized(lead, 'notes'))]];
   if (lead.legacyStage) pairs.push([t("Etapa antes da migração"), e(lead.legacyStage)]);
   if (lead.tier) pairs.push([t("Tier"), tierBadge(lead.tier)]);
   if (lead.business_type) pairs.push([t("Tipo de empresa"), e(t(Object.fromEntries(businessTypes)[lead.business_type]))]);
@@ -1383,7 +1409,7 @@ async function showDetail(id) {
     lead.icp_model ? `<small>${e(lead.icp_model)} · v${e(lead.icp_version)}</small>` : ''].filter(Boolean).join('<br>')]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
-  pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
+  pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(localized(lead, 'contact_note'))]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
     ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit(lead) ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${isTeamLead() ? '' : `<button class="primary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>`}
@@ -1393,7 +1419,7 @@ async function showDetail(id) {
     ${isManager() ? `<button class="secondary" data-action="icp-score" data-id="${id}">${t("Pontuar lead")}</button>` : ''}
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
-  </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: lead.signing_reason }))}</p>` : ''}
+  </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: localized(lead, 'signing_reason') }))}</p>` : ''}
   ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
     <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
   ${isManager() && lead.origin === 'handa' ? `<form data-form="handa-route" data-id="${id}" class="form-grid">
@@ -1414,7 +1440,7 @@ async function showDetail(id) {
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit(lead) ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
     <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
-  </form>` : ''}<ul>${activity.map(item => `<li><b>${e(item.authorName)}</b><small>${at(item.at)}</small><p>${e(t(item.body))}</p></li>`).join('')}</ul></section>`);
+  </form>` : ''}<ul>${activity.map(item => `<li><b>${e(item.authorName)}</b><small>${at(item.at)}</small><p>${e(activityText(item))}</p></li>`).join('')}</ul></section>`);
 }
 
 let toastTimer;
@@ -1465,7 +1491,17 @@ document.addEventListener('change', async event => {
     try {
       if (state.data || state.authUser) await api('locale', 'PATCH', { locale: target.value });
       setLocale(target.value);
-      if (state.data) render();
+      if (state.data) {
+        render();
+        if (['strategy', 'approvals'].includes(state.page)) {
+          const selected = locale;
+          const ideas = await api('strategy');
+          if (locale === selected && ['strategy', 'approvals'].includes(state.page)) {
+            state.strategyIdeas = ideas;
+            render();
+          }
+        }
+      }
       else showAuth(state.authUser);
       document.querySelector?.('[data-locale]')?.focus();
     } catch (error) {

@@ -18,6 +18,7 @@ import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/seg
 import { createSdr } from './src/sdr.mjs';
 import { latamDefaults, latamSplit, validLatamRates } from './src/commissions.mjs';
 import { strategyRoute } from './src/strategy.mjs';
+import { contentTranslations } from './src/content-translations.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './src/artist-agent.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
@@ -167,7 +168,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return strategyRoute(db, user, method, path, input, await enabledMarkets(db));
   }
   if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !agentWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
-    throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
+    throw new HttpError(403, 'A Handa Global só pode revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
     const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
@@ -920,6 +921,7 @@ export function createApp(store, {
   }
   const encryption = firefliesEncryption(firefliesKey);
   const write = fn => withDatabase(db => transaction(db, () => fn(db)), true);
+  const translations = contentTranslations(withDatabase, write, gemini?.translate);
   const cleanup = createCleanup({ write, fireflies, encryption });
   const runCleanup = () => void cleanup().catch(error => console.error('Falha interna: Fireflies cleanup:', error.code ?? error.name));
   async function saveMeeting(user, id, input) {
@@ -1334,7 +1336,9 @@ export function createApp(store, {
           locale = session.user.locale ?? locale;
           if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
           if (operation) operation = 'GET /api/icp: status';
-          return send(...await icpRoute(session.user, method, path, input));
+          const result = await icpRoute(session.user, method, path, input);
+          if (method === 'GET') await translations.localize(path, result[1], locale).catch(() => {});
+          return send(...result);
         }
         if (path.startsWith('/api/sdr/')) {
           const session = await withDatabase(db => readSession(db, req));
@@ -1369,9 +1373,11 @@ export function createApp(store, {
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
           const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification });
+          if (method !== 'GET') await translations.remember(db, path, input, locale);
           return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));
         if (result[1]?.duplicate instanceof HttpError) throw result[1].duplicate;
+        if (method === 'GET') await translations.localize(path, result[1], locale).catch(() => {});
         queueScores(scoreIds);
         return send(...result);
       }

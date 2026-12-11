@@ -9,7 +9,8 @@ import { meetingSchema } from './meetings.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
 import { sdrSchema } from './sdr.mjs';
-import { strategySchema } from './strategy.mjs';
+import { backfillStrategy, strategyColumns, strategySchema } from './strategy.mjs';
+import { contentTranslationSchema } from './content-translations.mjs';
 import { backfillCommissionRoles } from './commissions.mjs';
 
 const legacyLabels = {
@@ -89,6 +90,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     }
     db.exec(meetingSchema);
     db.exec(strategySchema);
+    db.exec(contentTranslationSchema);
     if (!db.prepare('PRAGMA table_info(document_versions)').all().some(column => column.name === 'activated_at')) {
       db.exec('ALTER TABLE document_versions ADD COLUMN activated_at TEXT');
     }
@@ -96,6 +98,11 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
       db.exec('ALTER TABLE onboarding_invites ADD COLUMN gov_pdf TEXT');
     }
     migrateUsers(db);
+    const existingStrategy = new Set(db.prepare('PRAGMA table_info(strategy_ideas)').all().map(row => row.name));
+    for (const [name, type] of Object.entries(strategyColumns)) {
+      if (!existingStrategy.has(name)) db.exec(`ALTER TABLE strategy_ideas ADD COLUMN ${name} ${type}`);
+    }
+    db.exec(backfillStrategy);
     migrateLeads(db);
     const settingsColumns = new Set(db.prepare('PRAGMA table_info(settings)').all().map(column => column.name));
     if (!settingsColumns.has('handa_fee_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_fee_pct INTEGER NOT NULL DEFAULT 2000');

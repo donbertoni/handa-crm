@@ -8,6 +8,7 @@ import { currentRole, enrichmentFields, spreadsheetRankFromNotes } from '../src/
 import { icpLeadTypes } from '../src/icp.mjs';
 import { segmentFields, splitFields } from '../src/segments.mjs';
 import { sdrTables } from '../src/sdr.mjs';
+import { backfillStrategy, strategyColumns } from '../src/strategy.mjs';
 import { backfillCommissionRoles } from '../src/commissions.mjs';
 
 export const tables = {
@@ -18,7 +19,8 @@ export const tables = {
     'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin',
     ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields), 'handa_route', 'artist_agent', 'commission_role'],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
-  strategy_ideas: ['id', 'title', 'country', 'body', 'submitted_by', 'submitted_at', 'status', 'decided_by', 'decided_at', 'decision_note'],
+  strategy_ideas: ['id', 'title', 'country', 'body', 'submitted_by', 'submitted_at', 'status', 'decided_by', 'decided_at', 'decision_note', ...Object.keys(strategyColumns)],
+  content_translations: ['content_hash', 'locale', 'translated'],
   recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct', 'latam_split'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
   document_versions: ['id', 'kind', 'label', 'pdf', 'sha256', 'created_at', 'created_by', 'activated_at'],
@@ -42,13 +44,15 @@ export const tables = {
   bdr_discovery_pending: ['country', 'identity', 'payload', 'evidence', 'created'],
 };
 
-const nonSerialTables = [...Object.keys(sdrTables), 'strategy_ideas', 'prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
+const nonSerialTables = [...Object.keys(sdrTables), 'strategy_ideas', 'content_translations', 'prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
   'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats', 'bdr_discovery_config', 'agent_daily_goals', 'bdr_discovery_runs', 'bdr_discovery_pending'];
 const snapshotOrder = { agent_sources: 'source', verification_jobs: 'kind, target, source', bdr_chats: 'owner',
+  content_translations: 'content_hash, locale',
   bdr_discovery_pending: 'country, identity', sdr_drafts: 'parent IS NOT NULL, created_at, id', sdr_contact_checks: 'lead, day' };
 const optionalTables = new Set(['icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions', ...nonSerialTables]);
 const addedFields = new Set(['locale', 'market', 'spreadsheet_rank', ...tables.leads.slice(26), ...tables.activity.slice(5)]);
 const optionalFields = new Map([
+  ...Object.keys(strategyColumns).map(field => ['strategy_ideas.' + field, null]),
   ['agent_sources.chat_used', 0], ['agent_sources.discovery_used', 0], ['bdr_chats.quota_day', null], ['bdr_chats.quota_used', 0],
   ['bdr_discovery_runs.explanation_pending', 0], ['bdr_discovery_runs.retry_count', 0],
   ['settings.enabled_markets', null],
@@ -125,6 +129,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
       }
     }
     await client.query(backfillCommissionRoles);
+    await client.query(backfillStrategy);
     await db.prepare("INSERT INTO imports (name, fingerprint) VALUES ('initial-snapshot', ?)").run(fingerprint);
     return Object.fromEntries(Object.keys(tables)
       .filter(table => !nonSerialTables.includes(table) || rowsFor(table).length)
