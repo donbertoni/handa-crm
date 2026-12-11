@@ -33,6 +33,7 @@ export function contentTranslations(read, write, translateBatch) {
           const claimed = await write(async db => {
             const rows = [];
             for (const row of batch) {
+              if (!queue.has(row.key)) continue;
               if (await db.prepare(`INSERT INTO content_translations (content_hash, locale) VALUES (?, ?)
                 ON CONFLICT (content_hash, locale) DO NOTHING RETURNING content_hash`).get(row.hash, locale)) rows.push(row);
             }
@@ -85,6 +86,12 @@ export function contentTranslations(read, write, translateBatch) {
     return [];
   }
   return {
+    async purge(db, path, data) {
+      const hashes = new Set(fields(path, data).flatMap(([row, keys]) =>
+        keys.filter(key => textValue(row[key])).map(key => hash(row[key]))));
+      for (const [key, row] of queue) if (hashes.has(row.hash)) queue.delete(key);
+      for (const digest of hashes) await db.prepare('DELETE FROM content_translations WHERE content_hash = ?').run(digest);
+    },
     async localize(path, data, locale) {
       if (!translateBatch) return;
       const rows = fields(path, data);

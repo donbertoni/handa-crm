@@ -147,7 +147,7 @@ async function seedIcpFromSnapshot(db, id, snapshot, model = null) {
   return true;
 }
 
-async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, discoveryId, verificationAgent } = {}) {
+async function api(db, user, method, path, input, locale, { validateOnly = false, scoreIds, bdr = false, discoveryId, verificationAgent, translations } = {}) {
   const dollars = value => {
     if (typeof value !== 'string') return value;
     try { return parseUSD(value, locale); } catch (error) { bad(error.message); }
@@ -810,10 +810,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (await db.prepare('SELECT 1 FROM sdr_drafts WHERE lead = ?').get(old.id)) {
       throw new HttpError(409, 'Este lead tem histórico SDR e não pode ser excluído.');
     }
-    await db.prepare("DELETE FROM verification_jobs WHERE kind = 'lead' AND target = ?").run(String(old.id));
-    await db.prepare("DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?").run(String(old.id));
-    await db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
-    return { id: old.id };
+    return transaction(db, async () => {
+      const activity = await db.prepare('SELECT body, event FROM activity WHERE lead = ?').all(old.id);
+      await translations.purge(db, path, { lead: old, activity });
+      await db.prepare("DELETE FROM verification_jobs WHERE kind = 'lead' AND target = ?").run(String(old.id));
+      await db.prepare("DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?").run(String(old.id));
+      await db.prepare('DELETE FROM leads WHERE id = ?').run(old.id);
+      return { id: old.id };
+    });
   }
 
   const recoveryMatch = path.match(/^\/api\/recoveries\/([1-9]\d*)$/);
@@ -1372,7 +1376,7 @@ export function createApp(store, {
             const manage = async () => manageUsers(db, user, method, path, input, await enabledMarkets(db));
             return [path === '/api/users' && method === 'POST' ? 201 : 200, method === 'GET' ? await manage() : await transaction(db, manage)];
           }
-          const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification });
+          const data = await api(db, user, method, path, input, locale, { scoreIds, verificationAgent: verification, translations });
           if (method !== 'GET') await translations.remember(db, path, input, locale);
           return [method === 'POST' ? 201 : 200, data];
         }, ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method));

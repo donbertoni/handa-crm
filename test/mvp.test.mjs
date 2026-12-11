@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -379,6 +380,22 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   await request('users/' + team.id, admin, 200, { active: false }, 'PATCH');
   await request('users/' + otherTeam.id, admin, 200, replacement, 'PATCH');
   await request('users/' + team.id + '/reset-password', admin, 409, {});
+});
+
+test('deleting a lead removes cached translations of its fields and cascading activities', async t => {
+  const { db, request, admin } = await setup(t);
+  const { id } = await request('leads', admin, 201, { name: 'Deleted fixture', rep: 3, notes: 'Lead note', contact_note: 'Follow up note' });
+  await request('leads/' + id + '/activity', admin, 201, { note: 'Activity note' });
+  db.prepare('UPDATE leads SET signing_reason = ?, icp_reasons = ? WHERE id = ?')
+    .run('Decision note', JSON.stringify(['ICP reason']), id);
+  db.prepare("INSERT INTO activity (lead, author, event, body) VALUES (?, 1, 'signing_rejected', ?)").run(id, 'Assinatura rejeitada: Historical note');
+  const insert = db.prepare('INSERT INTO content_translations VALUES (?, ?, ?)');
+  for (const text of ['Lead note', 'Follow up note', 'Activity note', 'Decision note', 'Historical note', 'ICP reason', 'Unrelated']) {
+    for (const locale of ['en', 'es', 'pt-BR']) insert.run(createHash('sha256').update(text).digest('hex'), locale, text);
+  }
+  await request('leads/' + id, admin, 200, undefined, 'DELETE');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity WHERE lead = ?').get(id).n, 0);
+  assert.deepEqual(db.prepare('SELECT translated FROM content_translations').all().map(row => row.translated), Array(3).fill('Unrelated'));
 });
 
 test('Strategy, lead notes and free-text ICP reasons use persisted lazy translations', async t => {
