@@ -363,7 +363,9 @@ function wallet() {
     admin ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : manager ? t("Acompanhe os recebimentos e repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
     admin ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
       ${recoveryHint ? `<p id="recovery-entry-hint">${e(recoveryHint)}</p>` : ''}</div>` : '') +
-    `<aside class="commission-note">${icon('wallet')} <div><p><strong>${t("Como sua comissão funciona")}</strong> ${e(commissionNote)}</p></div></aside>` +
+    `<aside class="commission-note">${icon('wallet')} <div><p><strong>${t("Perfil")}:</strong> ${e(roleLabel(state.data.user.role))}</p>
+      <p><strong>${t("Remuneração padrão")}:</strong> ${e(rolePay(state.data.user.role))}</p>
+      <p><strong>${t("Como sua comissão funciona")}</strong> ${e(commissionNote)}</p></div></aside>` +
     (state.data.signedContracts?.length ? `<section class="panel signed-contracts"><div class="panel-heading"><h2>${t("Contratos assinados")}</h2></div>
       <ul class="due-list">${state.data.signedContracts.map(contract => `<li><span><strong>${e(contract.artist)}</strong><small>${signedLabel(state.data.user.name)}</small></span>
       ${contract.signed_at ? `<time>${date(contract.signed_at.slice(0, 10))}</time>` : ''}</li>`).join('')}</ul></section>` : '') +
@@ -1218,7 +1220,8 @@ function users() {
     `<div class="lead-actions"><button class="secondary" data-action="org-chart">${t("Organograma")}</button>
     ${isAdmin() ? `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>` : ''}</div>`) +
     `<section class="panel"><div class="table-wrap"><table class="users-table" role="table"><thead><tr><th>${t("Nome")}</th><th>${t("E-mail")}</th><th>${t("Perfil")}</th><th>${t("Acesso")}</th><th>${t("Ações")}</th></tr></thead>
-    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}${user.market ? ' · ' + e(countryName(user.market)) : ''}</td>
+    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}${user.market ? ' · ' + e(countryName(user.market)) : ''}
+      <small>${t("Remuneração padrão")}: ${e(rolePay(user.role))}</small></td>
     <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>
       <div class="user-actions">${isManager() && (isAdmin() || user.role !== 'team_lead') ? `<button class="secondary" data-action="edit-user" data-id="${user.id}">${user.id === state.data.user.id ? t("Editar minha conta") : t("Editar perfil")}</button>` : ''}
         ${isAdmin() && user.id !== state.data.user.id ? `<button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
@@ -1302,8 +1305,7 @@ function leadForm(lead = {}) {
     ${field('catalog_release_count', t("Lançamentos no catálogo"), lead.catalog_release_count, 'number', 'min="0" max="1000000" step="1"')}
     ${amountField('estimate', t("Estimativa da Handa (US$)"), lead.estimate)}
     ${field('source', t("Origem do lead"), lead.source, 'text', 'maxlength="250"')}
-    ${isAdmin() ? select('origin', t("Origem para comissão"), originOptions(), lead.origin ?? 'handa') : ''}
-    ${canMove(lead) ? select('stage', t("Etapa"), stageOptions(lead), lead.stage || 'prospecting') : ''}
+    ${canMove(lead) ? select('stage', t("Etapa"), stageOptions(lead), lead.stage || 'prospecting', `data-current-stage="${e(lead.stage || 'prospecting')}"`) : ''}
     ${select('tier', t("Tier"), [['', t("Não classificado")], ...tiers], lead.tier ?? '')}
     ${dateField('next_contact', t("Próximo contato"), lead.next_contact)}
     ${textarea('contact_note', t("Nota do próximo contato"), lead.contact_note, 5000)}
@@ -1354,12 +1356,15 @@ const artistAgentFields = [['name', 'Nome profissional', 'text'], ['agency', 'Ag
 
 function artistAgentBlock(id, agent = {}) {
   const title = t("Agente / Empresário");
+  const missing = !artistAgentFields.some(([key]) => agent[key])
+    ? `<p>${t("Nenhum contato de agente ou empresário cadastrado.")}</p>` : '';
   if (isManager()) return `<section class="document-item"><h3>${title}</h3>
+    ${missing}
     <form data-form="artist-agent" data-id="${id}" class="form-grid">
       ${artistAgentFields.map(([key, label, type]) => field(key, t(label), agent[key], type, key === 'source' ? 'maxlength="2000"' : 'maxlength="250"')).join('')}
       <button class="secondary">${t("Salvar contato do agente")}</button>${sdrError}
     </form></section>`;
-  return `<section class="document-item"><h3>${title}</h3><dl class="details">
+  return `<section class="document-item"><h3>${title}</h3>${missing}<dl class="details">
     ${artistAgentFields.map(([key, label]) => `<div><dt>${t(label)}</dt><dd>${(key === 'source' ? linkList(agent[key]) : e(agent[key])) || '—'}</dd></div>`).join('')}
     </dl></section>`;
 }
@@ -1382,6 +1387,76 @@ function activityText(item) {
   return scheduled ? t("Próximo contato agendado para {date}.", { date: date([scheduled[3], scheduled[2], scheduled[1]].join('-')) }) : t(item.body);
 }
 
+const percent = rate => number.format(rate / 100) + '%';
+
+function rolePay(role) {
+  if (role === 'gestor') return t("Sem cota no pool LatAm padrão.");
+  const rates = state.data.latam_rates;
+  if (!rates) return t("A remuneração depende da divisão definida na assinatura do contrato.");
+  if (role === 'partner') return t("Fechamento CRM: {crm} · Lead próprio: {sourced}",
+    { crm: percent(rates.crm_partner), sourced: percent(rates.sourced_partner) });
+  if (role === 'team_lead') return t("Fechamento próprio: {close} · Cota em fechamentos por Partners: {crm} (CRM) / {sourced} (lead próprio)",
+    { close: percent(rates.team_close), crm: percent(rates.crm_team_override), sourced: percent(rates.sourced_team_override) });
+  return t("Fechamento direto: {direct} · Fechamento por Team Lead: {team} · Fechamento por Partner: {crm} (CRM) / {sourced} (lead próprio)",
+    { direct: percent(1000), team: percent(1000 - rates.team_close),
+      crm: [1000 - rates.crm_partner - rates.crm_team_override, 1000 - rates.crm_partner].map(percent).join('–'),
+      sourced: [1000 - rates.sourced_partner - rates.sourced_team_override, 1000 - rates.sourced_partner].map(percent).join('–') });
+}
+
+const signingTermsSelector = '[data-signing-terms]';
+const signingTermForms = ['origin', 'handa-route', 'deal-split'];
+let signingWritePending = false;
+
+const signingTermPath = key => key === 'deal-split' ? 'split' : key;
+const signingTermPayload = (key, data) => key === 'handa-route' ?
+  { route: data.route, partner: Number(data.partner) || null } :
+  key === 'deal-split' ? Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
+    .map(field => [field, data[field] === '' ? null : Math.round(Number(data[field]) * 100)])) : data;
+const signingDrafts = () => [...dialog.querySelectorAll(signingTermsSelector)].map(form => {
+  const values = Object.fromEntries(new FormData(form));
+  const saved = JSON.parse(form.dataset.signingTerms);
+  const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== saved[key]));
+  return { form, key: form.dataset.form, values, changed };
+});
+
+async function showSigning(id, mode = 'review', stage = '', drafts = {}) {
+  const terms = await api('leads/' + id + '/signing');
+  const params = `data-id="${e(id)}" data-mode="${e(mode)}" data-stage="${e(stage)}"`;
+  const saved = values => `data-signing-terms="${e(JSON.stringify(values))}"`;
+  const eligible = isManager() ? state.data.reps.filter(row => row.active) : [];
+  const partner = eligible.some(row => row.id === terms.rep) ? String(terms.rep) : '';
+  const fee = terms.deal_fee_pct == null ? '' : String(terms.deal_fee_pct / 100);
+  const share = terms.deal_partner_pct == null ? '' : String(terms.deal_partner_pct / 100);
+  const confirm = mode === 'move' ? t("Confirmar etapa") : mode === 'approve' ? t("Aprovar assinatura") :
+    mode === 'request' ? t("Enviar para assinatura") : null;
+  showDialog(mode === 'correct' ? t("Corrigir comissão") : t("Remuneração na assinatura"), `<div class="form-content">
+    <h3>${e(terms.artist)}</h3>
+    <p>${t("Percentuais sobre os royalties recuperados. Recebimentos anteriores não mudam.")}</p>
+    ${terms.fee == null ? '' : `<p>${t("Taxa da Handa (%)")} · ${percent(terms.fee)}</p>`}
+    ${terms.split.length ? `<ul>${terms.split.map(slice =>
+      `<li>${e(roleLabel(slice.role))}${slice.user == null ? '' : ' · ' + e(repName(slice.user))} · ${percent(slice.rate)}</li>`).join('')}</ul>` :
+      `<p>${t("Nenhuma comissão para o seu perfil neste contrato.")}</p>`}
+    ${isManager() && terms.origin === 'handa' ? `<form data-form="handa-route" ${params} ${saved({ route: terms.handa_route ?? '', partner })} class="form-grid">
+      ${select('route', t("Canal Handa"), [...(!terms.handa_route ? [['', t("Taxa padrão anterior")]] : []),
+        ['direct', t("Handa direto (0% Partner)")], ['handoff', t("Encaminhar ao Partner")]], terms.handa_route ?? '', 'required')}
+      ${select('partner', t("Responsável"), [['', t("Selecione")], ...eligible.map(row => [row.id, row.name])], terms.rep)}
+      <button class="secondary">${t("Salvar canal Handa")}</button>${sdrError}</form>` : ''}
+    ${isManager() ? `<form data-form="origin" ${params} ${saved({ origin: terms.origin })} class="form-grid">${select('origin', t("Origem para comissão"), originOptions(), terms.origin)}
+      <button class="secondary">${t("Salvar origem")}</button>${sdrError}</form>` : ''}
+    ${isManager() && terms.segment === 'b2b' ? `<form data-form="deal-split" ${params} ${saved({ deal_fee_pct: fee, deal_partner_pct: share })} class="form-grid">
+      ${field('deal_fee_pct', t("Taxa da Handa (%)"), fee, 'number', 'min="0" max="100" step="0.01"')}
+      ${field('deal_partner_pct', t("Comissão do Partner (%)"), share, 'number', 'min="0" max="100" step="0.01"')}
+      <p>${t("Em branco usa a taxa padrão. Só vale para novos recebimentos.")}</p>
+      <button class="secondary">${t("Aprovar divisão comercial")}</button>${sdrError}</form>` : ''}
+    </div>${confirm ? `<form data-form="signing-confirm" ${params}>${actions(confirm)}</form>` : ''}`);
+  for (const form of dialog.querySelectorAll(signingTermsSelector)) {
+    for (const [name, value] of Object.entries(drafts[form.dataset.form] ?? {})) {
+      const control = form.elements.namedItem(name);
+      if (control) control.value = value;
+    }
+  }
+}
+
 async function showDetail(id) {
   const { lead, activity, can_delete, verification, artist_agent } = await api('leads/' + id);
   const pairs = [[t("Nome completo"), e(lead.name)], [t("Nome artístico"), e(lead.artist)], ['IPI', e(lead.ipi)], [t("Sociedade de gestão coletiva"), e(lead.society)],
@@ -1395,8 +1470,6 @@ async function showDetail(id) {
   if (lead.business_type) pairs.push([t("Tipo de empresa"), e(t(Object.fromEntries(businessTypes)[lead.business_type]))]);
   if (lead.publisher_profile) pairs.push([t("Perfil editorial"), e(t(publisherProfiles[lead.publisher_profile]))]);
   if (lead.global_subpublishing) pairs.push([t("Subedição global"), e(t(subpublishingStatuses[lead.global_subpublishing]))]);
-  if (lead.partner_commission_pct != null) pairs.push([t("Comissão do Partner (%)"), number.format(lead.partner_commission_pct / 100) + '%']);
-  if (lead.origin) pairs.push([t("Origem para comissão"), e(Object.fromEntries(originOptions())[lead.origin])]);
   for (const [key, label] of socialFields) if (lead[key]) pairs.push([t(label), linkList(lead[key])]);
   for (const [key, label] of audienceFields) if (lead[key] != null) {
     pairs.push([t(label), number.format(key === 'us_share_bps' ? lead[key] / 100 : lead[key]) + (key === 'us_share_bps' ? '%' : '')]);
@@ -1408,32 +1481,21 @@ async function showDetail(id) {
   pairs.push([t("Pontuação ICP"), [icpBadge(lead), e(icpReasonText(lead)), ...evidence.map(e),
     lead.icp_model ? `<small>${e(lead.icp_model)} · v${e(lead.icp_version)}</small>` : ''].filter(Boolean).join('<br>')]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
-  if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(localized(lead, 'contact_note'))]);
-  showDialog(lead.artist || lead.name, `<div class="detail-actions">
+  showDialog(lead.artist || lead.name, `${lead.segment === 'b2c' ? artistAgentBlock(id, artist_agent ?? {}) : ''}<div class="detail-actions">
     ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit(lead) ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${isTeamLead() ? '' : `<button class="primary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>`}
     ${signingButton(lead)}
+    ${isManager() && lead.stage === 'splits_confirmed' ? `<button class="secondary" data-action="${lead.signing_status === 'pending' ? 'approve-signing' : 'review-signing'}" data-id="${id}">${t("Remuneração na assinatura")}</button>` : ''}
     <button class="secondary" data-action="meetings" data-id="${id}">${t("Reuniões")}</button>
     ${lead.icp_reasons ? `<button class="secondary" data-action="icp-explain" data-id="${id}">${t("Explicar esta nota")}</button>` : ''}
     ${isManager() ? `<button class="secondary" data-action="icp-score" data-id="${id}">${t("Pontuar lead")}</button>` : ''}
     ${isAdmin() && hasSignedContract(lead.stage) ? `<button class="primary" data-action="recovery" data-lead="${id}">${icon('plus')} ${t("Registrar recebimento")}</button>` : ''}
     ${can_delete ? `<button class="danger" data-action="delete" data-id="${id}">${t("Excluir lead")}</button>` : ''}
   </div>${lead.signing_status === 'rejected' ? `<p class="form-error">${e(t("Assinatura rejeitada: {reason}", { reason: localized(lead, 'signing_reason') }))}</p>` : ''}
-  ${isManager() && !isAdmin() ? `<form data-form="origin" data-id="${id}">${select('origin', t("Origem para comissão"), originOptions(), lead.origin)}
-    <button class="secondary">${t("Salvar origem")}</button><p class="form-error" role="alert"></p></form>` : ''}
-  ${isManager() && lead.origin === 'handa' ? `<form data-form="handa-route" data-id="${id}" class="form-grid">
-    ${select('route', t("Canal Handa"), [...(!lead.handa_route ? [['', t("Taxa padrão anterior")]] : []),
-      ['direct', t("Handa direto (0% Partner)")], ['handoff', t("Encaminhar ao Partner")]], lead.handa_route ?? '', 'required')}
-    ${select('partner', t("Partner"), [['', t("Selecione")], ...state.data.reps.map(row => [row.id, row.name])], lead.rep)}
-    <button class="secondary">${t("Salvar canal Handa")}</button>${sdrError}</form>` : ''}
-  ${isManager() && lead.segment === 'b2b' ? `<form data-form="deal-split" data-id="${id}" class="form-grid">
-    ${field('deal_fee_pct', t("Taxa da Handa (%)"), lead.deal_fee_pct == null ? '' : lead.deal_fee_pct / 100, 'number', 'min="0" max="100" step="0.01"')}
-    ${field('deal_partner_pct', t("Comissão do Partner (%)"), lead.deal_partner_pct == null ? '' : lead.deal_partner_pct / 100, 'number', 'min="0" max="100" step="0.01"')}
-    <p>${t("Em branco usa a taxa padrão. Só vale para novos recebimentos.")}</p>
-    <button class="secondary">${t("Aprovar divisão comercial")}</button><p class="form-error" role="alert"></p></form>` : ''}
   <dl class="details">${pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${value === '' ? '—' : value}</dd></div>`).join('')}</dl>
-  ${lead.segment === 'b2c' ? artistAgentBlock(id, artist_agent ?? {}) : ''}
+  ${isManager() && hasSignedContract(lead.stage) ? `<section class="document-item"><h3>${t("Contrato assinado")}</h3>
+    <button class="secondary" data-action="correct-signing" data-id="${id}">${t("Corrigir comissão")}</button></section>` : ''}
   ${prospectAssessment(lead)}
   ${verificationView(verification, true)}
   ${royaltySignals(lead, verification)}
@@ -1518,11 +1580,17 @@ document.addEventListener('change', async event => {
   } else if (target.dataset.move && target.value) {
     target.disabled = true;
     try {
-      await api('leads/' + target.dataset.move, 'PATCH', { stage: target.value });
-      await refresh();
-      toast(t("Etapa atualizada."));
+      const lead = state.data.leads.find(lead => lead.id === Number(target.dataset.move));
+      if (!hasSignedContract(lead?.stage) && hasSignedContract(target.value)) {
+        await showSigning(target.dataset.move, 'move', target.value);
+      } else {
+        await api('leads/' + target.dataset.move, 'PATCH', { stage: target.value });
+        await refresh();
+        toast(t("Etapa atualizada."));
+      }
     } catch (error) {
       toast(error.message);
+    } finally {
       target.value = '';
       target.disabled = false;
     }
@@ -1760,13 +1828,8 @@ document.addEventListener('click', async event => {
       ]);
       downloadCsv(`handa-${id}.csv`, [[...(aggregate ? [t("Segmento")] : []), ...columns.map(([, label]) => t(label))], ...rows]);
     }
-    if (action === 'request-signing' || action === 'approve-signing') {
-      button.disabled = true;
-      try {
-        await api('leads/' + id + '/signing', 'POST', { decision: action === 'request-signing' ? 'request' : 'approve' });
-        await refresh();
-        if (dialog.open) await showDetail(id);
-      } finally { button.disabled = false; }
+    if (['request-signing', 'approve-signing', 'review-signing'].includes(action) || (action === 'correct-signing' && isManager())) {
+      await showSigning(id, action.replace('-signing', ''));
     }
     if (action === 'reject-signing') {
       showDialog(t("Rejeitar assinatura"), `<form class="dialog-form" data-form="reject-signing" data-id="${id}">
@@ -1796,17 +1859,46 @@ document.addEventListener('submit', async event => {
   const form = event.target.closest('[data-form]');
   if (!form) return;
   event.preventDefault();
+  const { form: key, id } = form.dataset;
+  const signingWrite = key === 'signing-confirm' || signingTermForms.includes(key);
+  if (signingWrite && signingWritePending) return;
   const errorBox = form.querySelector('.form-error');
   const button = form.querySelector('button:not([type="button"])');
   button.disabled = true;
   errorBox.textContent = '';
   const data = Object.fromEntries(new FormData(form));
-  const { form: key, id } = form.dataset;
+  if (signingWrite) signingWritePending = true;
   try {
-    if (key === 'handa-route') {
-      await api('leads/' + id + '/handa-route', 'PATCH', { route: data.route, partner: Number(data.partner) || null });
+    if (signingTermForms.includes(key)) {
+      if (!form.reportValidity()) return;
+      const incomplete = [...dialog.querySelectorAll('[data-signing-terms] input[type="number"]:invalid')]
+        .find(control => control.validity.badInput);
+      if (incomplete) {
+        incomplete.reportValidity();
+        return;
+      }
+      const drafts = Object.fromEntries(signingDrafts().filter(draft => draft.key !== key).map(draft => [draft.key, draft.changed]));
+      await api('leads/' + id + '/' + signingTermPath(key), 'PATCH', signingTermPayload(key, data));
       await refresh();
-      await showDetail(id);
+      await showSigning(id, form.dataset.mode, form.dataset.stage, drafts);
+      return;
+    }
+    if (key === 'signing-confirm') {
+      const { mode, stage } = form.dataset;
+      const edits = isManager() ? signingDrafts().filter(({ form, changed }) =>
+        Object.keys(changed).length || form.querySelector('input:invalid')) : [];
+      if (edits.some(({ form }) => !form.reportValidity())) return;
+      const terms = Object.fromEntries(edits.map(({ key, values }) => [signingTermPath(key), signingTermPayload(key, values)]));
+      const hasEdits = edits.length > 0;
+      if (mode === 'move') {
+        if (hasEdits) await api('leads/' + id + '/signing', 'PATCH', terms);
+        await api('leads/' + id, 'PATCH', { stage });
+      } else {
+        await api('leads/' + id + '/signing', 'POST', { decision: mode, ...(hasEdits ? { terms } : {}) });
+      }
+      dialog.close();
+      await refresh();
+      toast(t(mode === 'move' ? "Etapa atualizada." : mode === 'approve' ? "Assinatura aprovada." : "Contrato enviado para assinatura."));
       return;
     }
     if (key === 'sdr-settings') {
@@ -2018,16 +2110,25 @@ document.addEventListener('submit', async event => {
       if (form.elements.catalog_start_year?.validity.badInput) throw new Error(t("Informe um valor de público válido."));
       if ('catalog_start_year' in data) data.catalog_start_year = data.catalog_start_year === '' ? null : Number(data.catalog_start_year);
       if ('rep' in data) data.rep = Number(data.rep);
+      const currentStage = form.elements.stage?.dataset?.currentStage;
+      const signingStage = currentStage && !hasSignedContract(currentStage) && hasSignedContract(data.stage) ? data.stage : null;
+      if (signingStage) delete data.stage;
       const save = payload => api(id ? 'leads/' + id : 'leads', id ? 'PATCH' : 'POST', payload);
+      let saved;
       try {
-        await save(data);
+        saved = await save(data);
       } catch (error) {
         if (!error.existing) throw error;
         if (!confirm(t("Já existe um artista parecido: {name}. Salvar mesmo assim?", { name: error.existing.name }))) return;
-        await save({ ...data, force: true });
+        saved = await save({ ...data, force: true });
       }
       if (state.bdrChat?.result?.evaluationId === data.evaluationId && data.evaluationId) {
         state.bdrChat.result.created = true;
+      }
+      if (signingStage) {
+        await refresh();
+        await showSigning(id || saved.id, 'move', signingStage);
+        return;
       }
       dialog.close();
     }
@@ -2097,20 +2198,6 @@ document.addEventListener('submit', async event => {
       await showDetail(id);
       return;
     }
-    if (key === 'origin') {
-      await api('leads/' + id + '/origin', 'PATCH', data);
-      await refresh();
-      await showDetail(id);
-      return;
-    }
-    if (key === 'deal-split') {
-      if (!form.reportValidity()) return;
-      await api('leads/' + id + '/split', 'PATCH', Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
-        .map(key => [key, data[key] === '' ? null : Math.round(Number(data[key]) * 100)])));
-      await refresh();
-      await showDetail(id);
-      return;
-    }
     await refresh();
     toast(({ lead: t("Lead salvo."), note: t("Nota adicionada."), recovery: t("Recebimento salvo."), settings: t("Configuração salva."),
       'reject-signing': t("Assinatura rejeitada.") })[key]);
@@ -2119,6 +2206,7 @@ document.addEventListener('submit', async event => {
     else toast(t(error.message));
   } finally {
     button.disabled = false;
+    if (signingWrite) signingWritePending = false;
   }
 });
 

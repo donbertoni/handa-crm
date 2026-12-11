@@ -520,7 +520,7 @@ test('additive Strategy migration preserves four legacy proposals and their deci
 });
 
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
-  const { db, request, admin, gestor, first } = await setup(t);
+  const { db, request, admin, gestor, first, second } = await setup(t);
   const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };
   await request('leads', admin, 400, { ...company, business_type: '' });
   await request('leads', admin, 403, { ...company, deal_partner_pct: 500 });
@@ -528,6 +528,30 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   await request('leads/' + unsigned + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const { lead: preview } = await request('leads/' + unsigned, first, 200);
   assert.equal(preview.partner_commission_pct, 600);
+  const signing = 'leads/' + unsigned + '/signing';
+  assert.deepEqual((await request(signing, gestor, 200)).split.map(({ role, rate }) => [role, rate]),
+    [['partner', 600], ['manager', 400]]);
+  assert.deepEqual((await request(signing, first, 200)).split, [{ role: 'partner', rate: 600 }]);
+  await request(signing, second, 404);
+  await request('leads/' + unsigned + '/split', admin, 200, { deal_fee_pct: 2300, deal_partner_pct: 900 }, 'PATCH');
+  const custom = await request(signing, gestor, 200);
+  assert.equal(custom.fee, 2300);
+  assert.deepEqual(custom.split, [{ role: 'partner', user: 3, rate: 900 }]);
+  await request('leads/' + unsigned, admin, 200, { stage: 'splits_confirmed' }, 'PATCH');
+  await request(signing, first, 201, { decision: 'request' });
+  const terms = { origin: { origin: 'partner' }, split: { deal_fee_pct: 800, deal_partner_pct: 900 },
+    'handa-route': { route: 'direct' } };
+  const signingState = () => ({ ...db.prepare(`SELECT origin, handa_route, deal_fee_pct, deal_partner_pct,
+    signing_status, workflow_stage FROM leads WHERE id = ?`).get(unsigned) });
+  const before = signingState();
+  await request(signing, first, 403, terms, 'PATCH');
+  await request(signing, gestor, 400, terms, 'PATCH');
+  assert.deepEqual(signingState(), before);
+  await request(signing, gestor, 400, { decision: 'approve', terms });
+  assert.deepEqual(signingState(), before);
+  await request(signing, gestor, 201, { decision: 'approve', terms: { ...terms, split: { deal_fee_pct: 2400, deal_partner_pct: 1000 } } });
+  assert.deepEqual(signingState(), { origin: 'partner', handa_route: 'direct', deal_fee_pct: 2400, deal_partner_pct: 1000,
+    signing_status: 'approved', workflow_stage: 'signed' });
   const { id } = await request('leads', admin, 201, company);
   await request('leads/' + id + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const consumer = await request('leads', admin, 201, { name: 'Fixture artist', country: 'BR', rep: 3 });
@@ -925,6 +949,7 @@ test('B2C staff can save a sourced agent and SDR drafts route to that agent only
     country: 'BR', email: 'artist@example.test' });
   const lead = 'leads/' + id;
   const sdr = 'sdr/' + lead;
+  assert.equal((await request(lead, admin, 200)).artist_agent, null);
   const contact = { name: 'Public Agent', agency: 'Office', email: 'booking@example.test', phone: '+55 (11) 99999-0000',
     source: 'https://artist.example.test/booking' };
   const save = (as, status, input = contact, path = lead) => request(path + '/artist-agent', as, status, input, 'PATCH');
