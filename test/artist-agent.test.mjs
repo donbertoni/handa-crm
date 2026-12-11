@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createArtistAgentResearch } from '../src/artist-agent.mjs';
 import { openDb } from '../src/db.mjs';
-import { createPublicContactCollector, robotsAllows } from '../src/public-contacts.mjs';
+import { createPublicContactCollector, extractAgent, robotsAllows } from '../src/public-contacts.mjs';
 
 test('public contact robots rules match long wildcards and anchored literal paths', () => {
   const url = path => new URL(path, 'https://artist.example.test');
@@ -61,4 +61,15 @@ test('artist-agent collector follows public booking links within the page budget
   assert.equal(contact.phone, '+5511999990000');
   assert.equal(contact.source, 'https://artist.example.test/booking');
   assert.deepEqual(calls, ['https://artist.example.test/robots.txt', 'https://artist.example.test/', 'https://artist.example.test/booking']);
+});
+
+test('artist-agent extraction keeps press addresses separate from booking in the same paragraph', () => {
+  const url = new URL('https://artist.example.test/booking');
+  for (const html of [
+    '<p>Press: <a href="mailto:news@example.test">Contact</a> | Booking: <a href="mailto:team@example.test">Contact</a></p>',
+    '<p><a href="mailto:news@example.test">Press</a> <a href="mailto:team@example.test">Booking</a></p>',
+    '<p>Imprensa: news@example.test; Contratação: team@example.test</p>',
+    '<p>Booking: team@example.test; Press: news@example.test</p>',
+  ]) assert.equal(extractAgent(html, url)?.email, 'team@example.test');
+  assert.equal(extractAgent('<p>Booking info | <a href="mailto:news@example.test">Press</a></p>', url)?.email, undefined);
 });
