@@ -202,7 +202,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const latamManager = staff.find(row => row.role === 'admin')?.id;
     if (!latamManager) bad('Configure um gerente ativo para o pool LatAm.');
     const market = marketCode(lead.country);
-    return latamSplit({ role: lead.commission_role ?? await commissionRole(closer), origin: lead.origin,
+    return latamSplit({ role: lead.commission_role, origin: lead.origin,
       route: lead.handa_route, closer, manager: latamManager,
       teamLead: market && staff.find(row => row.role === 'team_lead' && row.market === market)?.id }, config.latam_rates);
   };
@@ -690,11 +690,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
     const stageChanged = next.stage !== old?.stage;
     if (validateOnly) return { id: old?.id };
-    const signedOwner = hasSignedContract(next.stage) ?
-      (hasSignedContract(old?.stage) ? stored.commission_rep ?? stored.rep : next.rep) : null;
+    const wasSigned = hasSignedContract(old?.stage);
+    const signedOwner = hasSignedContract(next.stage) ? (wasSigned ? old.commission_rep : next.rep) : null;
     values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
       stageChanged ? next.stage : stored.workflow_stage,
-      signedOwner, signedOwner == null ? null : stored?.commission_role ?? await commissionRole(signedOwner));
+      signedOwner, signedOwner == null ? null : wasSigned ? old.commission_role : await commissionRole(signedOwner));
     return transaction(db, async () => {
       const evaluation = evaluatedLead && await db.prepare('SELECT snapshot FROM prospect_evaluations WHERE id = ? AND owner = ?')
         .get(input.evaluationId, user.id);

@@ -8,6 +8,7 @@ import { currentRole, enrichmentFields, spreadsheetRankFromNotes } from '../src/
 import { icpLeadTypes } from '../src/icp.mjs';
 import { segmentFields, splitFields } from '../src/segments.mjs';
 import { sdrTables } from '../src/sdr.mjs';
+import { backfillCommissionRoles } from '../src/commissions.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale', 'market'],
@@ -123,6 +124,7 @@ export async function importSnapshot(store, data, { requireClean = true } = {}) 
         await client.query("SELECT setval(pg_get_serial_sequence($1, 'id'), GREATEST(COALESCE(MAX(id), 1), 1), MAX(id) IS NOT NULL) FROM " + table, [table]);
       }
     }
+    await client.query(backfillCommissionRoles);
     await db.prepare("INSERT INTO imports (name, fingerprint) VALUES ('initial-snapshot', ?)").run(fingerprint);
     return Object.fromEntries(Object.keys(tables)
       .filter(table => !nonSerialTables.includes(table) || rowsFor(table).length)

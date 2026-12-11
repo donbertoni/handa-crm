@@ -306,6 +306,11 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   await request('leads/' + crm, admin, 200, { rep: 1, notes: 'Follow-up reassigned after signing' }, 'PATCH');
   assert.deepEqual({ ...db.prepare('SELECT commission_rep, commission_role FROM leads WHERE id = ?').get(crm) },
     { commission_rep: 3, commission_role: 'partner' });
+  assert.equal((await request('leads/' + crm, admin, 200)).lead.commission_role, 'partner');
+  db.prepare('UPDATE leads SET commission_role = NULL WHERE id = ?').run(ownFallback);
+  await request('leads/' + ownFallback, admin, 200, { notes: 'Do not backfill on edit' }, 'PATCH');
+  assert.equal(db.prepare('SELECT commission_role FROM leads WHERE id = ?').get(ownFallback).commission_role, null);
+  db.prepare("UPDATE leads SET commission_role = 'partner' WHERE id = ?").run(ownFallback);
   await request('users/3', admin, 200, { name: 'first', email: 'first@example.test', role: 'partner', market: 'BR' }, 'PATCH');
   await request('leads/' + crm, admin, 200, { rep: 3 }, 'PATCH');
   const legacy = db.prepare("INSERT INTO recoveries (lead, rep, amount, status, rate) VALUES (?, 3, 10000, 'expected', 875) RETURNING *").get(crm);

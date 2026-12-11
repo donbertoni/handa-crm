@@ -24,6 +24,7 @@ export function viewLead({ stage, workflow_stage, commission_rep, commission_rol
     ...lead,
     ...(legacyIcpScore(lead) && !lead.icp_pending_revision ? { icp_pending_revision: 'formula' } : {}),
     ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null,
+      commission_role: hasSignedContract(workflow) ? commission_role : null,
       deal_fee_pct, deal_partner_pct, split_approved_by, split_approved_at } : {}),
     stage: workflow,
     legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,

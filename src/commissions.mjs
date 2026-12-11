@@ -1,7 +1,7 @@
 export const backfillCommissionRoles = `
   UPDATE leads SET commission_role = (
     SELECT role FROM users WHERE users.id = COALESCE(leads.commission_rep, leads.rep)
-  ) WHERE commission_role IS NULL AND stage = 'signed';
+  ) WHERE commission_role IS NULL AND COALESCE(workflow_stage, stage) IN ('signed', 'claim', 'recovered', 'artist_paid', 'commission_paid');
 `;
 
 export const latamDefaults = Object.freeze({
