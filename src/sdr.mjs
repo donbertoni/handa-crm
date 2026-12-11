@@ -71,19 +71,23 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     const whatsapp = normalizeContact('phone', contact?.phone);
     return email || whatsapp ? JSON.stringify({ email, whatsapp }) : null;
   };
-  function destinations(lead, rows, channel, recipient) {
+  function directDestinations(lead, rows, channel) {
     if (channel !== 'email' && channel !== 'whatsapp') return [];
     const kind = channel === 'email' ? 'email' : 'phone';
-    if (recipient) {
-      const value = JSON.parse(recipient)[channel];
-      return value ? [value] : [];
-    }
     return [lead[kind], ...rows.filter(row => row.kind === kind && row.confirmed_at).map(row => row.value)]
       .map(value => normalizeContact(kind, value)).filter(Boolean);
   }
+  function pinnedAgentDestinations(draft) {
+    if (!draft.artist_agent_recipient) return null;
+    if (draft.channel === 'copy' || !draft.channel) {
+      return draft.artist_agent_recipient === 'agent' ? {} : JSON.parse(draft.artist_agent_recipient);
+    }
+    return { [draft.channel]: draft.destination };
+  }
   function approvedDestination(lead, rows, draft) {
     if (draft.status !== 'approved' || !draft.destination) return null;
-    const current = destinations(lead, rows, draft.channel, draft.artist_agent_recipient);
+    if (draft.artist_agent_recipient) return draft.destination;
+    const current = directDestinations(lead, rows, draft.channel);
     if (draft.channel !== 'email') return current.includes(draft.destination) ? draft.destination : null;
     const email = normalizeContact('email', draft.destination);
     return email && current.some(value => value.toLowerCase() === email.toLowerCase()) ? email : null;
@@ -99,8 +103,10 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
         signature: signatureFor(row, user, lead),
         destination: approvedDestination(lead, publicContacts, row),
         ...(row.status === 'approved' && row.channel === 'copy' ? {
-          email: destinations(lead, copyContacts, 'email', row.artist_agent_recipient)[0] ?? null,
-          whatsapp: destinations(lead, copyContacts, 'whatsapp', row.artist_agent_recipient)[0] ?? null,
+          email: (row.artist_agent_recipient ? pinnedAgentDestinations(row).email :
+            directDestinations(lead, copyContacts, 'email')[0]) ?? null,
+          whatsapp: (row.artist_agent_recipient ? pinnedAgentDestinations(row).whatsapp :
+            directDestinations(lead, copyContacts, 'whatsapp')[0]) ?? null,
         } : {}),
       } : row)
       .map(({ artist_agent_recipient, ...row }) => row);
@@ -124,10 +130,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
     if (kind !== 'first_contact') {
       const sent = await db.prepare("SELECT * FROM sdr_drafts WHERE id = ? AND lead = ? AND status = 'sent' AND kind IN ('first_contact', 'follow_up')").get(parent, id);
       if (!sent) bad('Registre o envio antes de criar uma ação de acompanhamento.');
-      recipient = sent.artist_agent_recipient;
-      if (recipient && sent.channel !== 'copy') {
-        recipient = JSON.stringify({ [sent.channel]: sent.destination });
-      }
+      const pinned = pinnedAgentDestinations(sent);
+      recipient = pinned && JSON.stringify(pinned);
       parent = kind === 'reply' ? sent.id : sent.kind === 'first_contact' ? sent.id : bad('Já existe um acompanhamento.', 409);
     } else parent = null;
     if (await db.prepare("SELECT 1 FROM sdr_drafts WHERE lead = ? AND kind = 'reply' LIMIT 1").get(id)) {
@@ -235,9 +239,12 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       const body = text(input.body ?? row.body, 5000);
       if (!subject || !body) bad('Preencha o assunto e a mensagem.');
       let destination = null;
+      let recipient = row.artist_agent_recipient;
       if (action === 'approve') {
-        if (row.kind === 'first_contact' && Boolean(row.artist_agent_recipient) !== Boolean(agentRecipient(lead))) {
-          bad('O contato do agente mudou. Descarte este rascunho e gere outro.', 409);
+        if (row.kind === 'first_contact') {
+          const current = agentRecipient(lead);
+          if (recipient !== current) bad('O contato do agente mudou. Descarte este rascunho e gere outro.', 409);
+          recipient = current;
         }
         if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');
         if (!lead.is_demo) {
@@ -249,14 +256,15 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
           if (!same_lead && Number(total) >= await dailyTarget(db)) bad('Cota diária esgotada.', 429);
         }
         if (input.channel !== 'copy') {
-          const confirmed = await confirmedContacts(db, lead.id);
-          destination = destinations(lead, confirmed, input.channel, row.artist_agent_recipient)[0] ?? null;
+          destination = (recipient
+            ? pinnedAgentDestinations({ ...row, artist_agent_recipient: recipient })[input.channel]
+            : directDestinations(lead, await confirmedContacts(db, lead.id), input.channel)[0]) ?? null;
           if (!destination) bad('Não há contato válido para este canal.');
         }
       }
-      const changed = await db.prepare("UPDATE sdr_drafts SET subject = ?, body = ?, status = ?, channel = ?, destination = ? WHERE id = ? AND status = 'draft' AND subject = ? AND body = ?")
+      const changed = await db.prepare("UPDATE sdr_drafts SET subject = ?, body = ?, status = ?, channel = ?, destination = ?, artist_agent_recipient = ? WHERE id = ? AND status = 'draft' AND subject = ? AND body = ?")
         .run(subject, body, action === 'approve' ? 'approved' : 'draft', action === 'approve' ? input.channel : null,
-          destination, row.id, row.subject, row.body);
+          destination, recipient, row.id, row.subject, row.body);
       if (!(changed.changes ?? changed.rowCount)) bad('Este rascunho já foi alterado.', 409);
       if (action === 'approve' && (subject !== row.subject || body !== row.body)) await audit(db, row.id, actor, 'edit', { subject, body });
     } else bad('Ação SDR inválida.');
