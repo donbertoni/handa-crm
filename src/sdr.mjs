@@ -67,13 +67,15 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
   const confirmedContacts = (db, id) => db.prepare('SELECT kind, value, confirmed_at FROM sdr_contacts WHERE lead = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, id').all(id);
   const agentRecipient = lead => {
     const contact = artistAgent(lead);
-    return contact && (normalizeContact('email', contact.email) || normalizeContact('phone', contact.phone)) ? 'agent' : null;
+    const email = normalizeContact('email', contact?.email);
+    const whatsapp = normalizeContact('phone', contact?.phone);
+    return email || whatsapp ? JSON.stringify({ email, whatsapp }) : null;
   };
   function destinations(lead, rows, channel, recipient) {
     if (channel !== 'email' && channel !== 'whatsapp') return [];
     const kind = channel === 'email' ? 'email' : 'phone';
     if (recipient) {
-      const value = normalizeContact(kind, artistAgent(lead)?.[kind]);
+      const value = JSON.parse(recipient)[channel];
       return value ? [value] : [];
     }
     return [lead[kind], ...rows.filter(row => row.kind === kind && row.confirmed_at).map(row => row.value)]
@@ -100,7 +102,8 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
           email: destinations(lead, copyContacts, 'email', row.artist_agent_recipient)[0] ?? null,
           whatsapp: destinations(lead, copyContacts, 'whatsapp', row.artist_agent_recipient)[0] ?? null,
         } : {}),
-      } : row);
+      } : row)
+      .map(({ artist_agent_recipient, ...row }) => row);
     const events = await db.prepare(`SELECT e.*, u.name AS actor_name FROM sdr_events e JOIN sdr_drafts d ON d.id = e.draft
       LEFT JOIN users u ON u.id = e.actor WHERE d.lead = ? ORDER BY e.at, e.id`).all(lead.id);
     if (partner != null) return {
@@ -122,6 +125,9 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       const sent = await db.prepare("SELECT * FROM sdr_drafts WHERE id = ? AND lead = ? AND status = 'sent' AND kind IN ('first_contact', 'follow_up')").get(parent, id);
       if (!sent) bad('Registre o envio antes de criar uma ação de acompanhamento.');
       recipient = sent.artist_agent_recipient;
+      if (recipient && sent.channel !== 'copy') {
+        recipient = JSON.stringify({ [sent.channel]: sent.destination });
+      }
       parent = kind === 'reply' ? sent.id : sent.kind === 'first_contact' ? sent.id : bad('Já existe um acompanhamento.', 409);
     } else parent = null;
     if (await db.prepare("SELECT 1 FROM sdr_drafts WHERE lead = ? AND kind = 'reply' LIMIT 1").get(id)) {
@@ -230,7 +236,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       if (!subject || !body) bad('Preencha o assunto e a mensagem.');
       let destination = null;
       if (action === 'approve') {
-        if (row.kind === 'first_contact' && row.artist_agent_recipient !== agentRecipient(lead)) {
+        if (row.kind === 'first_contact' && Boolean(row.artist_agent_recipient) !== Boolean(agentRecipient(lead))) {
           bad('O contato do agente mudou. Descarte este rascunho e gere outro.', 409);
         }
         if (!['email', 'whatsapp', 'copy'].includes(input.channel)) bad('Escolha um canal SDR.');

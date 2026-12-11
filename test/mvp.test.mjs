@@ -688,7 +688,32 @@ test('B2C staff can save a sourced agent and SDR drafts route to that agent only
   assert.match(approved.signature, /Handa/);
   await save(admin, 200, {});
   const cleared = (await request(sdr, first, 200)).drafts.find(row => row.id === draft);
-  assert.equal(cleared.email, null);
+  assert.equal(cleared.email, contact.email);
+});
+
+test('an approved agent contact and its follow-up and reply keep the conversation destination', async t => {
+  const { request, admin, first } = await setup(t, { verificationInterval: 0, sdrInterval: 0 });
+  const { id } = await request('leads', first, 201, { name: 'Artist conversation', country: 'BR' });
+  const sdr = 'sdr/leads/' + id, drafts = sdr + '/drafts';
+  const save = email => request('leads/' + id + '/artist-agent', admin, 200,
+    { email, phone: '+5511999990000', source: 'https://artist.example.test/booking' }, 'PATCH');
+  const decide = (key, action, channel, status = 200) =>
+    request(drafts + '/' + key, admin, status, { action, channel }, 'PATCH');
+  await save('original@example.test');
+  const { id: firstContact } = await request(drafts, first, 201, { kind: 'first_contact' });
+  await decide(firstContact, 'approve', 'email');
+  await save('replacement@example.test');
+  const lookup = async key => (await request(sdr, first, 200)).drafts.find(row => row.id === key);
+  assert.equal((await lookup(firstContact)).destination, 'original@example.test');
+  await decide(firstContact, 'sent');
+  const { id: followup } = await request(drafts, first, 201, { kind: 'follow_up', parent: firstContact });
+  await decide(followup, 'approve', 'whatsapp', 400);
+  await decide(followup, 'approve', 'email');
+  assert.equal((await lookup(followup)).destination, 'original@example.test');
+  await decide(followup, 'sent');
+  const { id: reply } = await request(drafts, first, 201, { kind: 'reply', parent: followup, classification: 'interested' });
+  await decide(reply, 'approve', 'email');
+  assert.equal((await lookup(reply)).destination, 'original@example.test');
 });
 
 test('Partners can request and log approved drafts only on their own lead', async t => {
