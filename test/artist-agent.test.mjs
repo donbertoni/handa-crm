@@ -28,7 +28,7 @@ test('artist-agent research is first for high-scoring B2C leads and backfills at
     if (url.pathname === '/robots.txt') return { status: 404 };
     fetched.push(url.href);
     return { status: 200, body: url.href === site(2)
-      ? '<p>Manager: Stage Office | Agency: Fixture Agency</p>'
+      ? '<p>Manager: Stage Office | Agency: Fixture Agency</p><p>Booking: team@example.test</p>'
       : url.href === site(3) ? '<p>General inquiries: hello@example.test</p>'
       : '<p><a href="mailto:booking@example.test">Booking</a></p>' };
   } });
@@ -44,7 +44,7 @@ test('artist-agent research is first for high-scoring B2C leads and backfills at
   assert.deepEqual(fetched, [site(2), site(1), site(3)]);
   const results = db.prepare('SELECT id, artist_agent FROM leads ORDER BY id').all();
   assert.deepEqual(JSON.parse(results[0].artist_agent), { name: '', agency: '', email: 'booking@example.test', phone: '', source: site(1) });
-  assert.deepEqual(JSON.parse(results[1].artist_agent), { name: 'Stage Office', agency: 'Fixture Agency', email: '', phone: '', source: site(2) });
+  assert.deepEqual(JSON.parse(results[1].artist_agent), { name: 'Stage Office', agency: 'Fixture Agency', email: 'team@example.test', phone: '', source: site(2) });
   assert.ok(results.slice(2).every(row => row.artist_agent === null));
 });
 
@@ -55,7 +55,7 @@ test('artist-agent collector follows public booking links within the page budget
     return url.pathname === '/robots.txt' ? { status: 404 } :
       { status: 200, body: url.pathname === '/booking'
         ? '<p><a href="https://wa.me/5511999990000">Artist booking</a></p>'
-        : '<a href="https://www.themlc.com/">Artist management</a><a href="/booking">Booking</a>' };
+        : '<p>Manager: Stage Office</p><a href="https://www.themlc.com/">Artist management</a><a href="/booking">Booking</a>' };
   } });
   const contact = await collect(['https://iswcnet.cisac.org/', 'https://artist.example.test/'], async () => true, { artistAgent: true });
   assert.equal(contact.phone, '+5511999990000');
@@ -72,4 +72,24 @@ test('artist-agent extraction keeps press addresses separate from booking in the
     '<p>Booking: team@example.test; Press: news@example.test</p>',
   ]) assert.equal(extractAgent(html, url)?.email, 'team@example.test');
   assert.equal(extractAgent('<p>Booking info | <a href="mailto:news@example.test">Press</a></p>', url)?.email, undefined);
+});
+
+test('artist-agent research does not finish on a name-only result and tries the linked channel', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  db.prepare("INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment, icp_score, website_url, youtube_url) VALUES (1, 'Artist', 'Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'new', 'b2c', 70, 'https://artist.example.test/', 'https://www.youtube.com/@fixture')").run();
+  let clock = Date.UTC(2026, 0, 1), bio = 'Manager: Studio Name';
+  const useDb = fn => fn(db);
+  const url = 'https://www.youtube.com/channel/fixture/about';
+  const tick = createArtistAgentResearch({ read: useDb, write: useDb, now: () => clock,
+    collect: async () => ({ name: 'Studio Name', source: 'https://artist.example.test/' }),
+    youtubeBio: async () => ({ text: bio, url }) });
+  assert.equal(await tick(), true);
+  assert.equal(db.prepare('SELECT artist_agent FROM leads').get().artist_agent, null);
+  assert.equal(db.prepare('SELECT status FROM verification_jobs').get().status, 'unavailable');
+  clock += 30 * 86400000;
+  bio += '\nBooking: studio@example.test';
+  assert.equal(await tick(), true);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT artist_agent FROM leads').get().artist_agent),
+    { name: 'Studio Name', agency: '', email: 'studio@example.test', phone: '', source: url });
 });

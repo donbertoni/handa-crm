@@ -173,6 +173,7 @@ function contactValues(block) {
 export function extractAgent(html, url) {
   const clean = html.replace(/<!--[\s\S]*?-->|<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, '');
   const descriptions = [...clean.matchAll(/<meta\s+(?:name|property)=["'](?:og:)?description["']\s+content=["']([^"']+)["']/gi)].map(match => match[1]);
+  let partial = null;
   for (const block of [...clean.split(/<\/(?:div|p|li|section|footer)>|<br\s*\/?>|\r?\n/i), ...descriptions]) {
     const plain = plainText(block).trim();
     if (plain.length > 600) continue;
@@ -181,9 +182,10 @@ export function extractAgent(html, url) {
     const agency = plain.match(agentAgency)?.[1].trim();
     const labeledName = block.match(agentName)?.[1].trim();
     const name = labeledName && /^[\p{L}\p{M}][\p{L}\p{M} .'-]{1,99}$/u.test(labeledName) ? labeledName : '';
-    if (email || phone || agency || name) return { name, agency, email, phone, source: url.href };
+    if (email || phone) return { name: name || partial?.name, agency: agency || partial?.agency, email, phone, source: url.href };
+    if (!partial && (agency || name)) partial = { name, agency, source: url.href };
   }
-  return null;
+  return partial;
 }
 
 export function createPublicContactCollector({ fetchPage = read } = {}) {
@@ -191,6 +193,7 @@ export function createPublicContactCollector({ fetchPage = read } = {}) {
     const selected = [...new Set(links)].map(webPage).filter(Boolean).slice(0, 2);
     const found = [];
     const policies = new Map();
+    let partial = null;
     for (let index = 0; index < selected.length && index < 2; index++) {
       const page = selected[index];
       try {
@@ -205,7 +208,8 @@ export function createPublicContactCollector({ fetchPage = read } = {}) {
         if (result?.status === 200) {
           if (artistAgent) {
             const contact = extractAgent(result.body, page);
-            if (contact) return contact;
+            if (contact?.email || contact?.phone) return contact;
+            partial ??= contact;
             for (const [, href, label] of result.body.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([^<]{1,100})<\/a>/gi)) {
               if (pressRole.test(label) || (!agentRole.test(label) && !/\b(?:website|site oficial|sitio oficial)\b/i.test(label))) continue;
               const linked = webPage(new URL(href, page).href);
@@ -218,6 +222,6 @@ export function createPublicContactCollector({ fetchPage = read } = {}) {
         }
       } catch {}
     }
-    return artistAgent ? null : found;
+    return artistAgent ? partial : found;
   };
 }

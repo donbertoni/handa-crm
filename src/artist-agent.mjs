@@ -68,15 +68,15 @@ export function createArtistAgentResearch({ read, write, collect, spend, youtube
         if (!allowed) budgetBlocked = true;
         return allowed;
       }, { artistAgent: true });
-      if (!found && youtubeBio && lead.youtube_url) {
+      if (!found?.email && !found?.phone && youtubeBio && lead.youtube_url) {
         try {
           const bio = await youtubeBio(lead, day);
-          if (bio && webPage(bio.url)) found = extractAgent(bio.text, webPage(bio.url));
+          if (bio && webPage(bio.url)) found = extractAgent(bio.text, webPage(bio.url)) ?? found;
         } catch (error) {
           if (error.message === 'budget') budgetBlocked = true;
         }
       }
-      if (found) contact = sourcedArtistAgent(found) ?? null;
+      if (found?.email || found?.phone) contact = sourcedArtistAgent(found) ?? null;
       await write(async db => {
         const changed = await db.prepare("UPDATE verification_jobs SET status = ?, next_at = ?, claim = NULL WHERE kind = 'lead' AND target = ? AND source = ? AND claim = ?")
           .run(contact ? 'verified' : budgetBlocked ? 'deferred' : 'unavailable',
