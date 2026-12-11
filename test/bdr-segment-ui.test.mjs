@@ -30,6 +30,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
         contacted: { day: 1, week: 2, month: 3, semester: 4 }, leads: [{ name: 'Own Lead Fixture', contacts: 3 }],
       });
       if (path === '/api/sdr/queue') return Response.json([{ lead: 1, name: 'Draft Fixture', kind: 'first_contact', status: 'draft' }]);
+      if (path === '/api/strategy') return Response.json([]);
       if (path.startsWith('/api/bdr?')) {
         const segment = new URL(path, 'https://example.test').searchParams.get('segment');
         return Response.json(rows.filter(row => !segment || (row.payload.segment ?? 'b2c') === segment));
@@ -71,7 +72,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   const html = () => node('main').innerHTML;
   const links = () => [...node('nav').innerHTML.matchAll(/data-page="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(links(), ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel', 'import',
-    'wallet', 'reports', 'performance', 'users', 'documents', 'settings']);
+    'wallet', 'reports', 'performance', 'users', 'strategy', 'documents', 'settings']);
   assert.deepEqual([...node('nav').innerHTML.matchAll(/role="group" aria-label="([^"]+)"/g)].map(match => match[1]),
     ['Home', 'Agents', 'Sales', 'Finance', 'Management', 'Help']);
   assert.equal(node('breadcrumb').textContent, 'BDR agent');
@@ -125,7 +126,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.deepEqual(chatActions.at(-1).indices, [0]);
   for (const [role, locale, expected, label, landing] of [
     ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
-      'wallet', 'reports', 'performance', 'users', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],
+      'wallet', 'reports', 'performance', 'users', 'strategy', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],
     ['partner', 'pt-BR', ['funnel', 'leads', 'prospecting', 'wallet', 'performance', 'documents'], 'Agente BDR', 'Meu funil'],
   ]) {
     Object.assign(user, { role, locale });

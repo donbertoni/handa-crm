@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPartnerPerformance, buildReport } from '../src/reports.mjs';
+import { buildPartnerPerformance, buildPerformance, buildReport } from '../src/reports.mjs';
 import { csvText } from '../src/domain.mjs';
 
 test('Partner contact totals count distinct leads in São Paulo calendar periods', () => {
@@ -37,6 +37,24 @@ test('reports use stage and signing history, filters, and locked receipt attribu
   assert.equal(report.partners[1].conversion, 1);
   assert.deepEqual(buildReport(data, { today: '2026-03-20', partner: 1, to: '2026-03-10' }).leads.map(row => row.id), [2]);
   assert.equal(buildReport(data, { today: '2026-03-20', partner: 1, to: '2026-03-10' }).recoveries.length, 0);
+});
+
+test('split receipts credit recoveries to signers and commissions to recipients independently', () => {
+  const lead = (id, commission_rep) => ({ id, country: 'BR', rep: 4, commission_rep, stage: 'signed', created: '2026-03-01' });
+  const receipt = (lead, amount, split) => ({ lead, rep: null, amount, split, status: 'paid', recovered: '2026-03-12' });
+  const data = {
+    leads: [lead(1, 1), lead(2, 1)], activity: [], partners: [{ id: 1 }, { id: 2 }],
+    recoveries: [receipt(1, 10000, [{ user: 3, commission: 1000 }]),
+      receipt(2, 20000, [{ user: 1, commission: 1200 }, { user: 2, commission: 200 }, { user: 3, commission: 600 }])],
+  };
+  const filters = { today: '2026-03-20', country: 'BR' };
+  const signer = buildReport(data, { ...filters, partner: 1 });
+  const formerTeamLead = buildReport(data, { ...filters, partner: 2 });
+  assert.deepEqual(signer.recoveries.map(row => row.amount), [10000, 20000]);
+  assert.deepEqual(formerTeamLead.recoveries.map(row => row.amount), [null]);
+  const totals = ({ recovered, commission }) => [recovered, commission];
+  assert.deepEqual(buildReport(data, filters).partners.map(totals), [[30000, 1200], [0, 200]]);
+  assert.deepEqual(buildPerformance(data, filters).partners.map(row => totals(row.months[0])), [[30000, 1200], [0, 200]]);
 });
 
 test('CSV exports use locale delimiters, BOM, quoting and inert user text', () => {

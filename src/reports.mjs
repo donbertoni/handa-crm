@@ -8,6 +8,11 @@ const days = (start, end) => Math.max(0, (crmDateMillis(end) - crmDateMillis(sta
 const average = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const ratio = (converted, total) => total ? converted / total : null;
 const signingPartner = (event, lead) => event.partner ?? lead.commission_rep ?? lead.rep;
+const recoveryOwner = lead => lead.commission_rep ?? lead.rep;
+const isRecipient = (row, owner) => row.split ? row.split.some(slice => slice.user === owner) : row.rep === owner;
+const ownerCommission = (row, owner) => row.split ?
+  row.split.filter(slice => slice.user === owner).reduce((sum, slice) => sum + slice.commission, 0) :
+  row.rep === owner ? row.commission : 0;
 
 function stageEvent(entry) {
   if (entry.to_stage) return { from: entry.from_stage, to: entry.to_stage, at: entry.at, partner: entry.partner_id };
@@ -61,13 +66,14 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
     return { stage, entered, advanced: index < forward.length - 1 ? advanced : null,
       conversion: index < forward.length - 1 ? ratio(advanced, entered) : null, days: average(durations) };
   });
-  const receipts = recoveries.filter(row => all.has(row.lead) && (!partner || row.rep === partner) &&
+  const receipts = recoveries.filter(row => all.has(row.lead) &&
+    (!partner || recoveryOwner(all.get(row.lead)) === partner || isRecipient(row, partner)) &&
     ((!from && !to) || inPeriod(row.recovered || row.due || row.created)))
     .map(row => ({ ...row, segment: all.get(row.lead).segment ?? 'b2c' }));
+  const received = receipts.filter(row => row.status !== 'expected' && row.recovered);
   const ranking = partners.filter(row => !partner || row.id === partner).map(owner => {
     const owned = current.filter(lead => lead.rep === owner.id);
     const cohort = owned.filter(lead => inPeriod(lead.created));
-    const ownerReceipts = receipts.filter(row => row.rep === owner.id && row.status !== 'expected' && row.recovered);
     const contactLeads = new Set();
     const signingTimes = [];
     const approvalTimes = [];
@@ -93,11 +99,12 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
       overdue: owned.filter(lead => lead.next_contact && lead.next_contact < asOf && lead.stage !== 'lost' &&
         (!from || lead.next_contact >= from)).length,
       conversion: ratio(converted, cohort.length), contracts: signingTimes.length,
-      recovered: ownerReceipts.reduce((sum, row) => sum + row.amount, 0),
-      commission: ownerReceipts.reduce((sum, row) => sum + row.commission, 0), days: average(signingTimes),
+      recovered: received.reduce((sum, row) => sum + (recoveryOwner(all.get(row.lead)) === owner.id ? row.amount : 0), 0),
+      commission: received.reduce((sum, row) => sum + ownerCommission(row, owner.id), 0), days: average(signingTimes),
       approvalRate: ratio(approvals, approvals + rejections), approvalDays: average(approvalTimes) };
   });
-  return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)), recoveries: receipts };
+  return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)),
+    recoveries: partner ? receipts.map(row => recoveryOwner(all.get(row.lead)) === partner ? row : { ...row, amount: null }) : receipts };
 }
 
 export function buildPartnerPerformance(leads, activity, contacts, owner, today = saoPauloDay()) {
@@ -139,7 +146,11 @@ export function buildPerformance(data, filters) {
     signings.set(entry.lead, { partner, at: event.at });
     owners.add(partner);
   }
-  for (const recovery of data.recoveries) if (leads.has(recovery.lead)) owners.add(recovery.rep);
+  for (const recovery of data.recoveries) if (leads.has(recovery.lead)) {
+    owners.add(recoveryOwner(leads.get(recovery.lead)));
+    if (recovery.split) for (const slice of recovery.split) owners.add(slice.user);
+    else owners.add(recovery.rep);
+  }
   const rows = data.partners.filter(partner => owners.has(partner.id)).map(partner => {
     const report = buildReport(data, { ...filters, partner: partner.id });
     const result = report.partners[0];
@@ -155,8 +166,8 @@ export function buildPerformance(data, filters) {
     for (const row of report.recoveries) {
       if (row.status === 'expected' || !intoPeriod(row.recovered)) continue;
       const entry = open(month(row.recovered));
-      entry.recovered += row.amount;
-      entry.commission += row.commission;
+      entry.recovered += row.amount ?? 0;
+      entry.commission += ownerCommission(row, partner.id);
     }
     return { ...result,
       icp: average(report.leads.filter(lead => lead.origin === 'partner' && !lead.icp_pending_revision && lead.icp_score != null).map(lead => lead.icp_score)),

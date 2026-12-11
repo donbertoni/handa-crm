@@ -16,6 +16,8 @@ import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } fro
 import { bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createSdr } from './src/sdr.mjs';
+import { latamDefaults, latamSplit, validLatamRates } from './src/commissions.mjs';
+import { strategyRoute } from './src/strategy.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './src/artist-agent.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
@@ -55,7 +57,7 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const leadFields = ['name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor',
   'publisher', 'links', 'tracks', 'estimate', 'source', 'rep', 'notes', 'ipi', 'society', 'next_contact', 'contact_note', 'tier', 'origin'];
 leadFields.push(...enrichmentFields, 'catalog_start_year', 'publishing_ownership', 'audience_growth', ...Object.keys(segmentFields));
-const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep'];
+const savedLeadFields = [...leadFields, 'stage', 'workflow_stage', 'commission_rep', 'commission_role'];
 const labels = { name: 'Nome civil', notes: 'Notas', ipi: 'IPI', society: 'Sociedade de gestão coletiva', contact_note: 'Nota do próximo contato' };
 const timestamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 
@@ -151,6 +153,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   };
   const manager = user.role === 'admin';
   const reviewer = canReview(user.role);
+  const teamLead = user.role === 'team_lead';
+  const localLead = row => user.market && marketCode(row.country) === user.market;
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
   const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
@@ -159,19 +163,26 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const handaRouteWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/handa-route$/.test(path);
   const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
   const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss)$/);
+  if (path === '/api/strategy' || path.startsWith('/api/strategy/')) {
+    return strategyRoute(db, user, method, path, input, await enabledMarkets(db));
+  }
   if (user.role === 'gestor' && method !== 'GET' && !(method === 'POST' && signingAction) && !settingsWrite && !originWrite && !agentWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'Gestores só podem revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
     const row = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-    if (!row || (!reviewer && row.rep !== user.id)) missing();
+    if (!row || (teamLead ? !localLead(row) || (method !== 'GET' && row.rep !== user.id) :
+      !reviewer && row.rep !== user.id)) missing();
     return row;
   };
   const getRep = async id => {
-    if (!Number.isSafeInteger(id) || !await db.prepare("SELECT 1 FROM users WHERE id = ? AND role IN ('admin', 'partner')").get(id)) {
+    if (!Number.isSafeInteger(id) || !await db.prepare("SELECT 1 FROM users WHERE id = ? AND role IN ('admin', 'partner', 'team_lead')").get(id)) {
       bad('Responsável inválido.');
     }
     return id;
+  };
+  const validateOwnerCountry = (owner, country) => {
+    if (owner?.role === 'team_lead' && marketCode(country) !== owner.market) bad('Responsável inválido.');
   };
   const log = (id, body, event = null, from = null, to = null, partner = null, requested = null) =>
     db.prepare('INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -181,7 +192,22 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     await db.prepare('UPDATE leads SET icp_pending_revision = ? WHERE id = ?').run(randomUUID(), id);
     scoreIds.add(id);
   };
-  const rates = () => db.prepare('SELECT rate, rate AS partner_sourced_pct, handa_fee_pct, handa_supplied_pct FROM settings WHERE id = 1').get();
+  const rates = async () => {
+    const { latam_rates, ...legacy } = await db.prepare('SELECT rate, rate AS partner_sourced_pct, handa_fee_pct, handa_supplied_pct, latam_rates FROM settings WHERE id = 1').get();
+    return { ...legacy, latam_rates: latam_rates ? JSON.parse(latam_rates) : latamDefaults };
+  };
+  const commissionRole = async id => (await db.prepare('SELECT role FROM users WHERE id = ?').get(id))?.role;
+  const receiptSplit = async (lead, closer, config) => {
+    const staff = await db.prepare("SELECT id, role, market FROM users WHERE active = 1 AND role IN ('admin', 'team_lead') ORDER BY id").all();
+    const latamManager = staff.find(row => row.role === 'admin')?.id;
+    if (!latamManager) bad('Configure um gerente ativo para o pool LatAm.');
+    const market = marketCode(lead.country);
+    const signed = hasSignedContract(lead.workflow_stage ?? lead.stage);
+    return latamSplit({ role: signed ? lead.commission_role : await commissionRole(lead.rep), origin: lead.origin,
+      route: lead.handa_route, closer, manager: latamManager,
+      teamLead: market && staff.find(row => row.role === 'team_lead' && row.market === market)?.id }, config.latam_rates);
+  };
+  const customTerms = lead => lead.segment === 'b2b' && (lead.deal_fee_pct != null || lead.deal_partner_pct != null);
   const validateOrigin = value => ['handa', 'partner'].includes(value) ? value : bad('Origem do lead inválida.');
   const is = (verb, route) => method === verb && path === '/api/' + route;
 
@@ -325,14 +351,16 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (scope && !['workspace', 'settings'].includes(scope) && !Object.hasOwn(navigationLeadFields, scope)) bad('Operação inválida.');
     const readLeads = !scope || Object.hasOwn(navigationLeadFields, scope);
     const readWallet = !scope || scope === 'wallet' || scope === 'dashboard';
-    const columns = scope && readLeads ? navigationLeadFields[scope].split(', ').map(field => 'l.' + field).join(', ') : 'l.*';
+    const fields = scope && readLeads ? navigationLeadFields[scope].split(', ') : null;
+    if (fields && teamLead && !fields.includes('country')) fields.push('country');
+    const columns = fields ? fields.map(field => 'l.' + field).join(', ') : 'l.*';
     const pending = scope === 'approvals' ? " AND l.signing_status = 'pending'" : '';
     const leadRows = async () => {
       const alias = !reviewer && (!scope || scope === 'pipeline') ? ', u.name AS commission_owner_name' : '';
       const join = alias ? ' LEFT JOIN users u ON u.id = l.commission_rep' : '';
       return (await db.prepare(`SELECT ${columns}${alias} FROM leads l${join}
-        WHERE ${reviewer ? '1 = 1' : 'l.rep = ?'}${pending} ORDER BY l.updated DESC, l.id DESC`)
-        .all(...(reviewer ? [] : [user.id]))).map(row => viewLead(row, reviewer));
+        WHERE ${reviewer || teamLead ? '1 = 1' : 'l.rep = ?'}${pending} ORDER BY l.updated DESC, l.id DESC`)
+        .all(...(reviewer || teamLead ? [] : [user.id]))).filter(row => !teamLead || localLead(row)).map(row => viewLead(row, reviewer));
     };
     const recoveries = readWallet ? await getRecoveries(db, user) : [];
     const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
@@ -340,12 +368,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return {
       user,
       markets: await enabledMarkets(db),
-      reps: reviewer ? await db.prepare("SELECT id, name, active FROM users WHERE role = 'partner' ORDER BY id").all() : [],
+      reps: reviewer ? await db.prepare("SELECT id, name, active, role FROM users WHERE role IN ('partner', 'team_lead') ORDER BY id").all() :
+        teamLead ? await db.prepare("SELECT id, name, active FROM users WHERE role = 'partner' AND market = ? ORDER BY id").all(user.market) : [],
       managers: reviewer ? await db.prepare("SELECT id, name FROM users WHERE role = 'admin' ORDER BY id").all() : [],
       ...(readLeads ? { leads: await leadRows() } : {}),
-      ...(!scope || scope === 'wallet' ? { signedContracts: user.role === 'partner' ? await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at
+      ...(!scope || scope === 'wallet' ? { signedContracts: user.role === 'partner' || teamLead ? (await db.prepare(`SELECT COALESCE(NULLIF(artist, ''), name) AS artist, signed_at, country
         FROM leads WHERE commission_rep = ? AND (stage = 'signed' OR signing_status = 'approved')
-        ORDER BY signed_at DESC, id DESC`).all(user.id) : [] } : {}),
+        ORDER BY signed_at DESC, id DESC`).all(user.id)).filter(row => !teamLead || localLead(row))
+          .map(({ artist, signed_at }) => ({ artist, signed_at })) : [] } : {}),
       ...(readWallet ? { recoveries: recoveries.map(row => viewRecovery(row, user)), commissionTotals } : {}),
       ...((reviewer && (!scope || scope === 'dashboard') || manager && scope === 'settings') ? { agentGoals: await dailyAgentGoals(db) } : {}),
       ...await rates(),
@@ -453,7 +483,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return transaction(db, async () => {
       const lead = viewLead(await getLead(Number(signingAction[1])));
       if (input.decision === 'request') {
-        if (user.role !== 'partner') forbid();
+        if (user.role !== 'partner' && !teamLead) forbid();
         if (lead.stage !== 'splits_confirmed' || lead.signing_status === 'pending') {
           throw new HttpError(409, 'Confirme os splits antes de enviar para assinatura.');
         }
@@ -468,8 +498,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         }
         if (input.decision === 'approve') {
           await db.prepare(`UPDATE leads SET stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
-            signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, updated = ? WHERE id = ?`)
-            .run(timestamp(), user.id, lead.rep, timestamp(), lead.id);
+            signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, commission_role = ?, updated = ? WHERE id = ?`)
+            .run(timestamp(), user.id, lead.rep, await commissionRole(lead.rep), timestamp(), lead.id);
           await log(lead.id, 'Assinatura aprovada.', 'signing_approved', lead.stage, 'signed', lead.rep, lead.signing_requested_at);
           await invalidateScore(lead.id);
         } else {
@@ -491,7 +521,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const sourced = integer(input.partner_sourced_pct ?? input.rate ?? previous.partner_sourced_pct, 10000, 'Percentual');
     const supplied = integer(input.handa_supplied_pct ?? previous.handa_supplied_pct, 10000, 'Percentual');
     if (sourced > fee || supplied > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
-    await db.prepare('UPDATE settings SET rate = ?, handa_fee_pct = ?, handa_supplied_pct = ? WHERE id = 1').run(sourced, fee, supplied);
+    const latam = input.latam_rates === undefined ? previous.latam_rates : input.latam_rates;
+    if (!validLatamRates(latam)) bad('A divisão da LatAm deve respeitar o pool de 10%.');
+    await db.prepare('UPDATE settings SET rate = ?, handa_fee_pct = ?, handa_supplied_pct = ?, latam_rates = ? WHERE id = ?')
+      .run(sourced, fee, supplied, JSON.stringify(latam), 1);
     return rates();
   }
   if (originWrite) {
@@ -505,9 +538,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const lead = await getLead(Number(path.split('/')[3]));
     if (lead.origin !== 'handa' || !['direct', 'handoff'].includes(input.route)) bad('Canal Handa inválido.');
     const handoff = input.route === 'handoff';
-    const rep = handoff ? await db.prepare("SELECT id FROM users WHERE id = ? AND active = 1 AND role = 'partner'").get(
+    const rep = handoff ? await db.prepare("SELECT id, role, market FROM users WHERE id = ? AND active = 1 AND role IN ('partner', 'team_lead')").get(
       integer(input.partner, Number.MAX_SAFE_INTEGER, 'Partner', 1)) : null;
     if (handoff && !rep) bad('Responsável inválido.');
+    validateOwnerCountry(rep, lead.country);
     if (handoff && hasSignedContract(viewLead(lead).stage) && rep.id !== viewLead(lead).commission_rep) {
       bad('A comissão permanece com o responsável na assinatura.');
     }
@@ -556,14 +590,17 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return {
       artist_agent: artistAgent(stored),
       lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.segment === 'b2b' &&
-        (old.commission_rep ?? old.rep) === user.id ? { partner_commission_pct: receiptTerms(stored, await rates()).partner } : {}),
+        (old.commission_rep ?? old.rep) === user.id ? { partner_commission_pct: customTerms(stored) ?
+          receiptTerms(stored, await rates()).partner :
+          (await receiptSplit(stored, user.id, await rates())).find(slice => slice.user === user.id)?.rate ?? 0 } : {}),
         ...(!reviewer && old.commission_rep ? {
         commission_owner_name: (await db.prepare('SELECT name FROM users WHERE id = ?').get(old.commission_rep))?.name,
       } : {}) },
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
       verification: await getVerification(db, 'lead', old.id, true),
       recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
-      can_delete: user.role !== 'gestor' && (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
+      can_delete: user.role !== 'gestor' && (!teamLead || old.rep === user.id) &&
+        (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
         !await db.prepare('SELECT 1 FROM recoveries WHERE lead = ?').get(old.id) &&
         !await db.prepare('SELECT 1 FROM sdr_drafts WHERE lead = ?').get(old.id) &&
         !await db.prepare('SELECT 1 FROM meetings WHERE lead = ?').get(old.id),
@@ -591,6 +628,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!reviewer && old?.segment !== next.segment && stored?.split_approved_at) forbid();
     next.origin = old ? next.origin : reviewer ? (manager || bdr ? input.origin ?? 'handa' : 'handa') : 'partner';
     next.rep = reviewer ? await getRep(next.rep) : user.id;
+    if (!old && teamLead && !('country' in input)) next.country = user.market;
     if (old?.signing_status === 'pending' && next.rep !== old.rep) {
       throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
     }
@@ -601,6 +639,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       if (!code) bad('Mercado inválido.');
       if (code !== marketCode(old?.country) && !(await enabledMarkets(db)).includes(code)) bad('Mercado desativado.');
       next.country = code;
+    }
+    if (teamLead && !localLead(next)) forbid();
+    if (reviewer) {
+      const owner = await db.prepare('SELECT role, market FROM users WHERE id = ?').get(next.rep);
+      validateOwnerCountry(owner, next.country);
     }
     if (!stageName(next.stage)) bad('Etapa inválida.');
     if (!manager && next.stage !== old?.stage && (hasSignedContract(next.stage) ||
@@ -648,9 +691,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
     const stageChanged = next.stage !== old?.stage;
     if (validateOnly) return { id: old?.id };
+    const wasSigned = hasSignedContract(old?.stage);
+    const signedOwner = hasSignedContract(next.stage) ? (wasSigned ? old.commission_rep : next.rep) : null;
     values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
       stageChanged ? next.stage : stored.workflow_stage,
-      hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null);
+      signedOwner, signedOwner == null ? null : wasSigned ? old.commission_role : await commissionRole(signedOwner));
     return transaction(db, async () => {
       const evaluation = evaluatedLead && await db.prepare('SELECT snapshot FROM prospect_evaluations WHERE id = ? AND owner = ?')
         .get(input.evaluationId, user.id);
@@ -804,10 +849,19 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         await db.prepare('SELECT 1 FROM recoveries WHERE lead = ? AND amount = ? AND recovered IS NOT DISTINCT FROM ? AND id != ?').get(lead.id, amount, recovered, other)) {
         throw new HttpError(409, 'Já existe um recebimento com o mesmo artista, valor e data.', { duplicateReceipt: true });
       }
-      const terms = existing ? null : receiptTerms(lead, await rates());
-      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+      let terms, split;
+      if (!existing) {
+        const config = await rates();
+        if (customTerms(lead)) {
+          terms = receiptTerms(lead, config);
+        } else {
+          split = await receiptSplit(lead, commission_rep, config);
+          terms = { fee: 2000, partner: split.find(row => row.user === commission_rep)?.rate ?? 0 };
+        }
+      }
+      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created, latam_split) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
         .get(lead.id, commission_rep, amount, recovered, due, input.status,
-          terms.partner, terms.fee, ...payment, timestamp())).id;
+          terms.partner, terms.fee, ...payment, timestamp(), split ? JSON.stringify(split) : null)).id;
       if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
         .run(amount, recovered, due, input.status, ...payment, id);
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
@@ -875,8 +929,9 @@ export function createApp(store, {
     const reference = importing ? externalId(input.externalId) : null;
     if (importing && !reference) bad('ID do Fireflies inválido.');
     const check = async db => {
-      const lead = await db.prepare('SELECT id, rep FROM leads WHERE id = ?').get(id);
-      if (!lead || (!canReview(user.role) && lead.rep !== user.id)) missing();
+      const lead = await db.prepare('SELECT id, rep, country FROM leads WHERE id = ?').get(id);
+      if (!lead || (!canReview(user.role) && lead.rep !== user.id) ||
+          (user.role === 'team_lead' && marketCode(lead.country) !== user.market)) missing();
       if (reference && await db.prepare('SELECT 1 FROM meetings WHERE external_id = ?').get(reference)) {
         throw new HttpError(409, 'Esta reunião já foi importada.');
       }

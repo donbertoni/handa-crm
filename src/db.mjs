@@ -9,19 +9,22 @@ import { meetingSchema } from './meetings.mjs';
 import { verificationQuotaColumns, verificationSchema } from './verification.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
 import { sdrSchema } from './sdr.mjs';
+import { strategySchema } from './strategy.mjs';
+import { backfillCommissionRoles } from './commissions.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
   proposal: 'Proposta enviada', negotiation: 'Negociação',
 };
 
-export function viewLead({ stage, workflow_stage, commission_rep, deal_fee_pct, deal_partner_pct,
+export function viewLead({ stage, workflow_stage, commission_rep, commission_role, deal_fee_pct, deal_partner_pct,
   split_approved_by, split_approved_at, artist_agent: _artistAgent, ...lead }, manager = true) {
   const workflow = workflow_stage ?? (stage === 'signed' || stage === 'lost' ? stage : 'prospecting');
   return {
     ...lead,
     ...(legacyIcpScore(lead) && !lead.icp_pending_revision ? { icp_pending_revision: 'formula' } : {}),
     ...(manager ? { commission_rep: hasSignedContract(workflow) ? commission_rep ?? lead.rep : null,
+      commission_role: hasSignedContract(workflow) ? commission_role : null,
       deal_fee_pct, deal_partner_pct, split_approved_by, split_approved_at } : {}),
     stage: workflow,
     legacyStage: !workflow_stage ? legacyLabels[stage] ?? null : null,
@@ -85,6 +88,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
       }
     }
     db.exec(meetingSchema);
+    db.exec(strategySchema);
     if (!db.prepare('PRAGMA table_info(document_versions)').all().some(column => column.name === 'activated_at')) {
       db.exec('ALTER TABLE document_versions ADD COLUMN activated_at TEXT');
     }
@@ -98,6 +102,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
     if (!settingsColumns.has('handa_supplied_pct')) db.exec('ALTER TABLE settings ADD COLUMN handa_supplied_pct INTEGER NOT NULL DEFAULT 800');
     if (!settingsColumns.has('enabled_markets')) db.exec('ALTER TABLE settings ADD COLUMN enabled_markets TEXT');
     if (!settingsColumns.has('sdr_followup_days')) db.exec('ALTER TABLE settings ADD COLUMN sdr_followup_days INTEGER NOT NULL DEFAULT 4');
+    if (!settingsColumns.has('latam_rates')) db.exec('ALTER TABLE settings ADD COLUMN latam_rates TEXT');
     const activityColumns = new Set(db.prepare('PRAGMA table_info(activity)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ event: 'TEXT', from_stage: 'TEXT', to_stage: 'TEXT', partner_id: 'INTEGER', requested_at: 'TEXT' })) {
       if (!activityColumns.has(name)) db.exec(`ALTER TABLE activity ADD COLUMN ${name} ${type}`);
@@ -107,6 +112,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
       if (demo) seed(db);
     }
     migrateRecoveries(db);
+    db.exec(backfillCommissionRoles);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -141,6 +147,7 @@ function migrateRecoveries(db) {
   if (!existing.has('payment_reference')) db.exec('ALTER TABLE recoveries ADD COLUMN payment_reference TEXT');
   if (!existing.has('created')) db.exec('ALTER TABLE recoveries ADD COLUMN created TEXT');
   if (!existing.has('fee_pct')) db.exec('ALTER TABLE recoveries ADD COLUMN fee_pct INTEGER');
+  if (!existing.has('latam_split')) db.exec('ALTER TABLE recoveries ADD COLUMN latam_split TEXT');
 }
 
 function migrateLeads(db) {
@@ -148,7 +155,7 @@ function migrateLeads(db) {
   const existing = new Set(db.prepare('PRAGMA table_info(leads)').all().map(column => column.name));
   const columns = { ipi: "TEXT NOT NULL DEFAULT ''", society: "TEXT NOT NULL DEFAULT ''", workflow_stage: 'TEXT',
     is_demo: 'INTEGER NOT NULL DEFAULT 0', next_contact: 'TEXT', contact_note: "TEXT NOT NULL DEFAULT ''",
-    commission_rep: 'INTEGER REFERENCES users(id)', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT',
+    commission_rep: 'INTEGER REFERENCES users(id)', commission_role: 'TEXT', tier: "TEXT CHECK (tier IN ('A', 'B'))", spreadsheet_rank: 'TEXT',
     signing_status: 'TEXT', signing_requested_at: 'TEXT', signed_at: 'TEXT', approved_by: 'INTEGER REFERENCES users(id)',
     signing_reason: 'TEXT', origin: "TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'))",
     ...segmentFields, ...splitFields, handa_route: "TEXT CHECK(handa_route IN ('direct', 'handoff'))" };
@@ -219,17 +226,28 @@ function seed(db) {
 }
 
 export async function getRecoveries(db, user) {
+  const staff = canReview(user.role);
   const rows = await db.prepare(`SELECT r.id, r.lead, r.amount, r.recovered, r.due, r.status, r.rate, r.fee_pct, r.paid_on, r.payment_reference, r.created,
-    COALESCE(l.commission_rep, l.rep) AS rep, l.rep AS follow_up_rep, l.name, l.artist, l.segment
+    r.latam_split, CASE WHEN r.latam_split IS NULL THEN COALESCE(l.commission_rep, l.rep) END AS rep,
+    l.rep AS follow_up_rep, l.name, l.artist, l.segment
     FROM recoveries r JOIN leads l ON l.id = r.lead
-    ${canReview(user.role) ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ?'} ORDER BY r.due IS NULL, r.due, r.id`)
-    .all(...(canReview(user.role) ? [] : [user.id]));
-  return rows.map(row => ({ ...row, commission: commission(row.amount, row.rate) }));
+    ${staff ? '' : 'WHERE COALESCE(l.commission_rep, l.rep) = ? OR r.latam_split IS NOT NULL'} ORDER BY r.due IS NULL, r.due, r.id`)
+    .all(...(staff ? [] : [user.id]));
+  return rows.flatMap(({ latam_split, ...row }) => {
+    if (!latam_split) return [{ ...row, commission: commission(row.amount, row.rate) }];
+    const split = JSON.parse(latam_split);
+    const own = split.filter(slice => slice.user === user.id);
+    if (!staff && !own.length) return [];
+    const shares = (staff ? split : own).map(slice => ({ ...slice, commission: commission(row.amount, slice.rate) }));
+    return [{ ...row, rep: staff ? null : user.id, rate: shares.reduce((total, slice) => total + slice.rate, 0),
+      commission: shares.reduce((total, slice) => total + slice.commission, 0), split: shares }];
+  });
 }
 
 export function viewRecovery({ follow_up_rep, segment, fee_pct, ...row }, user) {
   if (canReview(user.role) || follow_up_rep === user.id) {
     return !canReview(user.role) && segment === 'b2b' ? row : { ...row, fee_pct };
   }
-  return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission, rate: row.rate };
+  return { limited: true, artist: row.artist || row.name, amount: row.amount, commission: row.commission, rate: row.rate,
+    ...(row.split && { split: row.split, recovered: row.recovered, due: row.due, status: row.status, paid_on: row.paid_on }) };
 }

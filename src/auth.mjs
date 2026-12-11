@@ -119,12 +119,21 @@ export async function changeInitialPassword(db, req, user, { password }, trustPr
 export async function manageUsers(db, manager, method, path, input, markets = []) {
   const admin = manager.role === 'admin';
   const marketFor = (role, current = null) => {
-    if (role !== 'gestor') return null;
+    if (role === 'admin') return null;
     const market = input.market === undefined ? current : input.market || null;
+    if (role === 'team_lead' && !market) throw new HttpError(400, 'Informe o país do Team Lead.');
     if (market !== null && market !== current && !markets.includes(market)) throw new HttpError(400, 'Mercado inválido.');
     return market;
   };
+  const ensureAvailableCountry = async (role, market, except = 0) => {
+    if (role === 'team_lead' && await db.prepare(
+      "SELECT 1 FROM users WHERE role = 'team_lead' AND active = 1 AND market = ? AND id != ? LIMIT 1"
+    ).get(market, except)) throw new HttpError(409, 'Já existe um Team Lead ativo neste país.');
+  };
   const profileEdit = method === 'PATCH' && input.active !== false;
+  if (manager.role === 'team_lead' && method === 'GET' && path === '/api/users') {
+    return db.prepare("SELECT id, name, role, active, market FROM users WHERE role = 'partner' AND market = ? ORDER BY name, id").all(manager.market);
+  }
   if (!admin && !(manager.role === 'gestor' && (method === 'GET' || profileEdit))) {
     throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
   }
@@ -135,11 +144,13 @@ export async function manageUsers(db, manager, method, path, input, markets = []
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
     const email = normalizeEmail(input.email);
-    if (!['partner', 'gestor', 'admin'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!['partner', 'team_lead', 'gestor', 'admin'].includes(input.role)) throw new HttpError(400, 'Perfil inválido.');
     if (await db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    const market = marketFor(input.role);
+    await ensureAvailableCountry(input.role, market);
     const password = temporary();
     const { id } = await db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change, market)
-      VALUES (?, ?, ?, 1, ?, 1, ?) RETURNING id`).get(name, email, input.role, hashPassword(password), marketFor(input.role));
+      VALUES (?, ?, ?, 1, ?, 1, ?) RETURNING id`).get(name, email, input.role, hashPassword(password), market);
     return { user: await readUser(db, id), temporaryPassword: password };
   }
   const match = path.match(/^\/api\/users\/([1-9]\d*)(?:\/(reset-password))?$/);
@@ -156,20 +167,25 @@ export async function manageUsers(db, manager, method, path, input, markets = []
     if (!name || name.length > 250) throw new HttpError(400, 'Informe o nome do usuário.');
     const email = normalizeEmail(input.email);
     const { role } = input;
-    if (!['partner', 'gestor', 'admin'].includes(role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!['partner', 'team_lead', 'gestor', 'admin'].includes(role)) throw new HttpError(400, 'Perfil inválido.');
+    if (!admin && (role === 'team_lead' || target.role === 'team_lead')) {
+      throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
+    }
     if (!admin && ((role !== target.role && (role === 'admin' || target.role === 'admin' || target.id === manager.id)) ||
         (target.role === 'admin' && email !== target.email))) {
       throw new HttpError(403, 'Esta ação está disponível apenas para o gerente.');
     }
     if (await db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
     if (role !== 'admin') await keepAdmin();
-    if (target.role === 'partner' && role === 'gestor' &&
+    if (['partner', 'team_lead'].includes(target.role) && role === 'gestor' &&
         await db.prepare('SELECT 1 FROM leads WHERE rep = ? LIMIT 1').get(target.id)) {
       throw new HttpError(409, 'Reatribua os leads deste Partner antes de alterar o perfil.');
     }
-    const sessionRevoked = email !== target.email || role !== target.role;
+    const market = marketFor(role, target.market);
+    if (target.active) await ensureAvailableCountry(role, market, target.id);
+    const sessionRevoked = email !== target.email || role !== target.role || (role === 'team_lead' && market !== target.market);
     await db.prepare('UPDATE users SET name = ?, email = ?, role = ?, market = ? WHERE id = ?')
-      .run(name, email, role, marketFor(role, target.market), target.id);
+      .run(name, email, role, market, target.id);
     if (sessionRevoked) await revoke(db, target.id);
     return { user: await readUser(db, target.id), sessionRevoked };
   }
@@ -183,6 +199,7 @@ export async function manageUsers(db, manager, method, path, input, markets = []
   if (match[2] && method === 'POST') {
     const email = normalizeEmail(input.email ?? target.email);
     if (await db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, target.id)) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+    await ensureAvailableCountry(target.role, target.market, target.id);
     const password = temporary();
     await db.prepare('UPDATE users SET email = ?, active = 1, password_hash = ?, must_change = 1 WHERE id = ?')
       .run(email, hashPassword(password), target.id);
