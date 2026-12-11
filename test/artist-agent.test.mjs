@@ -110,3 +110,14 @@ test('artist-agent extraction preserves booking anchors wrapped across source li
   assert.equal(contact?.email, 'team@example.test');
   assert.equal(extractAgent('<p><a\n href="https://wa.me/5511999990000">\nArtist booking\n</a></p>', url)?.phone, '+5511999990000');
 });
+
+test('the public collector caps page bytes and scans malformed HTML without retrying every opening anchor', async () => {
+  const url = new URL('https://artist.example.test/booking');
+  const contact = '<p>Booking: <a href="mailto:team@example.test">Email</a></p>';
+  const nested = '<a href="/unfinished">'.repeat(8000) + '</p>';
+  assert.equal(extractAgent(nested + contact, url)?.email, 'team@example.test');
+  assert.equal(extractAgent('é'.repeat(100000) + contact, url), null);
+  const collect = createPublicContactCollector({ fetchPage: async page => page.pathname === '/robots.txt'
+    ? { status: 404 } : { status: 200, body: contact + 'é'.repeat(100000) } });
+  assert.equal(await collect([url.href], async () => true, { artistAgent: true }), null);
+});
