@@ -10,6 +10,7 @@ import { verificationQuotaColumns, verificationSchema } from './verification.mjs
 import { segmentFields, splitFields } from './segments.mjs';
 import { sdrSchema } from './sdr.mjs';
 import { strategySchema } from './strategy.mjs';
+import { backfillCommissionRoles } from './commissions.mjs';
 
 const legacyLabels = {
   contacted: 'Contato feito', qualified: 'Qualificado', diagnosis: 'Diagnóstico / levantamento',
@@ -110,6 +111,7 @@ export function openDb(file, { demo = process.env.HANDA_SEED_DEMO === '1' } = {}
       if (demo) seed(db);
     }
     migrateRecoveries(db);
+    db.exec(backfillCommissionRoles);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

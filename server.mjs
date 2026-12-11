@@ -691,10 +691,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (email && !emailPattern.test(email)) bad('Informe um endereço de e-mail válido, como nome@exemplo.com.');
     const stageChanged = next.stage !== old?.stage;
     if (validateOnly) return { id: old?.id };
+    const signedOwner = hasSignedContract(next.stage) ?
+      (hasSignedContract(old?.stage) ? stored.commission_rep ?? stored.rep : next.rep) : null;
     values.push(stageChanged ? legacyStageFor(next.stage) : stored.stage,
       stageChanged ? next.stage : stored.workflow_stage,
-      hasSignedContract(next.stage) ? old?.commission_rep ?? next.rep : null,
-      hasSignedContract(next.stage) ? old?.commission_role ?? await commissionRole(old?.commission_rep ?? next.rep) : null);
+      signedOwner, signedOwner == null ? null : stored?.commission_role ?? await commissionRole(signedOwner));
     return transaction(db, async () => {
       const evaluation = evaluatedLead && await db.prepare('SELECT snapshot FROM prospect_evaluations WHERE id = ? AND owner = ?')
         .get(input.evaluationId, user.id);

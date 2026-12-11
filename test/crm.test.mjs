@@ -238,6 +238,7 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
     ALTER TABLE leads DROP COLUMN workflow_stage;
     ALTER TABLE leads DROP COLUMN is_demo;
     ALTER TABLE leads DROP COLUMN commission_rep;
+    ALTER TABLE leads DROP COLUMN commission_role;
     ALTER TABLE recoveries DROP COLUMN paid_on;
     ALTER TABLE recoveries DROP COLUMN payment_reference;
     UPDATE leads SET notes = 'Nota anterior' WHERE id = 8;
@@ -264,6 +265,12 @@ test('migração preserva dados e funciona com gravações do servidor anterior'
   assert.equal(lead(10).spreadsheet_rank, 'G1');
   assert.equal(lead(10).stage, 'signed');
   assert.equal(lead(10).commission_rep, lead(10).rep);
+  const roleSnapshot = conn => conn.prepare('SELECT commission_role FROM leads WHERE id = 10').get().commission_role;
+  assert.equal(roleSnapshot(db), 'partner');
+  db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(lead(10).rep);
+  const migratedAgain = openDb(path);
+  assert.equal(roleSnapshot(migratedAgain), 'partner');
+  migratedAgain.close();
   assert.equal(lead(12).stage, 'lost');
   db.exec("UPDATE leads SET stage = 'signed', workflow_stage = 'claim' WHERE id = 8");
   previous.exec("UPDATE leads SET notes = 'Editado na versão anterior' WHERE id = 8");

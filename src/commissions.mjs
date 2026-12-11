@@ -1,3 +1,9 @@
+export const backfillCommissionRoles = `
+  UPDATE leads SET commission_role = (
+    SELECT role FROM users WHERE users.id = COALESCE(leads.commission_rep, leads.rep)
+  ) WHERE commission_role IS NULL AND stage = 'signed';
+`;
+
 export const latamDefaults = Object.freeze({
   crm_partner: 600, crm_team_override: 100, team_close: 700,
   sourced_partner: 800, sourced_team_override: 50,

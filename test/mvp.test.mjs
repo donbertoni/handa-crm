@@ -302,6 +302,12 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   await request('leads/' + local, teamSession, 403, { country: 'MX' }, 'PATCH');
   await request('reports', teamSession, 403);
   await request('settings', teamSession, 403);
+  await request('users/3', admin, 200, { name: 'first', email: 'first@example.test', role: 'team_lead', market: 'MX' }, 'PATCH');
+  await request('leads/' + crm, admin, 200, { rep: 1, notes: 'Follow-up reassigned after signing' }, 'PATCH');
+  assert.deepEqual({ ...db.prepare('SELECT commission_rep, commission_role FROM leads WHERE id = ?').get(crm) },
+    { commission_rep: 3, commission_role: 'partner' });
+  await request('users/3', admin, 200, { name: 'first', email: 'first@example.test', role: 'partner', market: 'BR' }, 'PATCH');
+  await request('leads/' + crm, admin, 200, { rep: 3 }, 'PATCH');
   const legacy = db.prepare("INSERT INTO recoveries (lead, rep, amount, status, rate) VALUES (?, 3, 10000, 'expected', 875) RETURNING *").get(crm);
   const receipt = (lead, amount = 1000000) => request('recoveries', admin, 201,
     { lead, amount, status: 'pending', recovered: '2024-02-01', due: '2024-03-01' });
@@ -324,7 +330,8 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   assert.deepEqual(teamWallet.recoveries.map(row => row.rate).sort((a, b) => a - b), [50, 100, 700]);
   assert.equal(teamWallet.commissionTotals.pending, 85000);
   assert.ok(teamWallet.recoveries.every(row => row.due === '2024-03-01' && row.split.every(slice => slice.user === team.id)));
-  assert.ok((await request('bootstrap?scope=wallet', first, 200)).recoveries.every(row => row.split?.every(slice => slice.user === 3) ?? true));
+  const partnerSession = await request('login', null, 200, { email: 'first@example.test', password: 'long fixture password' });
+  assert.ok((await request('bootstrap?scope=wallet', partnerSession, 200)).recoveries.every(row => row.split?.every(slice => slice.user === 3) ?? true));
   assert.equal((await request('bootstrap?scope=wallet', second, 200)).recoveries.length, 2);
   const config = { ...latamDefaults, crm_partner: 650 };
   await request('settings', gestor, 400, { latam_rates: { ...config, crm_partner: 950 } }, 'PATCH');

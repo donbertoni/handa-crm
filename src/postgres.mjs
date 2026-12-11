@@ -9,6 +9,7 @@ import { meetingSchema } from './meetings.mjs';
 import { segmentFields, splitFields } from './segments.mjs';
 import { sdrSchema } from './sdr.mjs';
 import { strategySchema } from './strategy.mjs';
+import { backfillCommissionRoles } from './commissions.mjs';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS users (
@@ -66,6 +67,7 @@ const schema = `
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS fee_pct INTEGER;
   ALTER TABLE recoveries ADD COLUMN IF NOT EXISTS latam_split TEXT;
   ALTER TABLE leads ADD COLUMN IF NOT EXISTS commission_role TEXT;
+  ${backfillCommissionRoles}
   ALTER TABLE leads ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'handa' CHECK(origin IN ('handa', 'partner'));
   ALTER TABLE leads ADD COLUMN IF NOT EXISTS handa_route TEXT CHECK(handa_route IN ('direct', 'handoff'));
   ${sdrSchema}
