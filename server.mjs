@@ -480,6 +480,22 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         totals, results };
     });
   }
+  if (signingAction && method === 'GET' && Number.isSafeInteger(Number(signingAction[1]))) {
+    const lead = await getLead(Number(signingAction[1]));
+    if (!reviewer && lead.rep !== user.id) missing();
+    const view = viewLead(lead);
+    const closer = view.commission_rep ?? lead.rep;
+    const config = await rates();
+    const terms = customTerms(lead) ? receiptTerms(lead, config) : null;
+    const split = terms ? [{ role: view.commission_role ?? await commissionRole(closer), user: closer, rate: terms.partner }]
+      : await receiptSplit(lead, closer, config);
+    return {
+      artist: lead.artist || lead.name,
+      ...(reviewer ? { rep: lead.rep, origin: lead.origin, handa_route: lead.handa_route, segment: lead.segment, deal_fee_pct: lead.deal_fee_pct,
+        deal_partner_pct: lead.deal_partner_pct, fee: terms?.fee ?? 2000 } : {}),
+      split: reviewer ? split : split.filter(slice => slice.user === user.id).map(({ role, rate }) => ({ role, rate })),
+    };
+  }
   if (signingAction && method === 'POST' && Number.isSafeInteger(Number(signingAction[1]))) {
     return transaction(db, async () => {
       const lead = viewLead(await getLead(Number(signingAction[1])));

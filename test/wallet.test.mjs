@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { latamDefaults } from '../src/commissions.mjs';
 
 test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'handa-ui-'));
@@ -35,7 +36,7 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
       json: async () => path.endsWith('/session') ? { user } : ['/api/sdr/queue', '/api/strategy'].includes(path) ? [] :
         path === '/api/partner/performance' ? { conversion: [], closing: null, contacted: { day: 0, week: 0, month: 0, semester: 0 }, leads: [] } : {
         user, leads: [...leads], reps: [], managers: [user], rate: 1000, commissionTotals: { expected: 0, pending: 0, paid: 100000 },
-        recoveries: [...recoveries], markets: ['BR'],
+        recoveries: [...recoveries], markets: ['BR'], latam_rates: latamDefaults,
       },
     });
     await import(pathToFileURL(join(dir, 'app.mjs')));
@@ -77,6 +78,15 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
     assert.doesNotMatch(node('main').innerHTML, /recovery-entry-hint/);
     user.role = 'partner';
     await go('wallet');
+    for (const [locale, role, pay, rate] of [
+      ['pt-BR', 'Perfil', 'Remuneração padrão', 'Fechamento CRM'],
+      ['en', 'Role', 'Standard compensation', 'CRM close'],
+      ['es', 'Perfil', 'Remuneración estándar', 'Cierre CRM'],
+    ]) {
+      await listeners.get('change')({ target: { dataset: { locale: '' }, value: locale } });
+      assert.ok(node('main').innerHTML.includes(`${role}:</strong> Partner`));
+      assert.ok(node('main').innerHTML.includes(`${pay}:</strong> ${rate}: 6%`));
+    }
     assert.match(node('nav').innerHTML, /data-page="performance"/);
     assert.match(node('nav').innerHTML, /data-page="strategy"/);
     const partnerWallet = node('main').innerHTML;
@@ -98,7 +108,8 @@ test('Recebimentos renderiza partindo de Leads mesmo sem Map.groupBy', async () 
   }
 });
 
-test('representante criado aparece de imediato no cadastro de artistas', async () => {
+test('representante criado aparece de imediato no cadastro de artistas', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const dir = await mkdtemp(join(tmpdir(), 'handa-ui-'));
   const originalFetch = globalThis.fetch;
   const originalFormData = globalThis.FormData;
@@ -114,10 +125,12 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
   let walletRequests = 0;
   let selectedPartnerInBrazil = true;
   let leadDetail;
+  let artistAgent = null;
+  const signingWrites = [];
   let download;
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
-      querySelector() {}, showModal() { this.open = true; }, innerHTML: '' });
+      querySelector() {}, showModal() { this.open = true; }, close() { this.open = false; }, innerHTML: '' });
     return elements.get(id);
   };
   try {
@@ -133,6 +146,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       getAll(key) { return this.form.values[key]; }
     };
     globalThis.fetch = async (path, { method, headers, body }) => {
+      if (path.startsWith('/api/leads/10') && method !== 'GET') signingWrites.push([path, JSON.parse(body)]);
       if (path === '/api/bdr/ingest') {
         assert.equal(method, 'POST');
         assert.equal(headers['Content-Type'], 'text/csv');
@@ -153,7 +167,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
         const scope = path.split('=').at(-1);
         if (scope === 'wallet') walletRequests++;
         return { ok: true, json: async () => ({
-          user, reps: reps.slice(), managers: [user, manager], rate: 1000, markets: markets.slice(),
+          user, reps: reps.slice(), managers: [user, manager], rate: 1000, markets: markets.slice(), latam_rates: latamDefaults,
           ...(scope === 'wallet' ? { recoveries: [], leads: [leadDetail] } : {}),
           ...(['approvals', 'pipeline'].includes(scope) ? { leads: leads.filter(lead => scope !== 'approvals' || lead.signing_status === 'pending')
             .map(lead => ({ ...lead })) } : {}),
@@ -162,7 +176,10 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
       return { ok: true, json: async () => ({
         '/api/session': { user },
         '/api/bootstrap': { user, leads: leads.map(lead => ({ ...lead })), reps: reps.slice(), managers: [user, manager], rate: 1000, recoveries: [], markets: markets.slice() },
-        '/api/leads/10': { lead: leadDetail, activity: [] },
+        '/api/leads/10': { lead: leadDetail, activity: [], artist_agent: artistAgent },
+        '/api/leads/10/signing': { artist: 'Artista recém-enviado', origin: 'handa', handa_route: 'handoff',
+          rep: rep.id, segment: leadDetail?.segment, fee: 2000,
+          split: [{ role: 'partner', user: rep.id, rate: 600 }, { role: 'manager', user: user.id, rate: 400 }] },
         '/api/alerts': [{ lead: 10, artist: 'Artista recém-enviado', created: '2026-03-10T12:00:00.000Z',
           flags: [{ 'pt-BR': 'Revisar promessas' }] }],
         '/api/performance?': { country: 'BR', partners: [{ id: rep.id, name: rep.name, recovered: 12345, stages: [], months: [] },
@@ -211,6 +228,8 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     assert.doesNotMatch(node('main').innerHTML, /data-form="strategy-decision"/);
     const form = { querySelector: () => ({}), dataset: { form: 'new-user' }, values: rep };
     await listeners.get('submit')({ target: { closest: () => form }, preventDefault() {} });
+    await click({ page: 'users' });
+    assert.match(node('main').innerHTML, /Nova representante[\s\S]*Partner[\s\S]*Remuneração padrão: Fechamento CRM: 6% · Lead próprio: 8%/);
     leads.push({ id: 10, name: 'Artista recém-enviado', rep: rep.id, stage: 'splits_confirmed', signing_status: 'pending',
       updated: '2026-03-10 12:00:00', signing_requested_at: '2026-03-10 12:00:00',
       icp_score: 76, icp_reasons: '["streaming","catalog"]' });
@@ -224,6 +243,37 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     assert.match(node('main').innerHTML, /Team Lead do país/);
     assert.match(node('main').innerHTML, /Aguardando LATAM Manager/);
     assert.match(node('main').innerHTML, /data-form="strategy-decision"/);
+    leadDetail = { ...leads.find(lead => lead.id === 10), segment: 'b2c', origin: 'handa', created: '2026-03-10 12:00:00' };
+    await click({ action: 'detail', id: '10' });
+    assert.match(node('dialog').innerHTML, /class="dialog-body"><section[^>]*><h3>Agente \/ Empresário<\/h3>[\s\S]*Nenhum contato[\s\S]*data-form="artist-agent"[\s\S]*Nome completo/);
+    assert.doesNotMatch(node('dialog').innerHTML, /Canal Handa|data-form="(?:origin|deal-split|handa-route)"/);
+    artistAgent = { name: 'Public Agent', agency: 'Booking Office', email: 'office@example.test', phone: '+55 11 2345-6789',
+      source: 'https://example.test/booking' };
+    for (const [locale, heading, field] of [
+      ['en', 'Agent / Manager', 'Professional name'], ['es', 'Agente / Mánager', 'Nombre profesional'],
+      ['pt-BR', 'Agente / Empresário', 'Nome profissional'],
+    ]) {
+      await listeners.get('change')({ target: { dataset: { locale: '' }, value: locale } });
+      await click({ action: 'detail', id: '10' });
+      const html = node('dialog').innerHTML;
+      assert.ok(html.includes(`<h3>${heading}</h3>`));
+      assert.ok(html.includes(`${field}<input name="name"`));
+      for (const value of Object.values(artistAgent)) assert.ok(html.includes(value));
+    }
+    leadDetail.segment = 'b2b';
+    await click({ action: 'detail', id: '10' });
+    assert.doesNotMatch(node('dialog').innerHTML, /Agente \/ Empresário|Canal Handa|data-form="deal-split"/);
+    await click({ action: 'approve-signing', id: '10' });
+    assert.match(node('dialog').innerHTML, /Remuneração na assinatura[\s\S]*Partner · Nova representante · 6%[\s\S]*LATAM Manager · João Bertoni · 4%/);
+    assert.match(node('dialog').innerHTML, /data-form="handa-route"[\s\S]*Salvar canal Handa[\s\S]*data-form="deal-split"[\s\S]*data-form="signing-confirm"/);
+    assert.deepEqual(signingWrites, []);
+    const submit = (form, mode, stage, values) => listeners.get('submit')({ target: { closest: () => ({
+      dataset: { form, id: '10', mode, stage }, querySelector: () => ({}), reportValidity: () => true, values,
+    }) }, preventDefault() {} });
+    await submit('deal-split', 'approve', '', { deal_fee_pct: '23', deal_partner_pct: '9' });
+    await submit('signing-confirm', 'approve', '', {});
+    assert.deepEqual(signingWrites, [['/api/leads/10/split', { deal_fee_pct: 2300, deal_partner_pct: 900 }],
+      ['/api/leads/10/signing', { decision: 'approve' }]]);
     await click({ page: 'leads' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
     assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*Artista sem evidência[\s\S]*Evidência insuficiente/);
@@ -254,6 +304,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async (
     await click({ page: 'funnel' });
     assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*>76\/100 · Alta<\/span>/);
     assert.match(node('main').innerHTML, /Artista em avaliação[\s\S]*Artista sem evidência/);
+    await listeners.get('change')({ target: { dataset: { move: '10' }, value: 'signed' } });
+    assert.match(node('dialog').innerHTML, /data-form="signing-confirm" data-id="10" data-mode="move" data-stage="signed"/);
+    assert.equal(signingWrites.length, 2);
     leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', commission_rep: rep.id, country: 'US',
       created: '2026-03-10 12:00:00', icp_snapshot: JSON.stringify({ score: 82, verdict: 'high', reasons: ['streaming'],
         at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };

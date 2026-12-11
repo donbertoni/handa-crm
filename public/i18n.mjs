@@ -14,6 +14,17 @@ export function preferredLocale(header = '') {
 }
 
 const messages = {
+  "Nenhum contato de agente ou empresário cadastrado.": ["No hay ningún contacto de agente o representante registrado.", "No agent or manager contact on file."],
+  "Remuneração na assinatura": ["Remuneración en la firma", "Compensation at signing"],
+  "Percentuais sobre os royalties recuperados. Recebimentos anteriores não mudam.": ["Porcentajes sobre las regalías recuperadas. Los cobros anteriores no cambian.", "Percentages apply to recovered royalties. Previous receipts are unchanged."],
+  "Nenhuma comissão para o seu perfil neste contrato.": ["No hay comisión para tu rol en este contrato.", "There is no commission for your role on this contract."],
+  "Confirmar etapa": ["Confirmar etapa", "Confirm stage"],
+  "Remuneração padrão": ["Remuneración estándar", "Standard compensation"],
+  "Fechamento CRM: {crm} · Lead próprio: {sourced}": ["Cierre CRM: {crm} · Lead propio: {sourced}", "CRM close: {crm} · Self-sourced lead: {sourced}"],
+  "Fechamento direto: {direct} · Fechamento por Team Lead: {team} · Fechamento por Partner: {crm} (CRM) / {sourced} (lead próprio)": ["Cierre directo: {direct} · Cierre por líder de equipo: {team} · Cierre por Partner: {crm} (CRM) / {sourced} (lead propio)", "Direct close: {direct} · Team Lead close: {team} · Partner close: {crm} (CRM) / {sourced} (self-sourced)"],
+  "Fechamento próprio: {close} · Cota em fechamentos por Partners: {crm} (CRM) / {sourced} (lead próprio)": ["Cierre propio: {close} · Participación en cierres por Partners: {crm} (CRM) / {sourced} (lead propio)", "Own close: {close} · Share of Partner closes: {crm} (CRM) / {sourced} (self-sourced)"],
+  "A remuneração depende da divisão definida na assinatura do contrato.": ["La remuneración depende del reparto definido en la firma del contrato.", "Compensation depends on the split set at contract signing."],
+  "Sem cota no pool LatAm padrão.": ["Sin participación en el fondo estándar de LatAm.", "No share in the standard LatAm pool."],
   "LATAM Manager": ["LATAM Manager", "LATAM Manager"],
   "Handa Global": ["Handa Global", "Handa Global"],
   "Aguardando {role}": ["En espera de {role}", "Awaiting {role}"],
