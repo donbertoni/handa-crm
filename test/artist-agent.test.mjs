@@ -55,7 +55,7 @@ test('artist-agent collector follows public booking links within the page budget
     return url.pathname === '/robots.txt' ? { status: 404 } :
       { status: 200, body: url.pathname === '/booking'
         ? '<p><a href="https://wa.me/5511999990000">Artist booking</a></p>'
-        : '<p>Manager: Stage Office</p><a href="https://www.themlc.com/">Artist management</a><a href="/booking">Booking</a>' };
+        : '<p>Manager: Stage Office</p><a href="https://www.themlc.com/">Artist management</a><a\n href = "/booking">\nBooking\n</a>' };
   } });
   const contact = await collect(['https://iswcnet.cisac.org/', 'https://artist.example.test/'], async () => true, { artistAgent: true });
   assert.equal(contact.phone, '+5511999990000');
@@ -96,4 +96,11 @@ test('artist-agent research does not finish on a name-only result and tries the 
   assert.equal(await tick(), true);
   assert.deepEqual(JSON.parse(db.prepare('SELECT artist_agent FROM leads').get().artist_agent),
     { name: 'Studio Name', agency: '', email: 'studio@example.test', phone: '', source: url });
+});
+
+test('artist-agent extraction preserves booking anchors wrapped across source lines', () => {
+  const url = new URL('https://artist.example.test/booking');
+  const contact = extractAgent('<p>Booking: <a\n class="contact"\n href="mailto:team@example.test">\nContact us\n</a></p>', url);
+  assert.equal(contact?.email, 'team@example.test');
+  assert.equal(extractAgent('<p><a\n href="https://wa.me/5511999990000">\nArtist booking\n</a></p>', url)?.phone, '+5511999990000');
 });

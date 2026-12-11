@@ -125,6 +125,8 @@ const phoneNumber = /\+[1-9](?:[\d(). -]{6,24})\d/;
 const plainText = html => html.replace(/<[^>]+>/g, ' ').replace(/&(?:nbsp|#160);/gi, ' ');
 const agentAnchors = /<a\b[^>]*\bhref\s*=\s*["']([^"'?#]+)(?:[?#][^"']*)?["'][^>]*>([\s\S]*?)<\/a>/gi;
 const emailRole = value => value.split('@')[0].replace(/[._%+-]/g, ' ');
+const joinHtmlLines = html => html.replace(/<a\b[^>]*>[\s\S]*?<\/a\s*>|<[^>]+>/gi,
+  element => element.replace(/\r?\n\s*/g, ' '));
 
 function contactValues(block) {
   const claims = { email: [], phone: [] };
@@ -176,7 +178,7 @@ function contactValues(block) {
 }
 
 export function extractAgent(html, url) {
-  const clean = html.replace(/<!--[\s\S]*?-->|<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, '');
+  const clean = joinHtmlLines(html.replace(/<!--[\s\S]*?-->|<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, ''));
   const descriptions = [...clean.matchAll(/<meta\s+(?:name|property)=["'](?:og:)?description["']\s+content=["']([^"']+)["']/gi)].map(match => match[1]);
   let partial = null;
   for (const block of [...clean.split(/<\/(?:div|p|li|section|footer)>|<br\s*\/?>|\r?\n/i), ...descriptions]) {
@@ -215,7 +217,7 @@ export function createPublicContactCollector({ fetchPage = read } = {}) {
             const contact = extractAgent(result.body, page);
             if (contact?.email || contact?.phone) return contact;
             partial ??= contact;
-            for (const [, href, label] of result.body.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([^<]{1,100})<\/a>/gi)) {
+            for (const [, href, label] of joinHtmlLines(result.body).matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([^<]{1,100})<\/a>/gi)) {
               if (pressRole.test(label) || (!agentRole.test(label) && !/\b(?:website|site oficial|sitio oficial)\b/i.test(label))) continue;
               const linked = webPage(new URL(href, page).href);
               if (linked && !selected.some(existing => existing.href === linked.href)) {
