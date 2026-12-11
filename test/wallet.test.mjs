@@ -127,10 +127,14 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
   let leadDetail;
   let artistAgent = null;
   const signingWrites = [];
+  let signingForms = [];
+  let signingError = false;
+  const signingErrorBox = { isConnected: true };
   let download;
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
-      querySelector() {}, showModal() { this.open = true; }, close() { this.open = false; }, innerHTML: '' });
+      querySelector() {}, querySelectorAll: () => signingForms, contains: () => true,
+      showModal() { this.open = true; }, close() { this.open = false; }, innerHTML: '' });
     return elements.get(id);
   };
   try {
@@ -147,6 +151,9 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     };
     globalThis.fetch = async (path, { method, headers, body }) => {
       if (path.startsWith('/api/leads/10') && method !== 'GET') signingWrites.push([path, JSON.parse(body)]);
+      if (path === '/api/leads/10/split' && method === 'PATCH' && signingError) {
+        return { ok: false, json: async () => ({ error: 'A comissão não pode ultrapassar a taxa da Handa.' }) };
+      }
       if (path === '/api/bdr/ingest') {
         assert.equal(method, 'POST');
         assert.equal(headers['Content-Type'], 'text/csv');
@@ -267,13 +274,30 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     assert.match(node('dialog').innerHTML, /Remuneração na assinatura[\s\S]*Partner · Nova representante · 6%[\s\S]*LATAM Manager · João Bertoni · 4%/);
     assert.match(node('dialog').innerHTML, /data-form="handa-route"[\s\S]*Salvar canal Handa[\s\S]*data-form="deal-split"[\s\S]*data-form="signing-confirm"/);
     assert.deepEqual(signingWrites, []);
-    const submit = (form, mode, stage, values) => listeners.get('submit')({ target: { closest: () => ({
-      dataset: { form, id: '10', mode, stage }, querySelector: () => ({}), reportValidity: () => true, values,
-    }) }, preventDefault() {} });
-    await submit('deal-split', 'approve', '', { deal_fee_pct: '23', deal_partner_pct: '9' });
-    await submit('signing-confirm', 'approve', '', {});
+    const signingForm = (form, values, saved = values) => ({
+      dataset: { form, id: '10', mode: 'approve', stage: '', signingTerms: JSON.stringify(saved) },
+      querySelector: selector => selector === '.form-error' ? signingErrorBox : {}, reportValidity: () => true, values,
+    });
+    const submit = form => listeners.get('submit')({ target: { closest: () => form }, preventDefault() {} });
+    const split = signingForm('deal-split', { deal_fee_pct: '23', deal_partner_pct: '9' }, { deal_fee_pct: '', deal_partner_pct: '' });
+    signingForms = [signingForm('handa-route', { route: '', partner: '5' }), split];
+    await submit(split);
+    const confirm = signingForm('signing-confirm', {});
+    await submit(confirm);
     assert.deepEqual(signingWrites, [['/api/leads/10/split', { deal_fee_pct: 2300, deal_partner_pct: 900 }],
       ['/api/leads/10/signing', { decision: 'approve' }]]);
+    await click({ action: 'approve-signing', id: '10' });
+    split.values = { deal_fee_pct: '24', deal_partner_pct: '10' };
+    signingError = true;
+    await submit(confirm);
+    assert.deepEqual(signingWrites.slice(2), [['/api/leads/10/split', { deal_fee_pct: 2400, deal_partner_pct: 1000 }]]);
+    assert.equal(signingErrorBox.textContent, 'A comissão não pode ultrapassar a taxa da Handa.');
+    assert.equal(node('dialog').open, true);
+    signingError = false;
+    await submit(confirm);
+    assert.deepEqual(signingWrites.slice(3), [['/api/leads/10/split', { deal_fee_pct: 2400, deal_partner_pct: 1000 }],
+      ['/api/leads/10/signing', { decision: 'approve' }]]);
+    signingForms = [];
     await click({ page: 'leads' });
     assert.match(node('main').innerHTML, /Artista recém-enviado/);
     assert.match(node('main').innerHTML, /Artista recém-enviado[\s\S]*Artista sem evidência[\s\S]*Evidência insuficiente/);
@@ -306,7 +330,7 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     assert.match(node('main').innerHTML, /Artista em avaliação[\s\S]*Artista sem evidência/);
     await listeners.get('change')({ target: { dataset: { move: '10' }, value: 'signed' } });
     assert.match(node('dialog').innerHTML, /data-form="signing-confirm" data-id="10" data-mode="move" data-stage="signed"/);
-    assert.equal(signingWrites.length, 2);
+    assert.equal(signingWrites.length, 5);
     leadDetail = { ...leads.find(lead => lead.id === 10), stage: 'signed', segment: 'b2b', commission_rep: rep.id, country: 'US',
       created: '2026-03-10 12:00:00', icp_snapshot: JSON.stringify({ score: 82, verdict: 'high', reasons: ['streaming'],
         at: '2026-03-09 12:00:00', formulaVersion: 2, version: 0 }) };

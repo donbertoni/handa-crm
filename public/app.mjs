@@ -1403,9 +1403,35 @@ function rolePay(role) {
       sourced: [1000 - rates.sourced_partner - rates.sourced_team_override, 1000 - rates.sourced_partner].map(percent).join('–') });
 }
 
+const signingTermsSelector = '[data-signing-terms]';
+const signingTermForms = ['origin', 'handa-route', 'deal-split'];
+let signingWritePending = false;
+
+async function saveSigningTerms(id, submitted = null) {
+  const edits = [...dialog.querySelectorAll(signingTermsSelector)].map(form => ({
+    form, values: Object.fromEntries(new FormData(form)), saved: JSON.parse(form.dataset.signingTerms),
+  })).filter(({ form, values, saved }) => form === submitted ||
+    Object.entries(values).some(([key, value]) => value !== saved[key]));
+  if (edits.some(({ form }) => !form.reportValidity())) return false;
+  for (const { form, values } of edits) {
+    const key = form.dataset.form;
+    const payload = key === 'handa-route' ? { route: values.route, partner: Number(values.partner) || null }
+      : key === 'deal-split' ? Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
+        .map(field => [field, values[field] === '' ? null : Math.round(Number(values[field]) * 100)])) : values;
+    await api('leads/' + id + '/' + (key === 'deal-split' ? 'split' : key), 'PATCH', payload);
+    form.dataset.signingTerms = JSON.stringify(values);
+  }
+  return true;
+}
+
 async function showSigning(id, mode = 'review', stage = '') {
   const terms = await api('leads/' + id + '/signing');
   const params = `data-id="${e(id)}" data-mode="${e(mode)}" data-stage="${e(stage)}"`;
+  const saved = values => `data-signing-terms="${e(JSON.stringify(values))}"`;
+  const eligible = isManager() ? state.data.reps.filter(row => row.active) : [];
+  const partner = eligible.some(row => row.id === terms.rep) ? String(terms.rep) : '';
+  const fee = terms.deal_fee_pct == null ? '' : String(terms.deal_fee_pct / 100);
+  const share = terms.deal_partner_pct == null ? '' : String(terms.deal_partner_pct / 100);
   const confirm = mode === 'move' ? t("Confirmar etapa") : mode === 'approve' ? t("Aprovar assinatura") :
     mode === 'request' ? t("Enviar para assinatura") : null;
   showDialog(mode === 'correct' ? t("Corrigir comissão") : t("Remuneração na assinatura"), `<div class="form-content">
@@ -1415,16 +1441,16 @@ async function showSigning(id, mode = 'review', stage = '') {
     ${terms.split.length ? `<ul>${terms.split.map(slice =>
       `<li>${e(roleLabel(slice.role))}${slice.user == null ? '' : ' · ' + e(repName(slice.user))} · ${percent(slice.rate)}</li>`).join('')}</ul>` :
       `<p>${t("Nenhuma comissão para o seu perfil neste contrato.")}</p>`}
-    ${isManager() ? `<form data-form="origin" ${params} class="form-grid">${select('origin', t("Origem para comissão"), originOptions(), terms.origin)}
-      <button class="secondary">${t("Salvar origem")}</button>${sdrError}</form>` : ''}
-    ${isManager() && terms.origin === 'handa' ? `<form data-form="handa-route" ${params} class="form-grid">
+    ${isManager() && terms.origin === 'handa' ? `<form data-form="handa-route" ${params} ${saved({ route: terms.handa_route ?? '', partner })} class="form-grid">
       ${select('route', t("Canal Handa"), [...(!terms.handa_route ? [['', t("Taxa padrão anterior")]] : []),
         ['direct', t("Handa direto (0% Partner)")], ['handoff', t("Encaminhar ao Partner")]], terms.handa_route ?? '', 'required')}
-      ${select('partner', t("Responsável"), [['', t("Selecione")], ...state.data.reps.filter(row => row.active).map(row => [row.id, row.name])], terms.rep)}
+      ${select('partner', t("Responsável"), [['', t("Selecione")], ...eligible.map(row => [row.id, row.name])], terms.rep)}
       <button class="secondary">${t("Salvar canal Handa")}</button>${sdrError}</form>` : ''}
-    ${isManager() && terms.segment === 'b2b' ? `<form data-form="deal-split" ${params} class="form-grid">
-      ${field('deal_fee_pct', t("Taxa da Handa (%)"), terms.deal_fee_pct == null ? '' : terms.deal_fee_pct / 100, 'number', 'min="0" max="100" step="0.01"')}
-      ${field('deal_partner_pct', t("Comissão do Partner (%)"), terms.deal_partner_pct == null ? '' : terms.deal_partner_pct / 100, 'number', 'min="0" max="100" step="0.01"')}
+    ${isManager() ? `<form data-form="origin" ${params} ${saved({ origin: terms.origin })} class="form-grid">${select('origin', t("Origem para comissão"), originOptions(), terms.origin)}
+      <button class="secondary">${t("Salvar origem")}</button>${sdrError}</form>` : ''}
+    ${isManager() && terms.segment === 'b2b' ? `<form data-form="deal-split" ${params} ${saved({ deal_fee_pct: fee, deal_partner_pct: share })} class="form-grid">
+      ${field('deal_fee_pct', t("Taxa da Handa (%)"), fee, 'number', 'min="0" max="100" step="0.01"')}
+      ${field('deal_partner_pct', t("Comissão do Partner (%)"), share, 'number', 'min="0" max="100" step="0.01"')}
       <p>${t("Em branco usa a taxa padrão. Só vale para novos recebimentos.")}</p>
       <button class="secondary">${t("Aprovar divisão comercial")}</button>${sdrError}</form>` : ''}
     </div>${confirm ? `<form data-form="signing-confirm" ${params}>${actions(confirm)}</form>` : ''}`);
@@ -1832,25 +1858,25 @@ document.addEventListener('submit', async event => {
   const form = event.target.closest('[data-form]');
   if (!form) return;
   event.preventDefault();
+  const { form: key, id } = form.dataset;
+  const signingWrite = key === 'signing-confirm' || signingTermForms.includes(key);
+  if (signingWrite && signingWritePending) return;
   const errorBox = form.querySelector('.form-error');
   const button = form.querySelector('button:not([type="button"])');
   button.disabled = true;
   errorBox.textContent = '';
   const data = Object.fromEntries(new FormData(form));
-  const { form: key, id } = form.dataset;
+  if (signingWrite) signingWritePending = true;
   try {
-    if (['origin', 'handa-route', 'deal-split'].includes(key)) {
-      if (!form.reportValidity()) return;
-      const payload = key === 'handa-route' ? { route: data.route, partner: Number(data.partner) || null }
-        : key === 'deal-split' ? Object.fromEntries(['deal_fee_pct', 'deal_partner_pct']
-          .map(key => [key, data[key] === '' ? null : Math.round(Number(data[key]) * 100)])) : data;
-      await api('leads/' + id + '/' + (key === 'deal-split' ? 'split' : key), 'PATCH', payload);
+    if (signingTermForms.includes(key)) {
+      if (!await saveSigningTerms(id, form)) return;
       await refresh();
       await showSigning(id, form.dataset.mode, form.dataset.stage);
       return;
     }
     if (key === 'signing-confirm') {
       const { mode, stage } = form.dataset;
+      if (isManager() && !await saveSigningTerms(id)) return;
       if (mode === 'move') await api('leads/' + id, 'PATCH', { stage });
       else await api('leads/' + id + '/signing', 'POST', { decision: mode });
       dialog.close();
@@ -2163,6 +2189,7 @@ document.addEventListener('submit', async event => {
     else toast(t(error.message));
   } finally {
     button.disabled = false;
+    if (signingWrite) signingWritePending = false;
   }
 });
 
