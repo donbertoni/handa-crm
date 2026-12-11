@@ -128,12 +128,14 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
   let artistAgent = null;
   const signingWrites = [];
   let signingForms = [];
+  let invalidSigningInputs = [];
   let signingError = false;
   const signingErrorBox = { isConnected: true };
   let download;
   const node = id => {
     if (!elements.has(id)) elements.set(id, { removeAttribute() {}, focus() {}, classList: { toggle() {} },
-      querySelector() {}, querySelectorAll: () => signingForms, contains: () => true,
+      querySelector() {}, querySelectorAll: selector => selector === '[data-signing-terms]' ? signingForms : invalidSigningInputs,
+      contains: () => true,
       showModal() { this.open = true; }, close() { this.open = false; }, innerHTML: '' });
     return elements.get(id);
   };
@@ -293,8 +295,21 @@ test('representante criado aparece de imediato no cadastro de artistas', async t
     assert.deepEqual(signingWrites, [['/api/leads/10/split', { deal_fee_pct: 2300, deal_partner_pct: 900 }],
       ['/api/leads/10/signing', { decision: 'approve' }]]);
     await click({ action: 'approve-signing', id: '10' });
-    split.values = { deal_fee_pct: '24', deal_partner_pct: '10' };
     origin.values = { origin: 'handa' };
+    split.values = { ...split.values, deal_fee_pct: '' };
+    let invalidReports = 0;
+    const incompleteFee = { validity: { badInput: true }, reportValidity() { invalidReports++; return false; } };
+    invalidSigningInputs = [incompleteFee];
+    split.reportValidity = incompleteFee.reportValidity;
+    const dialogBeforeInvalidSave = node('dialog').innerHTML;
+    await submit(origin);
+    assert.equal(node('dialog').innerHTML, dialogBeforeInvalidSave);
+    await submit(confirm);
+    assert.equal(invalidReports, 2);
+    assert.equal(signingWrites.length, 2);
+    invalidSigningInputs = [];
+    split.reportValidity = () => true;
+    split.values = { deal_fee_pct: '24', deal_partner_pct: '10' };
     const atomicRequest = ['/api/leads/10/signing', { decision: 'approve', terms: {
       origin: { origin: 'handa' }, split: { deal_fee_pct: 2400, deal_partner_pct: 1000 },
     } }];

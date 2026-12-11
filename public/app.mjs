@@ -1871,6 +1871,12 @@ document.addEventListener('submit', async event => {
   try {
     if (signingTermForms.includes(key)) {
       if (!form.reportValidity()) return;
+      const incomplete = [...dialog.querySelectorAll('[data-signing-terms] input[type="number"]:invalid')]
+        .find(control => control.validity.badInput);
+      if (incomplete) {
+        incomplete.reportValidity();
+        return;
+      }
       const drafts = Object.fromEntries(signingDrafts().filter(draft => draft.key !== key).map(draft => [draft.key, draft.changed]));
       await api('leads/' + id + '/' + signingTermPath(key), 'PATCH', signingTermPayload(key, data));
       await refresh();
