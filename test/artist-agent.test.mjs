@@ -76,6 +76,12 @@ test('artist-agent extraction keeps press addresses separate from booking in the
   assert.equal(extractAgent('<p>Booking info | <a href="mailto:news@example.test">Press</a></p>', url)?.email, undefined);
   assert.equal(extractAgent('<p>Press: ask our publicity team at <a href="mailto:news@example.test">Email</a> Booking: details coming soon</p>', url)?.email, undefined);
   assert.equal(extractAgent('<p>Booking: <a href="mailto:press@example.test">Booking</a></p>', url)?.email, undefined);
+  const withPressPhone = extractAgent('<p>Booking: team@example.test Press: <a href="tel:+5511999991111">Call us</a></p>', url);
+  assert.equal(withPressPhone?.email, 'team@example.test');
+  assert.equal(withPressPhone?.phone, undefined);
+  const withPressAlias = extractAgent('<p>Booking: <a href="mailto:press@example.test">Email</a> <a href="tel:+5511999992222">Call</a></p>', url);
+  assert.equal(withPressAlias?.email, undefined);
+  assert.equal(withPressAlias?.phone, '+5511999992222');
 });
 
 test('artist-agent research does not finish on a name-only result and tries the linked channel', async t => {

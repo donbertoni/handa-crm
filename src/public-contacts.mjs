@@ -118,6 +118,7 @@ function extract(html, url) {
 
 const agentRole = /(?:\b(?:booking|management|manager|mánager|empresári[oa]|empresari[oa]|contratación|contrataciones|contratação|contratacao|representación|agenciamento)\b)/iu;
 const pressRole = /\b(?:press|prensa|imprensa|media|mídia)\b/iu;
+const officialSite = /\b(?:website|site oficial|sitio oficial)\b/i;
 const agentAgency = /(?:agência|agency|agencia|escritório|oficina)\s*:\s*([^<>|\r\n]{1,120})/iu;
 const agentName = /(?:manager|mánager|empresári[oa]|empresari[oa])\s*:\s*([^<>|@:\r\n]{1,100})(?=[|\r\n<]|$)/iu;
 const emailAddress = /[a-z\d._%+-]+@[a-z\d.-]+\.[a-z]{2,}/i;
@@ -129,62 +130,55 @@ const joinHtmlLines = html => html.replace(/<a\b[^>]*>[\s\S]*?<\/a\s*>|<[^>]+>/g
   element => element.replace(/\r?\n\s*/g, ' '));
 
 function contactValues(block) {
-  const claims = { email: [], phone: [] };
-  const add = (kind, value, distance) => claims[kind].push({ value, distance });
-  const text = plainText(block.replace(agentAnchors, (anchor, href, htmlLabel) => {
-    const label = plainText(htmlLabel);
+  const contacts = {};
+  let role, offset = 0;
+  const add = (kind, value, label) => {
+    if (!value) return;
+    const alias = kind === 'email' ? emailRole(value) : '';
+    if (!pressRole.test(alias) && (label ?? role ?? (agentRole.test(alias) ? 'agent' : null)) === 'agent') {
+      contacts[kind] ??= value;
+    }
+  };
+  const scanText = text => {
+    const tokens = new RegExp('(?<email>' + emailAddress.source + ')|(?<phone>' + phoneNumber.source +
+      ')|(?<heading>' + agentRole.source + '|' + pressRole.source + ')\\s*[:–—]|(?<separator>[|;•])', 'giu');
+    for (const { groups } of text.matchAll(tokens)) {
+      if (groups.heading) role = pressRole.test(groups.heading) ? 'press' : 'agent';
+      else if (groups.separator) role = undefined;
+      else if (groups.email) add('email', groups.email);
+      else add('phone', groups.phone);
+    }
+  };
+  for (const match of block.matchAll(agentAnchors)) {
+    const [anchor, href, htmlLabel] = match;
+    scanText(plainText(block.slice(offset, match.index)));
+    offset = match.index + anchor.length;
+    const label = plainText(htmlLabel).replace(emailAddress, '').replace(phoneNumber, '');
+    const anchorRole = pressRole.test(label) ? 'press' : agentRole.test(label) ? 'agent' : undefined;
     const email = href.match(/^mailto:(.+)$/i)?.[1].match(emailAddress)?.[0];
     const phone = href.match(/^tel:(.+)$/i)?.[1].match(phoneNumber)?.[0] ??
       href.match(/^https:\/\/wa\.me\/([1-9]\d{7,14})\/?$/i)?.[1]?.replace(/^/, '+');
-    if (!email && !phone) return anchor;
-    if (pressRole.test(label) || (email && pressRole.test(emailRole(email)))) {
-      return ' Press: ' + label.replace(emailAddress, '').replace(phoneNumber, '') + ' ';
+    if (email || phone) {
+      add('email', email, role ?? anchorRole);
+      add('phone', phone, role ?? anchorRole);
+    } else if ((role ?? anchorRole) !== 'press' && (role === 'agent' || anchorRole === 'agent' || officialSite.test(label))) {
+      contacts.links ??= [];
+      contacts.links.push(href);
     }
-    if (agentRole.test(label)) {
-      if (email) add('email', email, 0);
-      if (phone) add('phone', phone, 0);
-      return ' ' + label.replace(emailAddress, '').replace(phoneNumber, '') + ' ';
-    }
-    const value = email ?? phone;
-    return ' ' + (label.includes(value) ? label : label + ' ' + value) + ' ';
-  }));
-  const candidates = [['email', emailAddress], ['phone', phoneNumber]].flatMap(([kind, re]) =>
-    [...text.matchAll(new RegExp(re, 'gi'))].map(match => ({ kind, value: match[0], at: match.index })));
-  const rolesText = [...candidates].sort((a, b) => b.at - a.at).reduce((plain, { at, value }) =>
-    plain.slice(0, at) + ' '.repeat(value.length) + plain.slice(at + value.length), text);
-  const roles = [...rolesText.matchAll(new RegExp(agentRole.source + '|' + pressRole.source, 'giu'))];
-  for (const { kind, value, at } of candidates) {
-    const end = at + value.length;
-    const local = kind === 'email' ? emailRole(value) : '';
-    if (pressRole.test(local)) continue;
-    let nearest, field;
-    for (const match of roles) {
-      const roleEnd = match.index + match[0].length;
-      const before = roleEnd <= at;
-      const gap = before ? text.slice(roleEnd, at) : text.slice(end, match.index);
-      if (/[|;•]/u.test(gap)) continue;
-      const distance = gap.trim().length;
-      const press = pressRole.test(match[0]);
-      if (before && /^\s*[:–—]/u.test(gap)) field = { distance, press };
-      if (!nearest || distance < nearest.distance || (distance === nearest.distance && (press || (!nearest.press && before)))) {
-        nearest = { distance, press };
-      }
-    }
-    nearest = field ?? nearest;
-    if (nearest ? !nearest.press : agentRole.test(local)) add(kind, value, nearest?.distance ?? 0);
   }
-  return Object.fromEntries(Object.entries(claims).map(([kind, values]) =>
-    [kind, values.reduce((best, value) => !best || value.distance < best.distance ? value : best, null)?.value]));
+  scanText(plainText(block.slice(offset)));
+  return contacts;
 }
 
-export function extractAgent(html, url) {
+export function extractAgent(html, url, links = []) {
   const clean = joinHtmlLines(html.replace(/<!--[\s\S]*?-->|<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, ''));
   const descriptions = [...clean.matchAll(/<meta\s+(?:name|property)=["'](?:og:)?description["']\s+content=["']([^"']+)["']/gi)].map(match => match[1]);
   let partial = null;
   for (const block of [...clean.split(/<\/(?:div|p|li|section|footer)>|<br\s*\/?>|\r?\n/i), ...descriptions]) {
     const plain = plainText(block).trim();
     if (plain.length > 600) continue;
-    const { email, phone } = contactValues(block);
+    const { email, phone, links: related = [] } = contactValues(block);
+    links.push(...related);
     if (!email && !phone && !agentRole.test(plain)) continue;
     const agency = plain.match(agentAgency)?.[1].trim();
     const labeledName = block.match(agentName)?.[1].trim();
@@ -214,12 +208,12 @@ export function createPublicContactCollector({ fetchPage = read } = {}) {
         const result = await fetchPage(page);
         if (result?.status === 200) {
           if (artistAgent) {
-            const contact = extractAgent(result.body, page);
+            const links = [];
+            const contact = extractAgent(result.body, page, links);
             if (contact?.email || contact?.phone) return contact;
             partial ??= contact;
-            for (const [, href, label] of joinHtmlLines(result.body).matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([^<]{1,100})<\/a>/gi)) {
-              if (pressRole.test(label) || (!agentRole.test(label) && !/\b(?:website|site oficial|sitio oficial)\b/i.test(label))) continue;
-              const linked = webPage(new URL(href, page).href);
+            for (const href of links) {
+              const linked = webPage(URL.parse(href, page)?.href);
               if (linked && !selected.some(existing => existing.href === linked.href)) {
                 selected.splice(index + 1, 0, linked);
                 break;
