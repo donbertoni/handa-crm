@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { createApp } from '../server.mjs';
 import { hashPassword } from '../src/auth.mjs';
+import { latamDefaults } from '../src/commissions.mjs';
 import { openDb } from '../src/db.mjs';
 import { createCleanup, firefliesEncryption } from '../src/meetings.mjs';
 import { createPublicContactCollector } from '../src/public-contacts.mjs';
@@ -254,6 +255,88 @@ test('replacing or removing the MusicBrainz label link clears only agent-owned p
   }
 });
 
+test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', async t => {
+  const { db, request, admin, gestor, first, second } = await setup(t);
+  const profile = { name: 'Brazil Team Lead', email: 'team@example.test', role: 'team_lead' };
+  await request('users', admin, 400, profile);
+  const { user: team, temporaryPassword } = await request('users', admin, 201, { ...profile, market: 'BR' });
+  const temporary = await request('login', null, 200, { email: profile.email, password: temporaryPassword });
+  await request('change-password', temporary, 200, { password: 'permanent fixture password' });
+  const teamSession = await request('login', null, 200, { email: profile.email, password: 'permanent fixture password' });
+  await request('users/' + team.id, admin, 400, { ...profile, market: '' }, 'PATCH');
+  await request('users/' + team.id, gestor, 403, { ...profile, market: 'MX' }, 'PATCH');
+  db.prepare("UPDATE users SET market = CASE id WHEN 3 THEN 'BR' ELSE 'MX' END WHERE id IN (3, 4)").run();
+  assert.deepEqual((await request('users', teamSession, 200)).map(({ id }) => id), [3]);
+  const idea = { title: 'Local onboarding', body: 'Pair new Partners with an experienced closer.', country: 'BR' };
+  await request('strategy', first, 403);
+  await request('strategy', first, 403, idea);
+  await request('strategy', teamSession, 403, { ...idea, country: 'MX' });
+  const { id: brazilIdea } = await request('strategy', teamSession, 201, idea);
+  const { id: mexicoIdea } = await request('strategy', gestor, 201, { ...idea, country: 'MX' });
+  assert.deepEqual((await request('strategy', teamSession, 200)).map(row => row.id), [brazilIdea]);
+  assert.equal((await request('strategy', admin, 200)).length, 2);
+  await request('strategy/' + brazilIdea, gestor, 403, { status: 'rejected' }, 'PATCH');
+  await request('strategy/' + brazilIdea, teamSession, 403, { status: 'approved' }, 'PATCH');
+  await request('strategy/' + brazilIdea, admin, 200, { status: 'approved', note: 'Pilot approved' }, 'PATCH');
+  await request('strategy/' + mexicoIdea, admin, 200, { status: 'rejected' }, 'PATCH');
+  await request('strategy/' + brazilIdea, admin, 409, { status: 'rejected' }, 'PATCH');
+  const [approved] = await request('strategy', teamSession, 200);
+  assert.deepEqual([approved.submitted_by, approved.decided_by, approved.status, approved.decision_note],
+    [team.id, 1, 'approved', 'Pilot approved']);
+  assert.ok(approved.decided_at >= approved.submitted_at);
+  const create = (name, rep, country = 'BR', origin = 'handa') =>
+    request('leads', admin, 201, { name, rep, country, origin, stage: 'signed' });
+  const { id: crm } = await create('CRM Partner close', 3);
+  const { id: own } = await create('Partner own lead', 3, 'BR', 'partner');
+  const { id: local } = await create('Country Team Lead close', team.id);
+  const { id: direct } = await create('Manager direct close', 1, 'MX');
+  const { id: fallback } = await create('CRM without Team Lead', 4, 'MX');
+  const { id: ownFallback } = await create('Partner lead without Team Lead', 4, 'MX', 'partner');
+  for (const [id, partner] of [[crm, 3], [local, team.id], [fallback, 4]]) {
+    await request('leads/' + id + '/handa-route', admin, 200, { route: 'handoff', partner }, 'PATCH');
+  }
+  assert.deepEqual((await request('bootstrap?scope=pipeline', teamSession, 200)).leads.map(({ id }) => id).sort(), [crm, own, local]);
+  await request('leads/' + crm, teamSession, 200);
+  await request('leads/' + direct, teamSession, 404);
+  await request('leads/' + crm, teamSession, 404, { country: 'BR' }, 'PATCH');
+  await request('leads/' + local, teamSession, 403, { country: 'MX' }, 'PATCH');
+  await request('reports', teamSession, 403);
+  await request('settings', teamSession, 403);
+  const legacy = db.prepare("INSERT INTO recoveries (lead, rep, amount, status, rate) VALUES (?, 3, 10000, 'expected', 875) RETURNING *").get(crm);
+  const receipt = (lead, amount = 1000000) => request('recoveries', admin, 201,
+    { lead, amount, status: 'pending', recovered: '2024-02-01', due: '2024-03-01' });
+  const inserted = {};
+  for (const [lead, expected] of [
+    [crm, [[3, 600], [team.id, 100], [1, 300]]],
+    [own, [[3, 800], [team.id, 50], [1, 150]]],
+    [local, [[team.id, 700], [1, 300]]],
+    [direct, [[1, 1000]]],
+    [fallback, [[4, 600], [1, 400]]],
+    [ownFallback, [[4, 800], [1, 200]]],
+  ]) {
+    const { id } = await receipt(lead);
+    inserted[lead] = id;
+    const row = db.prepare('SELECT latam_split, fee_pct FROM recoveries WHERE id = ?').get(id);
+    assert.equal(row.fee_pct, 2000);
+    assert.deepEqual(JSON.parse(row.latam_split).map(slice => [slice.user, slice.rate]), expected);
+  }
+  const teamWallet = await request('bootstrap?scope=wallet', teamSession, 200);
+  assert.deepEqual(teamWallet.recoveries.map(row => row.rate).sort((a, b) => a - b), [50, 100, 700]);
+  assert.equal(teamWallet.commissionTotals.pending, 85000);
+  assert.ok(teamWallet.recoveries.every(row => row.due === '2024-03-01' && row.split.every(slice => slice.user === team.id)));
+  assert.ok((await request('bootstrap?scope=wallet', first, 200)).recoveries.every(row => row.split?.every(slice => slice.user === 3) ?? true));
+  assert.equal((await request('bootstrap?scope=wallet', second, 200)).recoveries.length, 2);
+  const config = { ...latamDefaults, crm_partner: 650 };
+  await request('settings', gestor, 400, { latam_rates: { ...config, crm_partner: 950 } }, 'PATCH');
+  assert.deepEqual((await request('settings', gestor, 200, { latam_rates: config }, 'PATCH')).latam_rates, config);
+  const { id: updated } = await receipt(crm, 2000000);
+  assert.equal(db.prepare('SELECT rate FROM recoveries WHERE id = ?').get(updated).rate, 650);
+  assert.equal(db.prepare('SELECT rate FROM recoveries WHERE id = ?').get(inserted[crm]).rate, 600);
+  assert.deepEqual(db.prepare('SELECT * FROM recoveries WHERE id = ?').get(legacy.id), legacy);
+  await request('users/' + team.id, admin, 200, { ...profile, market: 'MX' }, 'PATCH');
+  await request('bootstrap', teamSession, 401);
+});
+
 test('B2B lead validation, split approval, receipt snapshots and segment analytics are server enforced', async t => {
   const { db, request, admin, gestor, first } = await setup(t);
   const company = { name: 'Fixture label', country: 'BR', rep: 3, segment: 'b2b', business_type: 'label', stage: 'signed', roster_size: 50 };
@@ -273,7 +356,7 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   assert.equal(saved.split_approved_by, 2);
   assert.ok(saved.split_approved_at);
   assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
-    [[800, 2000], [650, 1900]]);
+    [[600, 2000], [650, 1900]]);
   const { lead: partner, recoveries } = await request('leads/' + id, first, 200);
   assert.equal(partner.partner_commission_pct, 650);
   assert.equal(partner.deal_fee_pct, undefined);
@@ -457,7 +540,7 @@ test('SDR uses public inputs, requires approval, and queues follow-ups without s
   await request(lead + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   await request('recoveries', admin, 201, { lead: id, amount: 20000, status: 'pending', recovered: '2024-02-01' });
   assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
-    [[0, 2000], [800, 2000]]);
+    [[0, 2000], [600, 2000]]);
   await request(base, second, 404);
   await request('sdr/settings', gestor, 403);
   assert.equal((await request('sdr/settings', admin, 200)).sdr_followup_days, 4);
@@ -1059,9 +1142,9 @@ test('Performance credits signing and recovery Partners after their leads are re
 
   const { partners } = await request('performance?country=BR', gestor, 200);
   const metrics = row => [row.name, row.leads, row.contracts, row.recovered, row.commission];
-  assert.deepEqual(partners.map(metrics), [['first', 0, 1, 0, 0], ['second', 2, 0, 0, 0], ['third', 0, 0, 10000, 800]]);
+  assert.deepEqual(partners.map(metrics), [['first', 0, 1, 0, 0], ['second', 2, 0, 0, 0], ['third', 0, 0, 10000, 600]]);
   assert.equal(partners[0].months[0].contracts, 1);
-  assert.equal(partners[2].months[0].commission, 800);
+  assert.equal(partners[2].months[0].commission, 600);
   assert.deepEqual((await request('performance?country=MX', gestor, 200)).partners, []);
 });
 

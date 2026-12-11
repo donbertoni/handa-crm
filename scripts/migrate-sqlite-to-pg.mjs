@@ -11,13 +11,14 @@ import { sdrTables } from '../src/sdr.mjs';
 
 export const tables = {
   users: ['id', 'name', 'role', 'email', 'password_hash', 'active', 'must_change', 'locale', 'market'],
-  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct', 'enabled_markets', 'sdr_followup_days'],
+  settings: ['id', 'rate', 'handa_fee_pct', 'handa_supplied_pct', 'enabled_markets', 'sdr_followup_days', 'latam_rates'],
   leads: ['id', 'name', 'artist', 'email', 'phone', 'country', 'genre', 'distributor', 'publisher', 'links', 'tracks',
     'estimate', 'source', 'rep', 'notes', 'stage', 'created', 'updated', 'ipi', 'society', 'workflow_stage', 'is_demo',
     'next_contact', 'contact_note', 'commission_rep', 'tier', 'spreadsheet_rank', 'signing_status', 'signing_requested_at', 'signed_at', 'approved_by', 'signing_reason', 'origin',
-    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields), 'handa_route', 'artist_agent'],
+    ...enrichmentFields, ...Object.keys(icpLeadTypes), ...Object.keys(segmentFields), ...Object.keys(splitFields), 'handa_route', 'artist_agent', 'commission_role'],
   activity: ['id', 'lead', 'author', 'body', 'at', 'event', 'from_stage', 'to_stage', 'partner_id', 'requested_at'],
-  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct'],
+  strategy_ideas: ['id', 'title', 'country', 'body', 'submitted_by', 'submitted_at', 'status', 'decided_by', 'decided_at', 'decision_note'],
+  recoveries: ['id', 'lead', 'rep', 'amount', 'recovered', 'due', 'status', 'rate', 'paid_on', 'payment_reference', 'created', 'fee_pct', 'latam_split'],
   icp_proposals: ['id', 'base_version', 'weights', 'rationale', 'model', 'status', 'requested_by', 'requested_at', 'decided_by', 'decided_at'],
   document_versions: ['id', 'kind', 'label', 'pdf', 'sha256', 'created_at', 'created_by', 'activated_at'],
   onboarding_invites: ['id', 'code_hash', 'expires_at', 'created_at', 'created_by', 'revoked_at', 'used_at', 'gov_hash', 'gov_agreement', 'gov_details_hash', 'gov_pdf'],
@@ -40,7 +41,7 @@ export const tables = {
   bdr_discovery_pending: ['country', 'identity', 'payload', 'evidence', 'created'],
 };
 
-const nonSerialTables = [...Object.keys(sdrTables), 'prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
+const nonSerialTables = [...Object.keys(sdrTables), 'strategy_ideas', 'prospect_evaluations', 'bdr_candidates', 'agent_instructions', 'fireflies_config', 'meetings', 'meeting_delete_attempts',
   'agent_sources', 'verification_jobs', 'verification_evidence', 'bdr_chats', 'bdr_discovery_config', 'agent_daily_goals', 'bdr_discovery_runs', 'bdr_discovery_pending'];
 const snapshotOrder = { agent_sources: 'source', verification_jobs: 'kind, target, source', bdr_chats: 'owner',
   bdr_discovery_pending: 'country, identity', sdr_drafts: 'parent IS NOT NULL, created_at, id', sdr_contact_checks: 'lead, day' };
@@ -57,6 +58,7 @@ const optionalFields = new Map([
   ['settings.handa_fee_pct', 2000], ['settings.handa_supplied_pct', 800],
   ['settings.sdr_followup_days', 4],
   ['leads.artist_agent', null], ['sdr_drafts.artist_agent_recipient', null],
+  ['settings.latam_rates', null], ['leads.commission_role', null], ['recoveries.latam_split', null],
   ...[...enrichmentFields, ...Object.keys(icpLeadTypes)].map(field => ['leads.' + field, null]),
 ]);
 

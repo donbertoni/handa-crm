@@ -1,4 +1,4 @@
-import { audienceFields, canReview, commission, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, crmDateMillis, csvText, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -48,6 +48,7 @@ const paths = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.7 2.5-2 .9-2.4-.7-2 3.5 1.9 1.7v2.2l-1.9 1.7 2 3.5 2.4-.7 2 .9L9 21h6l.7-2.5 2-.9 2.4.7 2-3.5-1.9-1.7v-2.2l1.9-1.7-2-3.5-2.4.7-2-.9L15 3z"/>',
   users: '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
   approvals: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>',
+  strategy: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12h.01"/>',
   sdr: '<path d="M4 5h16v12H8l-4 3zM8 9h8m-8 4h5"/>',
   reports: '<path d="M4 3v17h17M8 16v-4m5 4V8m5 8V5"/>',
   prospecting: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
@@ -85,9 +86,13 @@ const repName = id => id === state.data.user.id ? state.data.user.name : owners(
 const repOptions = () => owners().map(({ id, name }) => [id, name]);
 const isAdmin = () => state.data.user.role === 'admin';
 const isManager = () => canReview(state.data.user.role);
-const canEdit = () => state.data.user.role !== 'gestor';
-const roleLabel = role => t({ admin: 'Gerente (Admin)', gestor: 'Gestor', partner: 'Partner' }[role]);
-const title = (tag, name, description, action = '') => `<section class="page-heading"><div><p class="eyebrow"><i></i> ${tag}</p><h1>${name}</h1><p class="subtitle">${description}</p></div>${action}</section>`;
+const isTeamLead = () => state.data.user.role === 'team_lead';
+const canEdit = lead => state.data.user.role !== 'gestor' && (!isTeamLead() || !lead || lead.rep === state.data.user.id);
+const roleLabel = role => t({ admin: 'Gerente (Admin)', gestor: 'Gestor', partner: 'Partner', team_lead: 'Team Lead do país', manager: 'Manager LatAm' }[role]);
+const managementPages = new Set(['approvals', 'dashboard', 'alerts', 'sdr', 'icp', 'import', 'reports', 'users', 'strategy', 'settings']);
+const title = (tag, name, description, action = '') => `<section class="page-heading"><div><p class="eyebrow"><i></i> ${tag}</p><h1>${name}</h1>
+  ${(managementPages.has(state.page) || isManager() && ['wallet', 'performance'].includes(state.page)) ? `<span class="pill stage-verified">${t("Acesso restrito à gestão")}</span>` : ''}
+  <p class="subtitle">${description}</p></div>${action}</section>`;
 const stat = (label, value, caption, glyph) => `<article class="metric"><div class="metric-top"><span>${label}</span><i>${icon(glyph)}</i></div><strong>${value}</strong><small>${caption}</small></article>`;
 const addLead = () => canEdit() ? `<button class="primary" data-action="new">${icon('plus')} ${t("Cadastrar artista")}</button>` : '';
 const artistCount = count => t(count === 1 ? '{count} artista' : '{count} artistas', { count: number.format(count) });
@@ -115,11 +120,11 @@ function pageGroups() {
     ['Agentes', [['prospecting', 'Agente BDR'], ['sdr', 'Agente SDR'], ['icp', 'Aprendizado ICP']]],
     ['Vendas', [['leads', 'Leads'], ['funnel', 'Funil'], ...(isAdmin() ? [['import', 'Importar leads']] : [])]],
     ['Financeiro', [['wallet', 'Recebimentos']]],
-    ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Usuários']]],
+    ['Gestão', [['reports', 'Relatórios'], ['performance', 'Performance'], ['users', 'Equipe'], ['strategy', 'Estratégia']]],
     ['Ajuda', [['documents', 'Documentação']]],
     [null, [['settings', 'Configurações']]],
   ] : [[null, [['funnel', 'Meu funil'], ['leads', 'Meus leads'], ['prospecting', 'Agente BDR'], ['wallet', 'Meus ganhos'],
-    ['performance', 'Performance'], ['documents', 'Documentação']]]];
+    ...(isTeamLead() ? [['users', 'Equipe'], ['strategy', 'Estratégia']] : [['performance', 'Performance']]), ['documents', 'Documentação']]]];
 }
 
 const pages = () => pageGroups().flatMap(([, tabs]) => tabs);
@@ -141,7 +146,7 @@ function render() {
   q('account-name').textContent = state.data.user.name;
   q('account-role').textContent = roleLabel(state.data.user.role);
   try {
-    main.innerHTML = ({ dashboard, funnel, prospecting, leads, wallet, sdr: sdrPage, approvals, reports, performance, alerts, settings, icp: icpPage, documents, users, import: importPage })[state.page]();
+    main.innerHTML = ({ dashboard, funnel, prospecting, leads, wallet, sdr: sdrPage, approvals, reports, performance, alerts, settings, icp: icpPage, documents, users, strategy, import: importPage })[state.page]();
   } catch (error) {
     console.error(error);
     main.innerHTML = `<p class="form-error" role="alert">${t("Não foi possível carregar esta área. Tente novamente ou selecione outra opção no menu.")}</p>`;
@@ -173,9 +178,11 @@ function dashboard() {
         return `<div class="bar-row"><span><i class="dot stage-${stage}"></i>${t(label)}</span><svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="stage-${stage}" width="${total / count * 100}" height="8"/></svg><b>${total}</b></div>`;
       }).join('')}</div></section>
       <section class="panel"><div class="panel-heading"><div><h2>${t("Comissões da equipe")}</h2><p>${t("Por representante e situação do pagamento.")}</p></div></div>
-      <div class="rep-list">${[...reps, ...state.data.managers.filter(manager => recoveries.some(row => row.rep === manager.id))].map(rep => {
-        const entries = recoveries.filter(row => row.rep === rep.id);
-        const sum = value => entries.filter(r => r.status === value).reduce((total, r) => total + r.commission, 0);
+      <div class="rep-list">${[...reps, ...state.data.managers.filter(manager => recoveries.some(row =>
+        row.split ? row.split.some(slice => slice.user === manager.id) : row.rep === manager.id))].map(rep => {
+        const sum = value => recoveries.filter(r => r.status === value).reduce((total, r) => total + (r.split ?
+          r.split.filter(slice => slice.user === rep.id).reduce((subtotal, slice) => subtotal + slice.commission, 0) :
+          r.rep === rep.id ? r.commission : 0), 0);
         return `<article class="rep-row"><div class="person"><span class="avatar">${e(initials(rep.name))}</span><strong>${e(rep.name)}</strong></div><dl><div><dt>${t("Previsto")}</dt><dd>${money(sum('expected'))}</dd></div><div><dt>${t("A receber")}</dt><dd>${money(sum('pending'))}</dd></div><div><dt>${t("Pago")}</dt><dd>${money(sum('paid'))}</dd></div></dl></article>`;
       }).join('')}</div></section>
     </div>`;
@@ -287,13 +294,13 @@ function funnel() {
     segmentSwitch() + (isManager() ? '' : followUps()) + filters(true) + `<div class="board" id="results" tabindex="0" aria-label="${t("Etapas do funil")}">${boardResults()}</div>`;
 }
 
-const canMove = lead => canEdit() && (isAdmin() || (!hasSignedContract(lead.stage) && lead.signing_status !== 'pending'));
+const canMove = lead => canEdit(lead) && (isAdmin() || (!hasSignedContract(lead.stage) && lead.signing_status !== 'pending'));
 const stageOptions = lead => translated(stages.filter(([key]) => isAdmin() || !hasSignedContract(key) || key === lead.stage));
 const signedLabel = partner => e(t("Assinado, trazido por {name}", { name: partner }));
 const signingBadge = lead => (lead.commission_rep || lead.commission_owner_name) && hasSignedContract(lead.stage)
   ? `<span class="pill stage-signed">${signedLabel(lead.commission_owner_name || repName(lead.commission_rep))}</span>`
   : lead.signing_status === 'pending' ? `<span class="pill stage-verified">${t("Aguardando assinatura")}</span>` : '';
-const signingButton = lead => state.data.user.role === 'partner' && lead.stage === 'splits_confirmed' && lead.signing_status !== 'pending'
+const signingButton = lead => (state.data.user.role === 'partner' || isTeamLead()) && canEdit(lead) && lead.stage === 'splits_confirmed' && lead.signing_status !== 'pending'
   ? `<button class="secondary" data-action="request-signing" data-id="${lead.id}">${t("Enviar para assinatura")}</button>` : '';
 
 function boardResults() {
@@ -312,7 +319,7 @@ function boardResults() {
 function wallet() {
   const manager = isManager();
   const admin = isAdmin();
-  const { recoveries, leads, commissionTotals, handa_fee_pct: fee = 2000, partner_sourced_pct: sourced = 1000, handa_supplied_pct: supplied = 800 } = state.data;
+  const { recoveries, leads, commissionTotals } = state.data;
   const recoveryHint = admin && !leads.some(lead => hasSignedContract(lead.stage))
     ? t("Disponível quando um lead chegar a Contrato assinado.") : '';
   const sum = status => commissionTotals[status];
@@ -327,22 +334,19 @@ function wallet() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const commissionNote = t("A Handa cobra {fee}% do valor total recuperado. Desse valor total, você recebe {sourced}% se trouxe o lead ou {supplied}% se a Handa indicou o lead. A Handa fica com o restante da própria taxa.", {
-    fee: number.format(fee / 100), sourced: number.format(sourced / 100), supplied: number.format(supplied / 100),
-  });
-  const example = 1000000;
-  const feeAmount = commission(example, fee);
-  const splitExample = rate => ({
-    partner: 'US$ ' + amountFormat.format(commission(example, rate) / 100),
-    handa: 'US$ ' + amountFormat.format((feeAmount - commission(example, rate)) / 100),
-  });
+  const commissionNote = t("Nos contratos padrão, 80% ficam com o artista, 10% com Kosi e Matt e 10% compõem o pool LatAm. Recebimentos anteriores mantêm sua divisão original.");
+  const commissionCell = row => `<b>${money(row.commission)}</b>${row.split?.length ?
+    row.split.map(slice => `<small>${roleLabel(slice.role)}${manager ? ' · ' + e(repName(slice.user)) : ''} · ${number.format(slice.rate / 100)}% · ${money(slice.commission)}</small>`).join('') :
+    `<small>${number.format(row.rate / 100)}%</small>`}`;
   const columns = [t("Artista"), ...(manager ? [t("Comissão de")] : []), t("Valor recuperado / previsto"), t("Comissão"),
     t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(admin ? [t("Ações")] : [])];
   const rowCells = row => row.limited ? [
-    `<b>${e(row.artist)}</b>`, money(row.amount), `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`, '—', '—', '—', '—',
+    `<b>${e(row.artist)}</b>`, money(row.amount), commissionCell(row),
+    row.recovered ? date(row.recovered) : '—', row.due ? date(row.due) : '—', row.status ? statusBadge(row.status) : '—',
+    row.paid_on ? date(row.paid_on) : '—',
   ] : [
     `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [e(repName(row.rep))] : []), money(row.amount),
-    `<b>${money(row.commission)}</b><small>${number.format(row.rate / 100)}%</small>`,
+    commissionCell(row),
     date(row.recovered), date(row.due), statusBadge(row.status),
     row.status === 'paid' ? (row.paid_on ? date(row.paid_on) : t("Data não registrada")) +
       (row.payment_reference ? `<small>${t("Ref.:")} ${e(row.payment_reference)}</small>` : '') : '—',
@@ -356,10 +360,7 @@ function wallet() {
     admin ? t("Registre os valores recuperados e acompanhe os repasses à equipe.") : manager ? t("Acompanhe os recebimentos e repasses à equipe.") : t("Acompanhe suas comissões por artista e os pagamentos previstos."),
     admin ? `<div class="recovery-entry"><button class="primary" data-action="recovery"${recoveryHint ? ` disabled title="${e(recoveryHint)}" aria-describedby="recovery-entry-hint"` : ''}>${icon('plus')} ${t("Registrar recebimento")}</button>
       ${recoveryHint ? `<p id="recovery-entry-hint">${e(recoveryHint)}</p>` : ''}</div>` : '') +
-    (manager ? '' : `<aside class="commission-note">${icon('wallet')} <div><p><strong>${t("Como sua comissão funciona")}</strong>${e(commissionNote)}</p>
-      <p>${e(t("Exemplo: de {total} recuperados, a taxa da Handa é {fee}.", { total: 'US$ ' + amountFormat.format(example / 100), fee: 'US$ ' + amountFormat.format(feeAmount / 100) }))}</p>
-      <ul><li>${e(t("Lead trazido pelo Partner: {partner} para você, {handa} para a Handa.", splitExample(sourced)))}</li>
-      <li>${e(t("Lead indicado pela Handa: {partner} para você, {handa} para a Handa.", splitExample(supplied)))}</li></ul></div></aside>`) +
+    `<aside class="commission-note">${icon('wallet')} <div><p><strong>${t("Como sua comissão funciona")}</strong> ${e(commissionNote)}</p></div></aside>` +
     (state.data.signedContracts?.length ? `<section class="panel signed-contracts"><div class="panel-heading"><h2>${t("Contratos assinados")}</h2></div>
       <ul class="due-list">${state.data.signedContracts.map(contract => `<li><span><strong>${e(contract.artist)}</strong><small>${signedLabel(state.data.user.name)}</small></span>
       ${contract.signed_at ? `<time>${date(contract.signed_at.slice(0, 10))}</time>` : ''}</li>`).join('')}</ul></section>` : '') +
@@ -380,9 +381,36 @@ function wallet() {
     </section></div>`;
 }
 
+const strategyStatuses = { submitted: 'Enviada', approved: 'Aprovada', rejected: 'Rejeitada' };
+function strategyHistory(review = false) {
+  return `<section class="panel document-section"><h2>${t("Propostas de estratégia")}</h2>
+    ${(state.strategyIdeas ?? []).map(idea => `<article class="document-item"><h3>${e(idea.title)} · ${e(countryName(idea.country))}</h3>
+      <p>${t("Enviada")} · ${e(idea.submitted_name)} · ${e(at(idea.submitted_at))}</p>
+      <p>${e(idea.body).replaceAll('\n', '<br>')}</p>
+      ${idea.status !== 'submitted' ? `<p>${t(strategyStatuses[idea.status])} · ${e(idea.decided_name)} · ${e(at(idea.decided_at))}
+        ${idea.decision_note ? ' · ' + e(idea.decision_note) : ''}</p>` : review && isAdmin() ?
+        `<form data-form="strategy-decision" data-id="${e(idea.id)}">
+          ${field('note', t("Nota da decisão (opcional)"), '', 'text', 'maxlength="1000"')}
+          <div class="lead-actions"><button class="primary" name="status" value="approved">${t("Aprovar")}</button>
+          <button class="secondary" name="status" value="rejected">${t("Rejeitar")}</button></div>
+          <p class="form-error" role="alert"></p></form>` : ''}
+    </article>`).join('') || empty(t("Nenhuma proposta de estratégia."))}</section>`;
+}
+
+function strategy() {
+  const markets = isTeamLead() ? state.data.markets.filter(code => code === state.data.user.market) : state.data.markets;
+  return title(t("Gestão"), t("Estratégia"), t("Envie ideias e playbooks para aprovação e acompanhe as decisões.")) +
+    `<section class="panel document-section"><form data-form="strategy-submit" class="form-grid">
+      ${field('title', t("Título"), '', 'text', 'required maxlength="150"')}
+      ${select('country', t("País"), countries(markets), state.data.user.market ?? '', 'required')}
+      <label class="field wide">${t("Ideia ou playbook")}<textarea name="body" required maxlength="5000" rows="5"></textarea></label>
+      <button class="primary">${t("Enviar para aprovação")}</button><p class="form-error" role="alert"></p>
+    </form></section>` + strategyHistory();
+}
+
 function approvals() {
   const rows = state.data.leads.filter(lead => lead.signing_status === 'pending');
-  return title(t("Relacionamento"), t("Aprovações"), t("Revise os contratos enviados para assinatura.")) + sdrQueue() +
+  return title(t("Relacionamento"), t("Aprovações"), t("Revise os contratos enviados para assinatura.")) + strategyHistory(true) + sdrQueue() +
     `<section class="panel"><div class="table-wrap"><table><thead><tr>${[
       "Artista", "Partner", "Estimativa", "Solicitado em", "Ações",
     ].map(label => `<th>${t(label)}</th>`).join('')}</tr></thead><tbody>
@@ -568,7 +596,7 @@ function reports() {
     `<form data-form="report-filters" class="panel report-filters">
       ${dateField('from', t("Início do período"), f.from)}
       ${dateField('to', t("Fim do período"), f.to)}
-      ${select('partner', t("Partner"), [['', t("Todos os Partners")], ...state.data.reps.map(row => [row.id, row.name])], f.partner ?? '')}
+      ${select('partner', t("Partner"), [['', t("Todos os Partners")], ...state.data.reps.filter(row => row.role !== 'team_lead').map(row => [row.id, row.name])], f.partner ?? '')}
       ${select('tier', t("Tier"), [['', t("Todos os tiers")], ...tiers], f.tier ?? '')}
       ${select('country', t("País"), [['', t("Todos os países")], ...countries()], f.country ?? '')}
       ${select('segment', t("Segmento"), segmentChoices(), f.segment ?? '')}
@@ -701,7 +729,9 @@ function importPage() {
       ${summary(result)}${table(result)}</section>` : '');
 }
 
-const rateFields = [['handa_fee_pct', 'Taxa da Handa (%)'], ['partner_sourced_pct', 'Lead trazido pelo Partner (%)'], ['handa_supplied_pct', 'Lead indicado pela Handa (%)']];
+const rateFields = [['crm_partner', 'Fechamento CRM: Partner (%)'], ['crm_team_override', 'Fechamento CRM por Partner: Team Lead (%)'],
+  ['team_close', 'Fechamento CRM por Team Lead: Team Lead (%)'], ['sourced_partner', 'Lead próprio: Partner (%)'],
+  ['sourced_team_override', 'Lead próprio: Team Lead (%)']];
 const originOptions = () => [['handa', t("Indicado pela Handa")], ['partner', t("Trazido pelo Partner")]];
 const usPotentialOptions = () => [['', t("Não definido")], ['low', t("Baixo")], ['medium', t("Médio")], ['high', t("Alto")]];
 const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos do artista")],
@@ -881,8 +911,8 @@ function bdrQueue() {
         ${row.referring_partner_active ?
           `<p>${t("Partner")}: ${e(state.data.reps.find(rep => rep.id === row.payload.referring_partner)?.name ?? '—')}</p>` :
           select('rep', t("Partner"), [['', t(row.payload.referring_partner == null ? "Sem Partner" : "Selecione")],
-            ...state.data.reps.filter(rep => row.payload.referring_partner == null ||
-              (rep.active && rep.id !== row.payload.referring_partner)).map(rep => [rep.id, rep.name])],
+            ...state.data.reps.filter(rep => rep.role !== 'team_lead' && (row.payload.referring_partner == null ||
+              (rep.active && rep.id !== row.payload.referring_partner))).map(rep => [rep.id, rep.name])],
             '', row.payload.referring_partner == null ? '' : 'required')}
         <button class="primary" ${row.explanation_pending ? 'disabled' : ''}>${t("Aprovar como lead")}</button>
         ${row.explanation_pending ? `<p role="status">${t("Explicação do ICP pendente.")}</p>` : ''}
@@ -951,7 +981,8 @@ function icpPage() {
 function settings() {
   return title(t("Administração"), t("Configurações"), t("Gerencie o percentual aplicado às novas comissões.")) +
     `<section class="panel settings"><h2>${t("Comissão dos representantes")}</h2><p>${t("O percentual incide sobre o valor recuperado para o artista, não sobre a taxa da Handa. Alterações não afetam os recebimentos já registrados.")}</p>
-      <form data-form="settings" novalidate>${rateFields.map(([key, label]) => field(key, t(label), state.data[key] / 100, 'number', 'min="0" max="100" step="0.01" required')).join('')}
+      <p>${t("O Manager recebe o saldo dos 10% e acumula a parcela do Team Lead quando não há um Team Lead no país.")}</p>
+      <form data-form="settings">${rateFields.map(([key, label]) => field(key, t(label), (state.data.latam_rates?.[key] ?? 0) / 100, 'number', 'min="0" max="10" step="0.01" required')).join('')}
       <button class="primary">${t("Salvar configuração")}</button><p class="form-error" role="alert"></p></form>
     </section>` + (isAdmin() ? `<section class="panel document-section"><h2>${t("Mercados ativos")}</h2>
     <form data-form="markets"><div class="form-grid">${countries().map(([code, name]) =>
@@ -1117,7 +1148,7 @@ function showAuth(user = null, message = '') {
   Object.assign(state, { authUser: user, data: null, users: null, page: '', search: '', stage: '', rep: '', tier: '', genre: '', country: '', segment: '',
     report: null, reportFilters: null, reportSort: null, importDraft: null, importResult: null, icp: null, ...scoreFilters, documents: null,
     prospectDraft: null, prospectResult: null, bdr: null, bdrCountry: '', bdrSegment: '', bdrSummary: null, bdrChat: null, verificationStatus: null,
-    performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null, sdrQueue: null });
+    performance: null, performanceComparison: null, performanceFilters: null, fireflies: null, instructions: null, alerts: null, sdrQueue: null, strategyIdeas: null });
   main.innerHTML = '';
   q('workspace').hidden = true;
   auth.hidden = false;
@@ -1137,12 +1168,14 @@ async function enter(user) {
   if (user.locale) setLocale(user.locale);
   else if (locale !== defaultLocale) await api('locale', 'PATCH', { locale });
   if (user.must_change) return showAuth(user);
-  const [data, queue] = await Promise.all([
+  const [data, queue, strategyIdeas] = await Promise.all([
     api('bootstrap'),
     canReview(user.role) ? api('sdr/queue').then(rows => ({ rows }), error => ({ error })) : null,
+    canReview(user.role) ? api('strategy').catch(() => null) : null,
   ]);
   state.data = data;
   state.sdrQueue = queue?.rows;
+  state.strategyIdeas = strategyIdeas;
   state.page = pages()[0][0];
   render();
   auth.hidden = true;
@@ -1155,27 +1188,45 @@ async function loadUsers() {
   state.users = await api('users');
 }
 
+function orgChart() {
+  showDialog(t("Organograma"), `<p>${t("Handa Global (Kosi e Matt) → Manager LatAm → Team Leads por país → Partners locais")}</p>
+    <p>${t("O Team Lead lidera a performance dos Partners do seu país e cria playbooks e estratégias para desenvolver todos.")}</p>
+    <p>${t("No Q1, o Partner de melhor desempenho pode evoluir para Team Lead. Liderar o desempenho da equipe e desenvolver os outros faz parte do papel.")}</p>
+    <h3>${t("Pool de 10% da LatAm")}</h3>
+    <p>${t("Nos contratos padrão, 80% ficam com o artista, 10% com Kosi e Matt e 10% compõem o pool LatAm. Recebimentos anteriores mantêm sua divisão original.")}</p>
+    <ul>
+      <li>${t("CRM fechado pelo Partner: 6% Partner, 1% Team Lead, 3% Manager.")}</li>
+      <li>${t("CRM fechado pelo Team Lead: 7% Team Lead, 3% Manager.")}</li>
+      <li>${t("Fechamento direto pelo Manager ou SDR: 10% Manager.")}</li>
+      <li>${t("Lead próprio do Partner: 8% Partner, 0,5% Team Lead, 1,5% Manager.")}</li>
+      <li>${t("Na Fase 1 do Brasil, João acumula as duas funções: 4% nos leads do CRM fechados por Partners e 2% nos leads próprios de Partners.")}</li>
+    </ul>`);
+}
+
 function users() {
-  return title(t("Administração"), t("Usuários"), isAdmin() ? t("Crie contas, desative acessos e gere senhas temporárias.") : t("Edite os dados dos perfis."),
-    isAdmin() ? `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>` : '') +
+  const description = isAdmin() ? "Crie contas, desative acessos e gere senhas temporárias." :
+    isTeamLead() ? "Acompanhe os Partners do seu país." : "Edite os dados dos perfis.";
+  return title(t("Administração"), t("Equipe"), t(description),
+    `<div class="lead-actions"><button class="secondary" data-action="org-chart">${t("Organograma")}</button>
+    ${isAdmin() ? `<button class="primary" data-action="new-user">${t("Criar usuário")}</button>` : ''}</div>`) +
     `<section class="panel"><div class="table-wrap"><table class="users-table" role="table"><thead><tr><th>${t("Nome")}</th><th>${t("E-mail")}</th><th>${t("Perfil")}</th><th>${t("Acesso")}</th><th>${t("Ações")}</th></tr></thead>
-    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}${user.role === 'gestor' && user.market ? ' · ' + e(countryName(user.market)) : ''}</td>
+    <tbody>${(state.users ?? []).map(user => `<tr><td><strong>${e(user.name)}</strong></td><td>${e(user.email || '—')}</td><td>${roleLabel(user.role)}${user.market ? ' · ' + e(countryName(user.market)) : ''}</td>
     <td><small class="mobile-heading" aria-hidden="true">${t("Acesso")}</small>${user.active ? (user.must_change ? t("Senha temporária") : t("Ativo")) : t("Inativo")}</td><td>
-      <div class="user-actions"><button class="secondary" data-action="edit-user" data-id="${user.id}">${user.id === state.data.user.id ? t("Editar minha conta") : t("Editar perfil")}</button>
+      <div class="user-actions">${isManager() && (isAdmin() || user.role !== 'team_lead') ? `<button class="secondary" data-action="edit-user" data-id="${user.id}">${user.id === state.data.user.id ? t("Editar minha conta") : t("Editar perfil")}</button>` : ''}
         ${isAdmin() && user.id !== state.data.user.id ? `<button class="secondary" data-action="reset-user" data-id="${user.id}">${user.active ? t("Redefinir senha") : t("Ativar acesso")}</button>
         ${user.active ? `<button class="danger" data-action="disable-user" data-id="${user.id}">${t("Desativar")}</button>` : ''}` : ''}</div></td></tr>`).join('')}</tbody></table></div></section>`;
 }
 
 function editUserForm(user) {
   if (!user) return;
-  const roles = isAdmin() ? ['partner', 'gestor', 'admin'] :
+  const roles = isAdmin() ? ['partner', 'team_lead', 'gestor', 'admin'] :
     user.role === 'admin' || user.id === state.data.user.id ? [user.role] : ['partner', 'gestor'];
   showDialog(t("Editar perfil"), `<form class="dialog-form" data-form="edit-user" data-id="${user.id}" novalidate>
     <div class="form-content"><div class="form-grid">
     ${field('name', t("Nome completo *"), user.name, 'text', 'maxlength="250"')}
     ${field('email', t("E-mail da conta *"), user.email, 'email', 'maxlength="254"' + (!isAdmin() && user.role === 'admin' ? ' readonly' : ''))}
     ${select('role', t("Perfil"), roles.map(role => [role, roleLabel(role)]), user.role)}
-    ${select('market', t("Mercado padrão do Gestor"), [['', t("Não definido")], ...countries([...new Set([...state.data.markets, ...(user.market ? [user.market] : [])])])], user.market ?? '')}
+    ${select('market', t("País ou mercado do perfil"), [['', t("Não definido")], ...countries([...new Set([...state.data.markets, ...(user.market ? [user.market] : [])])])], user.market ?? '')}
     </div><p>${t("Alterar o e-mail ou o perfil encerra as sessões dessa conta.")}</p></div>${actions(t("Salvar perfil"))}</form>`);
 }
 
@@ -1184,8 +1235,8 @@ function userForm(user) {
     <div class="form-content"><div class="form-grid">
     ${user ? '' : field('name', t("Nome completo *"), '', 'text', 'maxlength="250"')}
     ${field('email', t("E-mail da conta *"), user?.email, 'email', 'maxlength="254"')}
-    ${user ? '' : select('role', t("Perfil"), ['partner', 'gestor', 'admin'].map(role => [role, roleLabel(role)]), 'partner')}
-    ${user ? '' : select('market', t("Mercado padrão do Gestor"), [['', t("Não definido")], ...countries(state.data.markets)], '')}
+    ${user ? '' : select('role', t("Perfil"), ['partner', 'team_lead', 'gestor', 'admin'].map(role => [role, roleLabel(role)]), 'partner')}
+    ${user ? '' : select('market', t("País ou mercado do perfil"), [['', t("Não definido")], ...countries(state.data.markets)], '')}
     </div></div>${actions(user ? t("Gerar senha") : t("Criar usuário"))}</form>`);
 }
 
@@ -1210,7 +1261,7 @@ const amountField = (key, label, value, required = '') => field(key, label, valu
 const dateField = (key, label, value) => field(key, label, dateEntry(value), 'text', `inputmode="numeric" placeholder="${t("dd/mm/aaaa")}" maxlength="10" data-date`);
 
 function leadForm(lead = {}) {
-  const country = marketCode(lead.country);
+  const country = marketCode(lead.country) ?? (isTeamLead() ? state.data.user.market : null);
   const legacyCountry = lead.id && lead.country && !country ? lead.country : null;
   const marketChoices = countries([...new Set([...(state.data.markets ?? latamMarkets), ...(country ? [country] : [])])]);
   showDialog(lead.id ? t("Editar artista") : t("Cadastrar artista"), `<form class="dialog-form" data-form="lead" data-id="${lead.id || ''}" novalidate><div class="form-content">
@@ -1334,8 +1385,8 @@ async function showDetail(id) {
   if (isManager() && lead.commission_rep) pairs.push([t("Comissão de"), e(repName(lead.commission_rep))]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(lead.contact_note)]);
   showDialog(lead.artist || lead.name, `<div class="detail-actions">
-    ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit() ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
-    <button class="primary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>
+    ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit(lead) ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
+    ${isTeamLead() ? '' : `<button class="primary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>`}
     ${signingButton(lead)}
     <button class="secondary" data-action="meetings" data-id="${id}">${t("Reuniões")}</button>
     ${lead.icp_reasons ? `<button class="secondary" data-action="icp-explain" data-id="${id}">${t("Explicar esta nota")}</button>` : ''}
@@ -1360,7 +1411,7 @@ async function showDetail(id) {
   ${prospectAssessment(lead)}
   ${verificationView(verification, true)}
   ${royaltySignals(lead, verification)}
-  <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit() ? `<form data-form="note" data-id="${id}">
+  <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit(lead) ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
     <button class="secondary">${t("Salvar nota")}</button><p class="form-error" role="alert"></p>
   </form>` : ''}<ul>${activity.map(item => `<li><b>${e(item.authorName)}</b><small>${at(item.at)}</small><p>${e(t(item.body))}</p></li>`).join('')}</ul></section>`);
@@ -1462,7 +1513,7 @@ document.addEventListener('click', async event => {
     const scope = ['funnel', 'leads'].includes(page) ? 'pipeline'
       : ['dashboard', 'wallet', 'approvals', 'sdr', 'settings'].includes(page) ? page : 'workspace';
     try {
-      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus, , sdrQueue, sdrSettings] = await Promise.all([
+      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus, , sdrQueue, sdrSettings, strategyIdeas] = await Promise.all([
         api('bootstrap?scope=' + scope),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
@@ -1477,6 +1528,7 @@ document.addEventListener('click', async event => {
         page === 'prospecting' && isManager() ? loadBdr() : null,
         ['approvals', 'sdr'].includes(page) ? api('sdr/queue') : null,
         page === 'settings' && isAdmin() ? api('sdr/settings') : null,
+        ['strategy', 'approvals'].includes(page) ? api('strategy') : null,
       ]);
       if (request !== navigation) return;
       if (data.user.id !== state.data.user.id || data.user.role !== state.data.user.role) {
@@ -1499,6 +1551,7 @@ document.addEventListener('click', async event => {
       if (verificationStatus) state.verificationStatus = verificationStatus;
       if (sdrQueue) state.sdrQueue = sdrQueue;
       if (sdrSettings) state.sdrSettings = sdrSettings;
+      if (strategyIdeas) state.strategyIdeas = strategyIdeas;
       state.page = page;
       render();
       main.focus({ preventScroll: true });
@@ -1622,6 +1675,7 @@ document.addEventListener('click', async event => {
       } finally { button.disabled = false; }
     }
     if (action === 'edit-user') editUserForm(state.users?.find(user => user.id === Number(id)));
+    if (action === 'org-chart') orgChart();
     if (action === 'reset-user') userForm(state.users.find(user => user.id === Number(id)));
     if (action === 'disable-user' && confirm(t("Desativar o acesso deste usuário?"))) {
       await api('users/' + id, 'PATCH', { active: false });
@@ -1766,6 +1820,13 @@ document.addEventListener('submit', async event => {
     if (key === 'document-upload') {
       await api('documents/versions', 'POST', { kind: data.kind, label: data.label, pdf: await readDocumentFile(data.pdf) });
       await reloadDocuments();
+      return;
+    }
+    if (key === 'strategy-submit' || key === 'strategy-decision') {
+      if (key === 'strategy-submit') await api('strategy', 'POST', data);
+      else await api('strategy/' + id, 'PATCH', { ...data, status: event.submitter?.value });
+      state.strategyIdeas = await api('strategy');
+      if (['strategy', 'approvals'].includes(state.page)) render();
       return;
     }
     if (key === 'prospect') {
@@ -1988,7 +2049,7 @@ document.addEventListener('submit', async event => {
     }
     if (key === 'settings') {
       if (rateFields.some(([key]) => data[key] === '' || !Number.isFinite(Number(data[key])))) throw new Error(t("Informe um percentual de 0 a 100."));
-      await api('settings', 'PATCH', Object.fromEntries(rateFields.map(([key]) => [key, Math.round(Number(data[key]) * 100)])));
+      await api('settings', 'PATCH', { latam_rates: Object.fromEntries(rateFields.map(([key]) => [key, Math.round(Number(data[key]) * 100)])) });
     }
     if (key === 'artist-agent') {
       if (!form.reportValidity()) return;

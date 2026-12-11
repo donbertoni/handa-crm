@@ -94,7 +94,8 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
   const { result: overview } = await call('bootstrap', { cookie });
   assert.equal(overview.leads[0].commission_rep, user.user.id);
   assert.equal(overview.recoveries[0].amount, body.amount);
-  assert.equal(overview.commissionTotals.pending, 80000000000);
+  assert.equal(overview.commissionTotals.pending, 100000000000);
+  assert.deepEqual(overview.recoveries[0].split.map(({ rate }) => rate), [600, 400]);
   const { result: detail } = await call('leads/' + lead.id, { cookie });
   assert.equal(detail.activity[0].authorName, 'João Bertoni');
   for (const field of ['partner_sourced_pct', 'handa_supplied_pct']) {
@@ -107,7 +108,7 @@ test('PostgreSQL: autenticação, lead e comissões pelo mesmo servidor', { skip
     if (origin === 'handa') await call('leads/' + signed.id + '/handa-route', { cookie, method: 'PATCH', body: { route: 'handoff', partner: user.user.id } });
     const { result: receipt } = await call('recoveries', { cookie, body: { ...body, lead: signed.id }, status: 201 });
     assert.deepEqual(await store.withConnection(db => db.prepare('SELECT rate, fee_pct FROM recoveries WHERE id = ?').get(receipt.id)),
-      { rate: 2000, fee_pct: 2000 });
+      { rate: origin === 'partner' ? 800 : 600, fee_pct: 2000 });
   }
   await call('leads/' + lead.id, { cookie, method: 'PATCH', body: { youtube_url: 'https://www.youtube.com/@artista' } });
   await call('bdr/chat', { cookie, body: { action: 'search', name: 'Artist', country: 'BR' } });
