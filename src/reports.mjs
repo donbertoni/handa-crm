@@ -8,6 +8,8 @@ const days = (start, end) => Math.max(0, (crmDateMillis(end) - crmDateMillis(sta
 const average = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const ratio = (converted, total) => total ? converted / total : null;
 const signingPartner = (event, lead) => event.partner ?? lead.commission_rep ?? lead.rep;
+const ownerCommission = (row, owner) => row.split ?
+  row.split.filter(slice => slice.user === owner).reduce((sum, slice) => sum + slice.commission, 0) : row.commission;
 
 function stageEvent(entry) {
   if (entry.to_stage) return { from: entry.from_stage, to: entry.to_stage, at: entry.at, partner: entry.partner_id };
@@ -94,7 +96,7 @@ export function buildReport({ leads, activity, recoveries, partners }, { from, t
         (!from || lead.next_contact >= from)).length,
       conversion: ratio(converted, cohort.length), contracts: signingTimes.length,
       recovered: ownerReceipts.reduce((sum, row) => sum + row.amount, 0),
-      commission: ownerReceipts.reduce((sum, row) => sum + row.commission, 0), days: average(signingTimes),
+      commission: ownerReceipts.reduce((sum, row) => sum + ownerCommission(row, owner.id), 0), days: average(signingTimes),
       approvalRate: ratio(approvals, approvals + rejections), approvalDays: average(approvalTimes) };
   });
   return { conversion, partners: ranking, leads: current.filter(lead => inPeriod(lead.created)), recoveries: receipts };
@@ -156,7 +158,7 @@ export function buildPerformance(data, filters) {
       if (row.status === 'expected' || !intoPeriod(row.recovered)) continue;
       const entry = open(month(row.recovered));
       entry.recovered += row.amount;
-      entry.commission += row.commission;
+      entry.commission += ownerCommission(row, partner.id);
     }
     return { ...result,
       icp: average(report.leads.filter(lead => lead.origin === 'partner' && !lead.icp_pending_revision && lead.icp_score != null).map(lead => lead.icp_score)),

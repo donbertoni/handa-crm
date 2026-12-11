@@ -237,9 +237,9 @@ export async function getRecoveries(db, user) {
     const split = JSON.parse(latam_split);
     const own = split.filter(slice => slice.user === user.id);
     if (!staff && !own.length) return [];
-    const rate = staff ? row.rate : own.reduce((total, slice) => total + slice.rate, 0);
-    return [{ ...row, rate, commission: commission(row.amount, rate),
-      split: (staff ? split : own).map(slice => ({ ...slice, commission: commission(row.amount, slice.rate) })) }];
+    const shares = (staff ? split : own).map(slice => ({ ...slice, commission: commission(row.amount, slice.rate) }));
+    return [{ ...row, rate: shares.reduce((total, slice) => total + slice.rate, 0),
+      commission: shares.reduce((total, slice) => total + slice.commission, 0), split: shares }];
   });
 }
 

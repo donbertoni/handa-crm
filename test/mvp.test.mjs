@@ -327,6 +327,13 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
     assert.deepEqual(JSON.parse(row.latam_split).map(slice => [slice.user, slice.rate]), expected);
   }
   const teamWallet = await request('bootstrap?scope=wallet', teamSession, 200);
+  const staffWallet = await request('bootstrap?scope=wallet', admin, 200);
+  const staffReport = await request('reports', gestor, 200);
+  for (const rows of [staffWallet.recoveries, staffReport.recoveries]) {
+    const row = rows.find(row => row.id === inserted[crm]);
+    assert.equal(row.rate, 1000);
+    assert.equal(row.commission, 100000);
+  }
   assert.deepEqual(teamWallet.recoveries.map(row => row.rate).sort((a, b) => a - b), [50, 100, 700]);
   assert.equal(teamWallet.commissionTotals.pending, 85000);
   assert.ok(teamWallet.recoveries.every(row => row.due === '2024-03-01' && row.split.every(slice => slice.user === team.id)));

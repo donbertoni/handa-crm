@@ -363,8 +363,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     };
     const recoveries = readWallet ? await getRecoveries(db, user) : [];
     const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
-    for (const row of recoveries) commissionTotals[row.status] += reviewer && row.split ?
-      row.split.reduce((total, slice) => total + slice.commission, 0) : row.commission;
+    for (const row of recoveries) commissionTotals[row.status] += row.commission;
     return {
       user,
       markets: await enabledMarkets(db),
