@@ -506,7 +506,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             const match = existing.find(lead => lead.id === target);
             const payload = target < 0 ? { ...match, ...fields } : fields;
             ({ id } = await api(db, user, target > 0 ? 'PATCH' : 'POST', target > 0 ? '/api/leads/' + target : '/api/leads',
-              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit, scoreIds }));
+              { ...payload, ...(!target && { source: name }), force: true }, locale, { validateOnly: !commit, scoreIds, verificationAgent }));
             if (commit && mapped.artist) await log(id, mapped.artist, importedArtistEvent);
             status = target ? 'updated' : 'imported';
             if (match) Object.assign(match, fields);
