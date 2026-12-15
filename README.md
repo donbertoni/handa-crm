@@ -53,6 +53,12 @@ the next run without using a suggestion slot. Admins can lower the overall cap (
 discovery) and view market run history in **Configurações**. Admin/Gestor must
 still approve each suggestion.
 
+See the [BDR context](context.md) and [BDR playbook](skills/bdr/SKILL.md) for
+the mandatory mainstream and major-label/publisher exclusions.
+For release cleanup, run `DATABASE_URL=… node scripts/discard-bdr-outsiders.mjs`
+to preview matching pending suggestions. Only after backing up production, pass
+`--apply` to dismiss those suggestions (not leads).
+
 Discovery searches MusicBrainz's public publisher listings by country as well.
 A publisher must have a corroborating website or YouTube link; the listing
 alone does not confirm independence or the absence of global sub-publishing.
@@ -138,7 +144,7 @@ accepts 1–100 records, up to 1 MiB. Required headers/keys: `name`, `country`
 
 Optional keys include `artist`, `city`, `state`, `tracks`,
 `catalog_start_year`, `spotify_monthly_listeners`, `youtube_total_views`
-(or `youtube_views`), `us_listeners`, `us_share_bps` (0–10000),
+(or `youtube_views`), `youtube_subscribers`, `us_listeners`, `us_share_bps` (0–10000),
 `us_potential` (`low`/`medium`/`high`), `publishing_ownership`
 (`self`/`independent`/`major`), `label_distributor`, `publishing_situation`,
 `audience_growth` (`declining`/`stable`/`growing`), `business_email`,

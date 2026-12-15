@@ -3,9 +3,35 @@ import { test } from 'node:test';
 import { createBdrDiscovery } from '../src/bdr-discovery.mjs';
 import { bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
-import { initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { assessment, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification, getVerification } from '../src/verification.mjs';
+
+test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed major representation', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const strong = { country: 'BR', us_potential: 'high', youtube_views: 500_000_000 };
+  const rejected = [
+    { name: 'SHÁKIRA' }, { name: 'Fixture Alias', artist: 'Don-Omar' }, { name: 'Bad Bunny' },
+    { name: 'Karol G' }, { name: 'Anitta' }, { name: 'Huge Channel', youtube_subscribers: 5_000_000 },
+    { name: 'Rubén Blades' }, { name: 'El Gran Combo de Puerto Rico' }, { name: 'Silvio Rodríguez' },
+    { name: 'Shakira', segment: 'b2b', business_type: 'label' },
+    { name: 'Huge Views', youtube_views: 5_000_000_000 }, { name: 'Huge Spotify', spotify_monthly_listeners: 10_000_000 },
+    { name: 'Signed Artist', label_distributor: 'Signed with Sony Music Latin' },
+    { name: 'Major Publishing', publishing_situation: 'Warner/Chappell' },
+    { name: 'Declared Publishing', publishing_ownership: 'major' },
+  ].map(row => ({ ...strong, ...row }));
+  const independent = { ...strong, name: 'Indie Fixture', publishing_ownership: 'independent',
+    publishing_situation: 'Sony Music Publishing credited on one track; catalogue scope unverified' };
+  for (const row of rejected) {
+    assert.deepEqual(assessment(scoringResult(scoringSignal(row))),
+      { score: 0, verdict: 'low', reasons: ['out_of_icp'], evidence: null }, row.name);
+  }
+  assert.equal(assessment(scoringResult(scoringSignal(independent))).verdict, 'high');
+  const { items } = await ingestBdr(db, { items: [...rejected, independent] }, ['BR'], { version: 0, weights: initialWeights });
+  assert.deepEqual(items.map(item => item.status), [...rejected.map(() => 'invalid'), 'queued']);
+  assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), [independent.name]);
+});
 
 test('B2B scores use independently evidenced factors and leave unknown values unscored', () => {
   const assess = lead => scoringResult(scoringSignal({ segment: 'b2b', country: 'BR', ...lead }));
@@ -198,10 +224,12 @@ test('daily discovery studies providers before promoting only verified high-fit 
   const modelCalls = [];
   let available = true;
   const discoveryRows = {
-    BR: ['MC X', 'Ja-na-fila', 'Brazil High', 'Brazil Low', 'No Country', 'Wrong Country', 'Other Brazil High'],
+    BR: ['MC X', 'Ja-na-fila', 'Brazil High', 'Brazil Low', 'No Country', 'Wrong Country', 'Other Brazil High',
+      'Shakira', 'Don Omar', 'Massive Channel', 'Major Contract'],
     MX: ['Mexico High'],
   };
   const channelCountry = new Map();
+  const majorChannel = 'UC' + 'm'.repeat(22);
   const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'test-youtube', MUSICBRAINZ_USER_AGENT: 'test-bdr' },
     wait: async () => {}, now, request: async raw => {
       const url = new URL(raw);
@@ -213,14 +241,16 @@ test('daily discovery studies providers before promoting only verified high-fit 
           sources.push(['youtube', country, query.get('q')]);
           assert.equal(query.get('videoCategoryId'), '10');
           return Response.json({ items: discoveryRows[country].map(name => {
-            channelCountry.set(name, name === 'Wrong Country' ? 'US' : name === 'No Country' ? undefined : country);
-            return { snippet: { channelId: name, channelTitle: name + ' - Topic' } };
+            const channelId = name === 'Major Contract' ? majorChannel : name;
+            channelCountry.set(channelId, name === 'Wrong Country' ? 'US' : name === 'No Country' ? undefined : country);
+            return { snippet: { channelId, channelTitle: name + ' - Topic' } };
           }) });
         }
         const id = query.get('id');
         studies.push(id);
         return Response.json({ items: [{ snippet: { country: channelCountry.get(id) },
-          statistics: { viewCount: id === 'Brazil Low' ? '20' : '2000000000' } }] });
+          statistics: { viewCount: id === 'Brazil Low' ? '20' : '2000000000',
+            subscriberCount: id === 'Massive Channel' ? '5000000' : undefined } }] });
       }
       assert.equal(url.hostname, 'musicbrainz.org');
       if (url.pathname.endsWith('/artist')) {
@@ -229,11 +259,19 @@ test('daily discovery studies providers before promoting only verified high-fit 
         sources.push(['musicbrainz', country, query.get('query')]);
         return Response.json({ artists: country === 'BR' ? [
           { id: 'brazil-high', name: 'Brazil High', country },
+          { id: 'major-contract', name: 'Major Contract', country },
           { id: 'foreign', name: 'Foreign', country: 'US' },
         ] : [] });
       }
       if (url.pathname.endsWith('/release-group')) return Response.json({ 'release-group-count': 1,
         'release-groups': [{ 'first-release-date': '2004-01-01' }] });
+      if (url.pathname.endsWith('/artist/major-contract')) {
+        assert.ok(query.get('inc').includes('label-rels'));
+        return Response.json({ relations: [
+          { type: 'recording contract', label: { name: 'Sony Music Latin' } },
+          { type: 'youtube', url: { resource: 'https://www.youtube.com/channel/' + majorChannel } },
+        ] });
+      }
       assert.match(url.pathname, /artist\/brazil-high$/);
       return Response.json({ relations: [] });
     } });
@@ -265,12 +303,13 @@ test('daily discovery studies providers before promoting only verified high-fit 
   await Promise.all([agent.tick(), anotherWorker.tick()]);
   const { runs } = await agent.settings();
   assert.deepEqual([...runs].sort((a, b) => a.country.localeCompare(b.country)).map(row => [row.country, row.status, row.found,
-    row.duplicate, row.below_threshold]), [['BR', 'completed', 7, 2, 3], ['MX', 'completed', 1, 0, 0]]);
+    row.duplicate, row.below_threshold]), [['BR', 'completed', 9, 2, 5], ['MX', 'completed', 1, 0, 0]]);
   assert.deepEqual(sources.map(row => row.slice(0, 2)).sort(), [
     ['musicbrainz', 'BR'], ['musicbrainz', 'MX'], ['youtube', 'BR'], ['youtube', 'MX'],
   ]);
   assert.ok(sources.some(([source, country, query]) => source === 'youtube' && country === 'BR' && /samba/i.test(query)));
   assert.ok(!studies.some(id => ['MC X', 'Ja-na-fila'].includes(id)));
+  assert.ok(!studies.some(id => ['Shakira', 'Don Omar'].includes(id)));
   assert.equal(runs.reduce((sum, row) => sum + row.queued, 0), 1);
   const [candidate] = db.prepare(`SELECT b.* FROM bdr_candidates b JOIN bdr_discovery_runs r ON b.run_id = r.id`).all();
   assert.equal(candidate.status, 'pending');
@@ -295,6 +334,9 @@ test('daily discovery studies providers before promoting only verified high-fit 
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_candidates').get().count, 2);
   const waiting = db.prepare('SELECT payload FROM bdr_discovery_pending').all();
   assert.ok(waiting.length);
+  assert.ok(!waiting.some(row => ['Major Contract', 'Massive Channel'].includes(JSON.parse(row.payload).name)));
+  db.prepare('INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created) VALUES (?, ?, ?, ?, ?)')
+    .run('BR', 'don omar', JSON.stringify({ name: 'Don Omar', country: 'BR', youtube_views: 2_000_000_000 }), '[]', new Date(now()).toISOString());
 
   discoveryRows.BR = [];
   discoveryRows.MX = [];

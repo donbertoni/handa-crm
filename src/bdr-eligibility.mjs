@@ -1,0 +1,41 @@
+import { normalizeSearch } from './domain.mjs';
+
+const normalize = value => typeof value === 'string' ? normalizeSearch(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : '';
+const mainstream = new Set([
+  'Shakira', 'Shakira Isabel Mebarak Ripoll', 'Don Omar', 'William Omar Landrón Rivera',
+  'Bad Bunny', 'Benito Antonio Martínez Ocasio', 'Karol G', 'Carolina Giraldo Navarro', 'Anitta', 'Larissa de Macedo Machado',
+  'J Balvin', 'Chayanne', 'Juanes', 'Vicente Fernández', 'Ricky Martin', 'Rubén Blades', 'El Gran Combo de Puerto Rico', 'Silvio Rodríguez',
+].map(normalize));
+export const majorPublishers = ['Sony Music Publishing', 'Sony ATV', 'Sony/ATV Music Publishing', 'EMI Music Publishing',
+  'Universal Music Publishing', 'Universal Music Publishing Group', 'UMPG', 'Warner Chappell', 'Warner/Chappell Music', 'WCM',
+  'Chappell & Co', 'BMG Rights Management', 'RCA Music Publishing', 'Famous Music', 'PolyGram Music Publishing'];
+const majorLabels = ['Sony Music', 'Sony Music Entertainment', 'Sony Music Latin', 'Universal Music', 'Universal Music Group', 'UMG',
+  'Universal Music Latino', 'Universal Music Latin Entertainment', 'Warner Music', 'Warner Music Group', 'Warner Music Latina', 'WMG',
+  'Atlantic Records', 'Columbia Records', 'RCA Records', 'Epic Records', 'Island Records', 'Republic Records', 'Interscope Records',
+  'Def Jam Recordings', 'Capitol Records', 'Virgin Records', 'EMI Records', 'Som Livre'];
+const representation = /^(?:signed (?:to|with)|represented by|exclusive deal with|contrato com|assinou com|representad[oa] por|firmad[oa] con|firmo con|contrato con) /;
+const nameSets = {
+  label: new Set(majorLabels.map(normalize)),
+  publisher: new Set(majorPublishers.map(normalize)),
+};
+export const isMajor = (value, type) => nameSets[type].has(normalize(value).replace(representation, ''));
+const limits = { youtube_views: 5_000_000_000, youtube_subscribers: 5_000_000, spotify_monthly_listeners: 10_000_000 };
+const reaches = (value, limit) => (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&
+  Number.isSafeInteger(Number(value)) && Number(value) >= limit;
+
+export function excludedArtist(candidate, evidence = []) {
+  if ([candidate.name, candidate.artist].some(value => mainstream.has(normalize(value)))) return 'mainstream_artist';
+  if (candidate.segment === 'b2b') return null;
+  if (candidate.publishing_ownership === 'major' ||
+      [candidate.publishing_situation, candidate.publisher].some(value => isMajor(value, 'publisher')) ||
+      evidence.some(item => item.method === 'measured' && item.field === 'artist_major_publisher')) return 'major_publisher';
+  if ([candidate.label_distributor, candidate.distributor].some(value => isMajor(value, 'label')) ||
+      evidence.some(item => item.method === 'measured' && item.field === 'artist_major_label')) return 'major_label';
+  for (const [field, limit] of Object.entries(limits)) {
+    if (reaches(candidate[field] ?? (field === 'youtube_views' ? candidate.youtube_total_views : null), limit) ||
+        evidence.some(item => item.field === field && item.method === 'measured' && reaches(item.value, limit))) return field;
+  }
+  return null;
+}
+
+export const artistExclusionMessage = 'Artista fora do ICP: escala mainstream ou vínculo com gravadora/editora major.';

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { artistExclusionMessage, excludedArtist, majorPublishers } from './bdr-eligibility.mjs';
 import { HttpError } from './auth.mjs';
 import { marketCode, normalizeSearch, publicUrl } from './domain.mjs';
 import { parseCsv } from './import.mjs';
@@ -12,7 +13,7 @@ export const bdrSchema = `CREATE TABLE IF NOT EXISTS bdr_candidates (
 );`;
 
 const invalid = message => { throw new HttpError(400, message); };
-const numeric = ['spotify_monthly_listeners', 'youtube_views', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
+const numeric = ['spotify_monthly_listeners', 'youtube_views', 'youtube_subscribers', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
 const choices = {
   us_potential: ['low', 'medium', 'high'],
   publishing_ownership: ['self', 'independent', 'major'],
@@ -80,14 +81,16 @@ export const leadIdentity = ({ name, artist, email }) => ({
   name: leadName(name), artist: leadName(artist), email: normalizeSearch(email ?? ''),
 });
 
-const majorPublishers = ['Sony Music Publishing', 'Sony ATV', 'Sony/ATV Music Publishing', 'EMI Music Publishing',
-  'Universal Music Publishing', 'UMPG', 'Warner Chappell', 'Warner/Chappell', 'WCM', 'Chappell & Co',
-  'BMG Rights Management', 'RCA Music Publishing', 'Famous Music', 'PolyGram Music Publishing'];
 export function excludedPublisher(candidate, extra = process.env.BDR_PUBLISHER_EXCLUSIONS ?? '') {
   if (candidate.segment !== 'b2b') return false;
   const name = leadName(candidate.name);
   return [...majorPublishers, ...extra.split(/[,\n]/)].map(leadName).filter(Boolean)
     .some(alias => name === alias || name.startsWith(alias + ' '));
+}
+
+export function bdrExclusion(candidate, evidence) {
+  return excludedPublisher(candidate) ? 'Editora excluída da prospecção BDR.' :
+    excludedArtist(candidate, evidence) ? artistExclusionMessage : null;
 }
 
 export function bdrPriority(candidate, evidence = []) {
@@ -130,7 +133,7 @@ export async function bdrIdentities(db) {
   return identities;
 }
 
-export async function ingestBdr(db, input, markets, { version, weights }, runId = randomUUID()) {
+export async function ingestBdr(db, input, markets, { version, weights }, runId = randomUUID(), evidence = []) {
   const records = bdrRecords(input);
   const identities = await bdrIdentities(db);
   const items = [];
@@ -142,8 +145,9 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
       items.push({ row: index + 1, status: 'invalid', reason: error.message });
       continue;
     }
-    if (excludedPublisher(candidate)) {
-      items.push({ row: index + 1, status: 'invalid', reason: 'Editora excluída da prospecção BDR.' });
+    const exclusion = bdrExclusion(candidate, evidence);
+    if (exclusion) {
+      items.push({ row: index + 1, status: 'invalid', reason: exclusion });
       continue;
     }
     if (leadDuplicate(identities, bdrIdentity(candidate))) {

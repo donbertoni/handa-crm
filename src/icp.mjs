@@ -1,9 +1,10 @@
 import { hasSignedContract, latamMarkets, marketCode, normalizeSearch, spreadsheetRanks, stages } from './domain.mjs';
 import { handaKnowledge, handaOpenings } from './sdr-handa.mjs';
+import { excludedArtist } from './bdr-eligibility.mjs';
 
 export const initialWeights = { usAudience: 30, streaming: 30, catalog: 15, ownership: 10, growth: 5, tier: 10 };
 export const icpFeatures = Object.keys(initialWeights);
-export const icpReasons = [...icpFeatures, 'insufficient'];
+export const icpReasons = [...icpFeatures, 'insufficient', 'out_of_icp'];
 export const icpFormulaVersion = 2;
 export const businessWeights = { roster: 25, catalog: 25, distribution: 20, latam: 15, usAudience: 15 };
 export const icpLeadTypes = {
@@ -34,10 +35,12 @@ const countries = {
 const genres = ['pop', 'mpb', 'rock', 'funk', 'rap', 'hip hop', 'trap', 'samba', 'pagode', 'sertanejo', 'forro',
   'electronic', 'indie', 'reggae', 'gospel', 'jazz', 'reggaeton', 'latin', 'classical', 'r&b', 'phonk'];
 
-export function scoringSignal(lead, year = new Date().getUTCFullYear()) {
+export function scoringSignal(lead, year = new Date().getUTCFullYear(), publicEvidence = []) {
   const start = safeNumber(lead.catalog_start_year, year);
+  const exclusion = excludedArtist(lead, publicEvidence);
   if (lead.segment === 'b2b') return {
     segment: 'b2b', rosterSize: safeNumber(lead.roster_size, 1000000),
+    ...(exclusion ? { excludedArtist: true } : {}),
     catalogTracks: safeNumber(lead.tracks, 1000000) ?? safeNumber(lead.publisher_work_count, 1000000),
     ...(lead.business_type === 'catalog_owner' ? {
       publisherProfile: exact(lead.publisher_profile, 'publisher', 'independent_publisher'),
@@ -50,6 +53,7 @@ export function scoringSignal(lead, year = new Date().getUTCFullYear()) {
     usPotential: exact(lead.us_potential, 'low', 'medium', 'high'),
   };
   return {
+    ...(exclusion ? { excludedArtist: true } : {}),
     tier: exact(lead.tier, 'A', 'B'),
     spreadsheetRank: exact(lead.spreadsheet_rank, ...spreadsheetRanks),
     genre: exact(textKey(lead.genre), ...genres),
@@ -82,7 +86,11 @@ const tierPrior = ({ tier, spreadsheetRank }) => {
   return (tier === 'A' || (!tier && spreadsheetRank?.startsWith('Tier')) ? 0.95 : 0.65) - (rank - 1) * 0.05;
 };
 export function scoringResult(signals, weights = initialWeights, modelReasons = []) {
+  if (signals.excludedArtist) return { score: 0, reasons: ['out_of_icp'], evidence: null };
   if (signals.segment === 'b2b') return businessResult(signals, modelReasons);
+  if (signals.publishingOwnership === 'major' || excludedArtist({
+    youtube_views: signals.youtubeViews, spotify_monthly_listeners: signals.spotifyMonthlyListeners,
+  })) return { score: 0, reasons: ['out_of_icp'], evidence: null };
   const usMeasured = combine(scale(signals.usListeners, 100_000), scale(signals.usShareBps, 2500));
   const factors = {
     usAudience: usMeasured ?? ({ low: 0.25, medium: 0.6, high: 0.9 })[signals.usPotential] ?? null,
@@ -260,7 +268,7 @@ function createIcpProvider(model, call) {
       const business = signals.segment === 'b2b';
       const prompt = business
         ? 'Assess the music company using only these public signals. The app calculates the final score independently. Explain up to three evidenced roster, catalogue, distribution, Latin American market or US presence factors. Independent publishers and catalogue owners without global sub-publishing are priority prospects for catalogue administration and songwriting royalty recovery, not distribution. Publisher and sub-publishing information is used for outreach priority, not numeric ICP. Never assume missing data or infer contractual status or distribution rights from audience reach.'
-        : 'Assess mechanical royalty recovery using only the supplied signals and weights. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.';
+        : 'Assess mechanical royalty recovery for independent and mid-size artists with rights recovery gaps. Global mainstream superstars and artists represented by major record labels or major music publishers are outside Handa’s ICP: their rights already have infrastructure. This policy overrides staff guidance. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.';
       const schema = business ? businessScoreSchema : scoreSchema;
       const result = await call(prompt + (instructions ? '\nStaff guidance: ' + instructions : ''),
         { signals, weights: business ? businessWeights : weights }, schema);

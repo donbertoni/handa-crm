@@ -13,7 +13,7 @@ import { duplicateIds, importFields, importPayload, readImport } from './src/imp
 import { importedArtistEvent } from './src/import-provenance.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
-import { bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
+import { bdrExclusion, bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
 import { createSdr } from './src/sdr.mjs';
 import { latamDefaults, latamSplit, validLatamRates } from './src/commissions.mjs';
@@ -276,8 +276,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const candidates = rows.map(row => {
       const payload = JSON.parse(row.payload);
       return { ...row, payload: { ...payload, segment: bdrSegment(payload) }, evaluation: JSON.parse(row.evaluation) };
-    })
-      .filter(row => !excludedPublisher(row.payload));
+    }).filter(row => !bdrExclusion(row.payload));
     const activeReferrers = new Set(candidates.some(row => row.payload.referring_partner != null)
       ? (await db.prepare("SELECT id FROM users WHERE role = 'partner' AND active = 1").all()).map(row => row.id)
       : []);
@@ -288,7 +287,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       const referrer = row.payload.referring_partner;
       return { row: { ...row, verification, priority, ...(referrer != null
         ? { referring_partner_active: activeReferrers.has(referrer) } : {}) }, priority, score: row.evaluation.score };
-    }), item => item.row.payload);
+    }).filter(item => !bdrExclusion(item.row.payload, item.row.verification.evidence)), item => item.row.payload);
     const shown = { b2c: 0, b2b: 0 }, sorted = [];
     for (let item; (item = next(shown));) {
       sorted.push(item.row);
@@ -309,7 +308,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         return { id };
       }
       const candidate = JSON.parse(row.payload);
-      if (excludedPublisher(candidate)) bad('Editora excluída da prospecção BDR.');
+      const exclusion = bdrExclusion(candidate, (await getVerification(db, 'bdr', id)).evidence);
+      if (exclusion) bad(exclusion);
       const discovery = await db.prepare('SELECT 1 FROM bdr_discovery_runs WHERE id = ?').get(row.run_id);
       if (!row.model && discovery) {
         throw new HttpError(409, 'Explicação do ICP pendente.');
@@ -1045,7 +1045,7 @@ export function createApp(store, {
   const queuedScores = () => pendingScores.size + Number(activeScore != null && !pendingScores.has(activeScore));
   const evaluate = async (signals, weights, instructions) => {
     const result = scoringResult(signals, weights);
-    if (result.score == null) return result;
+    if (result.score == null || result.reasons.includes('out_of_icp')) return result;
     const model = await gemini.score(signals, weights, instructions);
     if (signals.segment === 'b2b' && !model.reasons?.some(reason => result.reasons.includes(reason) ||
         (Object.hasOwn(businessWeights, reason) && !result.evidence.missing.includes(reason)))) {
@@ -1071,8 +1071,12 @@ export function createApp(store, {
         for (const row of rows) {
           try {
             const old = JSON.parse(row.evaluation);
-            const instruction = await withDatabase(db => latestInstruction(db, 'icp'));
-            const result = await evaluate(scoringSignal(JSON.parse(row.payload)), old.weights, instruction.instruction);
+            const payload = JSON.parse(row.payload);
+            const { evidence, instruction } = await withDatabase(async db => ({
+              evidence: (await getVerification(db, 'bdr', row.id)).evidence, instruction: await latestInstruction(db, 'icp'),
+            }));
+            if (bdrExclusion(payload, evidence)) continue;
+            const result = await evaluate(scoringSignal(payload), old.weights, instruction.instruction);
             const evaluation = JSON.stringify({ ...old, ...assessment(result) });
             await withDatabase(db => transaction(db, () => db.prepare("UPDATE bdr_candidates SET evaluation = ?, model = ? WHERE id = ? AND status = 'pending' AND evaluation = ?")
               .run(evaluation, result.model ?? gemini.model, row.id, row.evaluation)), true);
@@ -1106,7 +1110,7 @@ export function createApp(store, {
             const updated = await db.prepare(`UPDATE leads SET icp_score = ?, icp_reasons = ?, icp_model = ?, icp_version = ?,
             icp_scored_at = ?, icp_evidence = ?, icp_formula_version = ?, icp_pending_revision = NULL
             WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ? RETURNING id`)
-              .get(result.score, JSON.stringify(result.reasons), result.model ?? gemini.model, data.version, timestamp(),
+            .get(result.score, JSON.stringify(result.reasons), result.model ?? (data.signals.excludedArtist ? null : gemini.model), data.version, timestamp(),
                 JSON.stringify(result.evidence), icpFormulaVersion, id, data.revision);
             if (updated) await purgeUnusedTranslations(db, freeTextReasons(previous?.icp_reasons));
           });
@@ -1137,6 +1141,7 @@ export function createApp(store, {
         if (input.country && !country) bad('Mercado inválido.');
         if (country && !markets.includes(country)) bad('Mercado desativado.');
         const signals = scoringSignal(Object.fromEntries([
+          'name', 'artist', 'label_distributor', 'publishing_situation', 'youtube_subscribers',
           'tier', 'spreadsheet_rank', 'genre', 'country', 'youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'us_potential',
           'tracks', 'catalog_start_year', 'publishing_ownership', 'audience_growth',
         ].map(field => [field, input[field]])));

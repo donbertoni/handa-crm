@@ -233,9 +233,11 @@ export function createVerification({ read, write, adapters, currentWeights, with
       } else await db.prepare('UPDATE verification_evidence SET verified_at = ? WHERE id = ?').run(at, prior.id);
     }
     const fields = Object.keys(changed);
-    if (!fields.length) return false;
+    const evidence = job.kind === 'bdr' ? (await getVerification(db, 'bdr', job.target)).evidence : [];
+    const signals = scoringSignal({ ...subject, ...changed }, undefined, evidence);
+    if (!fields.length && (!signals.excludedArtist || job.kind !== 'bdr' || subject.evaluation.reasons.includes('out_of_icp'))) return false;
     const { version, weights } = await currentWeights(db);
-    const result = assessment(scoringResult(scoringSignal({ ...subject, ...changed }), weights));
+    const result = assessment(scoringResult(signals, weights));
     if (job.kind === 'lead') {
       await saveLeadVerificationOwners(db, Number(job.target), owners);
       await db.prepare(`UPDATE leads SET ${fields.map(field => field + ' = ?').join(', ')}, icp_pending_revision = ?,
