@@ -652,6 +652,13 @@ test('Spotify market-matched release credits defer on Retry-After, cache the tok
   assert.equal(artistPlayers({}, (await getVerification(db, 'lead', unconfirmed)).evidence).label.value, 'Verified Label');
   db.prepare('UPDATE leads SET spotify_url = ? WHERE id = ?').run('https://open.spotify.com/artist/' + artist, unconfirmed);
   assert.equal((await research.run(unconfirmed, 'spotify')).status, 'found');
+  const { id: afterEnable } = insert.get('Ajaxx (second lead)', 'Ajaxx');
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + mbid, afterEnable);
+  await verifier.configure('musicbrainz', false, 100);
+  assert.equal((await research.run(afterEnable, 'spotify')).status, 'ambiguous');
+  assert.equal((await research.run(afterEnable, 'spotify')).status, 'cached');
+  await verifier.configure('musicbrainz', true, 100);
+  assert.equal((await research.run(afterEnable, 'spotify')).status, 'found');
 });
 
 test('Topic daily budget failures persist and resume only at the next UTC window', async t => {
