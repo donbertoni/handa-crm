@@ -11,7 +11,7 @@ const identityOf = lead => lead.segment === 'b2c' && lead.artist?.trim() && {
 };
 const queryKey = (identity, source, lead) => {
   const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') :
-    source === 'youtube' ? lead.youtube_url : source === 'spotify' ? lead.spotify_url : null;
+    source === 'youtube' ? lead.youtube_url : source === 'spotify' ? [lead.spotify_url, linkedMusicBrainz(lead, 'artist')] : null;
   return createHash('sha256').update(JSON.stringify(profile ? { ...identity, profile } : identity)).digest('hex');
 };
 const publicSource = value => {
@@ -80,7 +80,9 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
   const getLead = (db, id) => db.prepare("SELECT * FROM leads WHERE id = ? AND is_demo = 0 AND segment = 'b2c'").get(id);
   const sources = {
     spotify: adapters.spotify?.available && adapters.spotify.artistLabelCredits &&
-      (lead => adapters.spotify.artistLabelCredits(lead, spend)),
+      (async lead => adapters.spotify.artistLabelCredits(lead, spend, {
+        useMusicBrainz: (await read(verifier.activeSources)).includes('musicbrainz'),
+      })),
     youtube: adapters.youtube?.available && adapters.youtube.topicCredits &&
       ((lead, identity) => adapters.youtube.topicCredits(identity.artist, spend, lead.youtube_url)),
     musicbrainz: adapters.musicbrainz?.available && adapters.musicbrainz.artistLabelCredits &&
@@ -105,7 +107,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     if (source === 'gemini_search' && fallback) {
       for (const primary of ['spotify', 'youtube', 'musicbrainz', 'wikidata']) {
         if (await enabled(db, primary) && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
-          AND source = ? AND status IN ('found', 'not_found', 'deferred')`).get(lead.id, queryKey(identity, primary, lead), primary))
+          AND source = ? AND status IN ('found', 'not_found', 'ambiguous', 'deferred')`).get(lead.id, queryKey(identity, primary, lead), primary))
           return 'waiting_for_primary';
       }
       const players = artistPlayers(lead, (await getVerification(db, 'lead', lead.id)).evidence);
@@ -169,7 +171,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
             .run(id, claim.key, source, claim.lease);
           return 'error';
         }
-        const outcome = nextAttempt ? 'deferred' : error ? 'failed' : items.length ? 'found' : 'not_found';
+        const outcome = nextAttempt ? 'deferred' : error ? 'failed' : items === null ? 'ambiguous' : items.length ? 'found' : 'not_found';
         const saved = await db.prepare(`UPDATE artist_research_runs SET status = ?, items = ?, next_attempt = ?
           WHERE lead = ? AND query_key = ? AND source = ? AND next_attempt = ? RETURNING lead`)
           .get(outcome, items?.length ? JSON.stringify(items) : null, nextAttempt ?? null, id, claim.key, source, claim.lease);

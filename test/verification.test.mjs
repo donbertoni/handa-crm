@@ -592,19 +592,29 @@ test('Spotify market-matched release credits defer on Retry-After, cache the tok
     rep, notes, stage) VALUES (?, ?, '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`);
   const { id } = insert.get('Ajaxx', 'Ajaxx');
   const { id: ambiguous } = insert.get('Namesake', 'Namesake');
+  const { id: unconfirmed } = insert.get('Unconfirmed', 'Unconfirmed');
   const artist = 'a'.repeat(22), album = 'b'.repeat(22), foreign = 'f'.repeat(22);
+  const mbid = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + mbid, id);
   let clock = 60000, blocked = true, requests = 0, tokens = 0;
-  const adapters = createVerificationSources({ env: { SPOTIFY_CLIENT_ID: 'fixture', SPOTIFY_CLIENT_SECRET: 'fixture' },
-    now: () => clock, request: async input => {
+  const adapters = createVerificationSources({ env: { SPOTIFY_CLIENT_ID: 'fixture', SPOTIFY_CLIENT_SECRET: 'fixture',
+    MUSICBRAINZ_USER_AGENT: 'fixture' },
+    now: () => clock, wait: async () => {}, request: async input => {
       requests++;
       const url = new URL(input);
       if (url.pathname === '/api/token') { tokens++; return Response.json({ access_token: 'fixture', expires_in: 3600 }); }
+      if (url.hostname === 'musicbrainz.org') {
+        assert.equal(url.pathname, '/ws/2/artist/' + mbid);
+        assert.equal(url.searchParams.get('inc'), 'url-rels');
+        return Response.json({ id: mbid, name: 'Ajaxx', relations: [{ url: { resource: 'https://open.spotify.com/artist/' + artist } }] });
+      }
       assert.equal(url.searchParams.get('market'), 'BR');
       if (url.pathname === '/v1/search') {
         if (blocked) { blocked = false; return new Response(null, { status: 429, headers: { 'Retry-After': '120' } }); }
         const q = url.searchParams.get('q');
         return Response.json({ artists: { items: q === 'Namesake' ? [{ id: artist, name: q }, { id: foreign, name: q }]
-          : [{ id: foreign, name: 'Ajaxx Tribute' }, { id: artist, name: 'Ájaxx', followers: null, popularity: null, genres: null }] } });
+          : [{ id: foreign, name: q + ' Tribute' }, { id: artist, name: q === 'Ajaxx' ? 'Ájaxx' : q,
+            followers: null, popularity: null, genres: null }] } });
       }
       const artists = [{ id: artist }];
       if (url.pathname === '/v1/artists/' + artist + '/albums') return Response.json({ items: [
@@ -632,10 +642,16 @@ test('Spotify market-matched release credits defer on Retry-After, cache the tok
   await saveArtistPlayers(db, { id }, { label: 'Manual Records', label_url: 'https://example.com/label' }, new Date(clock).toISOString());
   assert.equal((await players()).label.value, 'Manual Records');
   assert.equal((await research.run(id, 'spotify')).status, 'cached');
-  assert.equal((await research.run(ambiguous, 'spotify')).status, 'not_found');
+  assert.equal((await research.run(ambiguous, 'spotify')).status, 'ambiguous');
   assert.equal((await research.run(ambiguous, 'spotify')).status, 'cached');
-  assert.equal(requests, 6);
+  assert.equal(requests, 7);
   assert.equal(tokens, 1);
+  await addVerificationEvidence(db, 'lead', unconfirmed, [{ source: 'musicbrainz', field: 'artist_player_label',
+    value: 'Verified Label', url: 'https://musicbrainz.org/artist/example', method: 'listed' }], new Date(clock).toISOString());
+  assert.equal((await research.run(unconfirmed, 'spotify')).status, 'ambiguous');
+  assert.equal(artistPlayers({}, (await getVerification(db, 'lead', unconfirmed)).evidence).label.value, 'Verified Label');
+  db.prepare('UPDATE leads SET spotify_url = ? WHERE id = ?').run('https://open.spotify.com/artist/' + artist, unconfirmed);
+  assert.equal((await research.run(unconfirmed, 'spotify')).status, 'found');
 });
 
 test('Topic daily budget failures persist and resume only at the next UTC window', async t => {

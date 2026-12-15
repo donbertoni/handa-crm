@@ -246,6 +246,8 @@ créditos públicos no YouTube, relacionamentos no MusicBrainz e gravadora, edit
 e ocupação no Wikidata (com resolução de nomes pela Wikipedia quando necessário),
 dentro da cota. Playlist Topic ausente (404) é registrada
 sem resultados; MusicBrainz 429/503 adia o lead e o lote segue adiante.
+O Spotify exige um perfil salvo ou confirmação do vínculo no perfil MusicBrainz
+salvo, além de verificar a disponibilidade dos lançamentos no mercado pesquisado.
 O limite diário de uma fonte adia a pesquisa para a próxima janela UTC.
 Créditos de uma gravação não provam contrato ativo; titular de ©/℗ só é indicado
 como distribuidora se o crédito identificar explicitamente a distribuição. Admin/Gestor podem revisar os

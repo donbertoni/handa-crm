@@ -299,7 +299,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const id = url?.pathname.match(/\/(?:intl-[a-z]+\/)?artist\/([A-Za-z0-9]{22})(?:\/|$)/)?.[1];
         return id && candidate('spotify', id, subject.artist || subject.name, spLink(id))[0];
       },
-      async artistLabelCredits(subject, spend) {
+      async artistLabelCredits(subject, spend, { useMusicBrainz = false } = {}) {
         const market = marketCode(subject.country);
         if (!market) return [];
         const name = subject.artist.trim();
@@ -309,8 +309,18 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           const data = await spotify('search', { q: name, type: 'artist', market, limit: 10 }, spend);
           const matches = [...new Set((data.artists?.items ?? []).filter(row => spotifyId.test(row.id) &&
             normalized(row.name) === normalized(name)).map(row => row.id))];
-          if (matches.length !== 1) return [];
+          if (!matches.length) return [];
+          if (matches.length !== 1) return null;
           [id] = matches;
+          const mbid = useMusicBrainz && linkedMusicBrainz(subject, 'artist');
+          if (!mbid) return null;
+          const profile = await musicbrainz('artist/' + mbid, { inc: 'url-rels' }, spend).catch(error => {
+            if (error.message !== 'HTTP 404') throw error;
+            return null;
+          });
+          if (!profile || profile.id !== mbid || normalized(profile.name) !== normalized(name) ||
+              !profile.relations?.some(row => !row.ended &&
+                this.linked({ artist: name, spotify_url: row.url?.resource })?.id === id)) return null;
         }
         const url = spLink(id);
         const items = metric('artist_player_spotify', url, url, 'listed');
@@ -333,7 +343,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
             ...metric('artist_player_distributor', distributors.length === 1 ? distributors[0] : '', albumUrl, 'listed')];
           if (credits.length) return [...items, ...credits];
         }
-        return linkedId || recent.length ? items : [];
+        return linkedId || recent.length ? items : null;
       },
       async fetch(identity, spend) {
         const result = await spotify('artists/' + encodeURIComponent(identity.id), {}, spend);
