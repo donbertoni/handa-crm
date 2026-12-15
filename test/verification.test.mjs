@@ -12,6 +12,7 @@ import { originalImportedArtists, restoreImportedArtists } from '../scripts/back
 import { reverifyLeads } from '../scripts/reverify-leads.mjs';
 import { researchPlayers } from '../scripts/research-artist-players.mjs';
 import { createWikidataArtist } from '../src/wikidata-artist.mjs';
+import { ProviderDeferred } from '../src/gemini-client.mjs';
 import { createApp } from '../server.mjs';
 import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
@@ -632,7 +633,8 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
 test('artist research skips administratively disabled sources before checking Gemini eligibility', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
-  const { id } = db.prepare(`INSERT INTO leads (name, artist, rep) VALUES ('Artist', 'Artist', 1) RETURNING id`).get();
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES ('Artist', 'Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
   const unexpected = () => assert.fail('disabled source was called');
   const adapters = { youtube: { available: true, topicCredits: unexpected },
     musicbrainz: { available: true, artistLabelCredits: unexpected } };
@@ -647,6 +649,36 @@ test('artist research skips administratively disabled sources before checking Ge
   assert.equal((await research.run(id, 'wikidata')).status, 'not_found');
   assert.equal((await research.run(id, 'gemini_search', { fallback: true })).status, 'not_found');
   assert.deepEqual(seen, ['wikidata', 'gemini']);
+});
+
+test('Gemini retry skips a deferred lead waiting for the newly linked YouTube channel', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  let clock = 1000;
+  const insert = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+    VALUES (?, ?, '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`);
+  const first = insert.get('First Artist', 'First Artist').id;
+  const second = insert.get('Second Artist', 'Second Artist').id;
+  const adapters = { youtube: { available: true, topicCredits: async () => [] } };
+  const read = work => work(db), write = read;
+  const verifier = createVerification({ read, write, adapters });
+  const calls = [];
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, now: () => clock, lookupArtist: async artist => {
+    calls.push(artist);
+    if (clock < 3000) throw new ProviderDeferred('Gemini HTTP 429', clock + 1000);
+  } });
+  for (const id of [first, second]) {
+    assert.equal((await research.run(id, 'youtube')).status, 'not_found');
+    assert.equal((await research.run(id, 'gemini_search', { fallback: true })).status, 'deferred');
+    clock++;
+  }
+  db.prepare("UPDATE leads SET youtube_url = 'https://www.youtube.com/@new' WHERE id = ?").run(first);
+  clock = 3000;
+  assert.equal((await research.retryDue()).status, 'not_found');
+  assert.deepEqual(calls, ['First Artist', 'Second Artist', 'Second Artist']);
+  assert.equal((await research.run(first, 'youtube')).status, 'not_found');
+  assert.equal((await research.retryDue()).status, 'not_found');
+  assert.equal(calls.at(-1), 'First Artist');
 });
 
 test('reverting an artist rename restores researched player evidence without another model call', async t => {

@@ -120,12 +120,15 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
       const due = await read(db => db.prepare(`SELECT r.lead, r.source, r.query_key, l.artist, l.country, l.segment,
         l.links, l.enrichment_sources, l.youtube_url FROM artist_research_runs r JOIN leads l ON l.id = r.lead
         WHERE l.is_demo = 0 AND r.status IN ('deferred', 'running') AND r.next_attempt <= ? ORDER BY r.next_attempt`).all(now()));
-      const next = due.find(row => sources[row.source] && identityOf(row) && queryKey(identityOf(row), row.source, row) === row.query_key);
-      if (!next) return;
-      const result = await this.run(next.lead, next.source, { fallback: next.source === 'gemini_search' });
-      if (result.status === 'not_needed') await write(db => db.prepare(`DELETE FROM artist_research_runs WHERE lead = ? AND source = ?
-        AND query_key = ? AND status IN ('deferred', 'running') AND next_attempt <= ?`).run(next.lead, next.source, next.query_key, now()));
-      return result;
+      for (const next of due) {
+        const identity = identityOf(next);
+        if (!sources[next.source] || !identity || queryKey(identity, next.source, next) !== next.query_key) continue;
+        const result = await this.run(next.lead, next.source, { fallback: next.source === 'gemini_search' });
+        if (['waiting_for_primary', 'disabled'].includes(result.status)) continue;
+        if (result.status === 'not_needed') await write(db => db.prepare(`DELETE FROM artist_research_runs WHERE lead = ? AND source = ?
+          AND query_key = ? AND status IN ('deferred', 'running') AND next_attempt <= ?`).run(next.lead, next.source, next.query_key, now()));
+        return result;
+      }
     },
     async preview(db, lead, source, fallback) {
       const next = await plan(db, lead, source, fallback);
