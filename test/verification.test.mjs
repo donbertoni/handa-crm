@@ -572,7 +572,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
-        if (name.endsWith('Referral')) {
+        if (name.endsWith('Referral') || name === 'Large Channel') {
           const id = name.toLowerCase().replaceAll(' ', '-');
           return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
         }
@@ -581,7 +581,10 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
       async linked(subject) { return subject.youtube_url === url ? { url } : null; },
       async fetch(identity, spend) {
         if (!await spend('youtube', 1)) throw new Error('budget');
-        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' }];
+        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' },
+          ...(identity.url.endsWith('/@large-channel') ? [
+            { field: 'youtube_subscribers', value: 5_000_000, url: identity.url, method: 'measured' },
+          ] : [])];
       },
     },
     musicbrainz: { available: true,
@@ -736,4 +739,21 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(rows.find(row => row.id === discoveredId)?.explanation_pending, 1);
   const blocked = await call('bdr/' + discoveredId + '/approve', { method: 'POST', data: {}, cookie: admin, status: 409 });
   assert.equal(blocked.result.error, 'Explicação do ICP pendente.');
+
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: true, budget: 2000 } });
+  await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Large Channel', country: 'BR' } });
+  const { result: { result: excluded } } = await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [0] } });
+  assert.deepEqual(excluded.evaluation.reasons, ['out_of_icp']);
+  const { result: saved } = await call('leads', { cookie: admin,
+    data: { ...excluded.draft, rep: detail.lead.rep, evaluationId: excluded.evaluationId }, status: 201 });
+  const persisted = (await call('leads/' + saved.id, { cookie: admin })).result;
+  assert.ok(persisted.verification.evidence.some(row => row.field === 'youtube_subscribers' && row.value === 5_000_000));
+  const modelCallsBeforeRescore = modelCalls.length;
+  await call('leads/' + saved.id, { method: 'PATCH', cookie: admin, data: { us_potential: 'high' } });
+  for (let i = 0; i < 50 && (await call('icp', { cookie: admin })).result.queued; i++) await setTimeout(10);
+  const { result: rescored } = await call('icp/explain/' + saved.id, { cookie: admin });
+  assert.equal(rescored.stale, false);
+  assert.equal(rescored.score, 0);
+  assert.deepEqual(rescored.reasons, ['out_of_icp']);
+  assert.equal(modelCalls.length, modelCallsBeforeRescore);
 });

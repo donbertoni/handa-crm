@@ -233,9 +233,10 @@ export function createVerification({ read, write, adapters, currentWeights, with
       } else await db.prepare('UPDATE verification_evidence SET verified_at = ? WHERE id = ?').run(at, prior.id);
     }
     const fields = Object.keys(changed);
-    const evidence = job.kind === 'bdr' ? (await getVerification(db, 'bdr', job.target)).evidence : [];
+    if (!fields.length && job.kind === 'lead') return false;
+    const { evidence } = await getVerification(db, job.kind, job.target);
     const signals = scoringSignal({ ...subject, ...changed }, undefined, evidence);
-    if (!fields.length && (!signals.excludedArtist || job.kind !== 'bdr' || subject.evaluation.reasons.includes('out_of_icp'))) return false;
+    if (!fields.length && (!signals.excludedArtist || subject.evaluation.reasons?.includes('out_of_icp'))) return false;
     const { version, weights } = await currentWeights(db);
     const result = assessment(scoringResult(signals, weights));
     if (job.kind === 'lead') {

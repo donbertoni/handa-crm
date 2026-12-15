@@ -813,7 +813,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             await markChatLeadCreated(db, user.id, input.evaluationId);
           }
           if (seeded) {
-            const saved = scoringSignal({ ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage });
+            const saved = scoringSignal({ ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage },
+              undefined, verification);
             if (signals ? JSON.stringify(saved) !== JSON.stringify({ ...signals, stage: signals.stage ?? 'prospecting' })
               : saved.stage !== 'prospecting') await invalidateScore(id);
           }
@@ -1100,7 +1101,8 @@ export function createApp(store, {
         try {
           const data = await withDatabase(async db => {
             const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-            return lead ? { signals: scoringSignal(viewLead(lead)), revision: lead.icp_pending_revision,
+            return lead ? { signals: scoringSignal(viewLead(lead), undefined, (await getVerification(db, 'lead', id)).evidence),
+              revision: lead.icp_pending_revision,
               ...await currentWeights(db), instruction: await latestInstruction(db, 'icp') } : null;
           });
           if (!data) continue;
