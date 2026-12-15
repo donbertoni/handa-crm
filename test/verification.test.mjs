@@ -1184,6 +1184,15 @@ test('only ICP falls back from Gemini to the configured OpenRouter model', async
   await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini quota cooldown/);
 });
 
+test('BDR can reuse a same-name suggestion saved with a YouTube handle or custom URL', () => {
+  const candidate = { name: 'Topic Fixture', youtube_url: 'https://www.youtube.com/channel/UC' + 't'.repeat(22) };
+  for (const youtube_url of ['https://www.youtube.com/@fixture', 'https://www.youtube.com/c/fixture']) {
+    const pending = { name: candidate.name, youtube_url };
+    assert.equal(duplicateBdrArtist([pending], candidate), pending);
+    assert.equal(duplicateBdrArtist([candidate], pending), candidate);
+  }
+});
+
 test('scheduler authorization, source controls, Partner chat isolation and evidence handoff', async t => {
   const db = openDb(':memory:');
   const password = 'local test password';

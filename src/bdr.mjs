@@ -130,7 +130,7 @@ export function duplicateBdrArtist(list, candidate) {
   const channel = youtubeChannel(candidate.youtube_url);
   if (!channel) return leadDuplicate(list, candidate);
   return list.find(other => youtubeChannel(other.youtube_url)?.href === channel.href)
-    || leadDuplicate(list.filter(other => !youtubeChannel(other.youtube_url)), candidate);
+    || leadDuplicate(channel.id ? list.filter(other => !youtubeChannel(other.youtube_url)?.id) : list, candidate);
 }
 
 export async function bdrIdentities(db) {
