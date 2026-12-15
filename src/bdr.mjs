@@ -5,6 +5,7 @@ import { marketCode, normalizeSearch, publicUrl } from './domain.mjs';
 import { parseCsv } from './import.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { leadSegment } from './segments.mjs';
+import { youtubeChannel } from './verification-sources.mjs';
 
 export const bdrSchema = `CREATE TABLE IF NOT EXISTS bdr_candidates (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL, country TEXT NOT NULL, payload TEXT NOT NULL, evaluation TEXT NOT NULL,
@@ -74,7 +75,7 @@ export function bdrCandidate(raw, markets) {
 }
 
 const bdrIdentity = candidate => ({ id: candidate.id, name: candidate.name, artist: candidate.artist ?? candidate.name,
-  email: candidate.business_email ?? candidate.public_email ?? '' });
+  email: candidate.business_email ?? candidate.public_email ?? '', youtube_url: candidate.youtube_url });
 const leadName = (value = '') => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim()
   || (value ?? '').trim().toLowerCase();
 export const leadIdentity = ({ name, artist, email }) => ({
@@ -125,8 +126,14 @@ export function leadDuplicate(list, candidate) {
   });
 }
 
+export function duplicateBdrArtist(list, candidate) {
+  const channel = youtubeChannel(candidate.youtube_url);
+  return (channel && list.find(other => youtubeChannel(other.youtube_url)?.href === channel.href))
+    || leadDuplicate(list, candidate);
+}
+
 export async function bdrIdentities(db) {
-  const identities = await db.prepare('SELECT id, name, artist, email FROM leads').all();
+  const identities = await db.prepare('SELECT id, name, artist, email, youtube_url FROM leads').all();
   for (const row of await db.prepare('SELECT id, payload FROM bdr_candidates').all()) {
     identities.push(bdrIdentity({ ...JSON.parse(row.payload), id: row.id }));
   }
@@ -150,7 +157,7 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
       items.push({ row: index + 1, status: 'invalid', reason: exclusion });
       continue;
     }
-    if (leadDuplicate(identities, bdrIdentity(candidate))) {
+    if (duplicateBdrArtist(identities, bdrIdentity(candidate))) {
       items.push({ row: index + 1, status: 'duplicate' });
       continue;
     }

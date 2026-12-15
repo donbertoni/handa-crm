@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
-import { bdrCandidate, ingestBdr, leadDuplicate } from './bdr.mjs';
+import { bdrCandidate, duplicateBdrArtist, ingestBdr } from './bdr.mjs';
 import { canReview, marketCode, publicUrl } from './domain.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { latestInstruction } from './meetings.mjs';
@@ -51,9 +51,11 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           const state = await readChat(db, owner);
           const result = state.result;
           if (!result || result.created || result.evaluationId !== input.evaluationId) bad('Selecione um perfil do artista.');
-          const { draft, evidence, evaluation } = result;
+          const { draft: evaluated, evidence, evaluation } = result;
+          const artist = evaluated.youtube_url ? evaluated.artist.replace(/\s+-\s+topic$/i, '') : evaluated.artist;
+          const draft = { ...evaluated, name: artist, artist };
           const rows = await db.prepare("SELECT id, payload, status FROM bdr_candidates WHERE status IN ('pending', 'dismissed')").all();
-          const existing = leadDuplicate(rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, status: row.status })), draft);
+          const existing = duplicateBdrArtist(rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, status: row.status })), draft);
           const reason = 'Incompatível com o ICP';
           if (existing?.status === 'pending') {
             await addVerificationEvidence(db, 'bdr', existing.id, evidence, evaluation.at);

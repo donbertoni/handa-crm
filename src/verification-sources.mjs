@@ -62,7 +62,7 @@ function inputUrl(input, hosts) {
     return ['https:', 'http:'].includes(url.protocol) && hosts.includes(url.hostname) ? url : null;
   } catch { return null; }
 }
-function youtubeChannel(input) {
+export function youtubeChannel(input) {
   const url = inputUrl(input, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
   if (!url || url.username || url.password) return null;
   const id = url.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];

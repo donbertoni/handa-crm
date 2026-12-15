@@ -16,7 +16,7 @@ import { ProviderDeferred } from '../src/gemini-client.mjs';
 import { createApp } from '../server.mjs';
 import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
-import { bdrIdentities, leadDuplicate } from '../src/bdr.mjs';
+import { bdrIdentities, duplicateBdrArtist, leadDuplicate } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { createGemini, createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources, musicBrainzRightsTarget, resolveVerification } from '../src/verification-sources.mjs';
@@ -1168,6 +1168,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
+        if (name === 'Topic Fixture') return [{
+          source: 'youtube', id: 'topic', name: name + ' - Topic', url: 'https://www.youtube.com/channel/UC' + 't'.repeat(22),
+        }];
         if (name.endsWith('Referral') || name === 'Major Fixture') {
           const id = name.toLowerCase().replaceAll(' ', '-');
           return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
@@ -1386,4 +1389,17 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   await call('bdr/' + listed.id + '/restore', { cookie: admin, data: {}, status: 201 });
   assert.ok((await call('bdr', { cookie: admin })).result.some(row => row.id === listed.id));
   assert.ok(!(await call('bdr?status=dismissed', { cookie: admin })).result.some(row => row.id === listed.id));
+  db.prepare('UPDATE bdr_chats SET quota_used = 0 WHERE owner = 1').run();
+  db.prepare("UPDATE agent_sources SET used = 0, chat_used = 0 WHERE source = 'youtube'").run();
+  const topicSearch = (await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Topic Fixture', country: 'BR' } })).result;
+  const topicIndex = topicSearch.candidates.findIndex(row => row.id === 'topic');
+  const topic = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [topicIndex] } })).result.result;
+  assert.equal(topic.draft.artist, 'Topic Fixture - Topic');
+  await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: topic.evaluationId } });
+  const topicDiscard = (await call('bdr?status=dismissed', { cookie: admin })).result.find(row => row.payload.artist === 'Topic Fixture');
+  assert.ok(topicDiscard);
+  const identities = await bdrIdentities(db);
+  assert.equal(leadDuplicate(identities, { name: 'Topic Fixture' }).id, topicDiscard.id);
+  assert.equal(duplicateBdrArtist(identities, { name: 'Alternate Artist',
+    youtube_url: 'https://m.youtube.com/channel/UC' + 't'.repeat(22) + '/videos?view=0' }).id, topicDiscard.id);
 });
