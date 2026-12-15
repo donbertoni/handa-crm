@@ -85,6 +85,8 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     wikidata: wikidata && ((lead, identity) => wikidata(identity.artist, identity.country)),
     gemini_search: lookupArtist && (async (lead, identity) => groundedArtistPlayers(await lookupArtist(identity.artist, identity.country))),
   };
+  const enabled = async (db, source) => sources[source] &&
+    (!['youtube', 'musicbrainz'].includes(source) || (await verifier.activeSources(db)).includes(source));
   const plan = async (db, lead, source, fallback) => {
     const identity = identityOf(lead);
     if (!identity) return 'no_public_artist';
@@ -94,12 +96,12 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     if (cached?.status === 'found' && !cached.applied) return { key, items: JSON.parse(cached.items) };
     const legacyFailure = source === 'gemini_search' && cached?.status === 'error';
     if (cached && !legacyFailure && !['deferred', 'running'].includes(cached.status)) return 'cached';
-    if (!sources[source]) return 'disabled';
+    if (!await enabled(db, source)) return 'disabled';
     if (cached && !legacyFailure && (cached.next_attempt == null || Number(cached.next_attempt) > now()))
       return cached.status === 'running' ? 'cached' : 'deferred';
     if (source === 'gemini_search' && fallback) {
       for (const primary of ['youtube', 'musicbrainz', 'wikidata']) {
-        if (sources[primary] && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
+        if (await enabled(db, primary) && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
           AND source = ? AND status IN ('found', 'not_found', 'deferred')`).get(lead.id, queryKey(identity, primary, lead), primary))
           return 'waiting_for_primary';
       }

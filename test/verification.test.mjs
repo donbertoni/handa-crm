@@ -625,6 +625,26 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
   assert.equal(calls, 7);
 });
 
+test('artist research skips administratively disabled sources before checking Gemini eligibility', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, rep) VALUES ('Artist', 'Artist', 1) RETURNING id`).get();
+  const unexpected = () => assert.fail('disabled source was called');
+  const adapters = { youtube: { available: true, topicCredits: unexpected },
+    musicbrainz: { available: true, artistLabelCredits: unexpected } };
+  const read = work => work(db), write = read;
+  const verifier = createVerification({ read, write, adapters });
+  for (const source of Object.keys(adapters)) await verifier.configure(source, false, 100);
+  const seen = [];
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier,
+    wikidata: async () => { seen.push('wikidata'); return []; }, lookupArtist: async () => { seen.push('gemini'); } });
+  assert.equal((await research.run(id, 'youtube')).status, 'disabled');
+  assert.equal((await research.run(id, 'musicbrainz')).status, 'disabled');
+  assert.equal((await research.run(id, 'wikidata')).status, 'not_found');
+  assert.equal((await research.run(id, 'gemini_search', { fallback: true })).status, 'not_found');
+  assert.deepEqual(seen, ['wikidata', 'gemini']);
+});
+
 test('reverting an artist rename restores researched player evidence without another model call', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
