@@ -8,17 +8,16 @@ import { assessment, initialWeights, scoringResult, scoringSignal } from '../src
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification, getVerification } from '../src/verification.mjs';
 
-test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed major representation', async t => {
+test('BDR ingestion and ICP veto known superstars and major representation but not audience size', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
   const strong = { country: 'BR', us_potential: 'high', youtube_views: 500_000_000 };
   const rejected = [
     { name: 'SHÁKIRA' }, { name: 'Fixture Alias', artist: 'Don-Omar' }, { name: 'Bad Bunny' },
     { name: 'Don Omar - Topic' }, { name: 'ShakiraVEVO' }, { name: 'Anitta (Official Artist Channel)' },
-    { name: 'Karol G' }, { name: 'Anitta' }, { name: 'Huge Channel', youtube_subscribers: 5_000_000 },
+    { name: 'Karol G' }, { name: 'Anitta' },
     { name: 'Rubén Blades' }, { name: 'El Gran Combo de Puerto Rico' }, { name: 'Silvio Rodríguez' },
     { name: 'Shakira', segment: 'b2b', business_type: 'label' },
-    { name: 'Huge Views', youtube_views: 5_000_000_000 }, { name: 'Huge Spotify', spotify_monthly_listeners: 10_000_000 },
     { name: 'Signed Artist', label_distributor: 'Signed with Sony Music Latin' },
     { name: 'Major Legal Name', label_distributor: 'Universal Music Group (UMG)' },
     { name: 'Major Renamed', label_distributor: 'Sony Music (formerly Sony BMG)' },
@@ -28,6 +27,7 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
     { name: 'Declared Publishing', publishing_ownership: 'major' },
   ].map(row => ({ ...strong, ...row }));
   const independent = { ...strong, name: 'Indie Fixture', publishing_ownership: 'independent',
+    youtube_views: 7_000_000_000, youtube_subscribers: 8_000_000, spotify_monthly_listeners: 15_000_000,
     publishing_situation: 'Sony Music Publishing credited on one track; catalogue scope unverified' };
   for (const row of rejected) {
     assert.deepEqual(assessment(scoringResult(scoringSignal(row))),
@@ -242,7 +242,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
   let available = true;
   const discoveryRows = {
     BR: ['MC X', 'Ja-na-fila', 'Brazil High', 'Brazil Low', 'No Country', 'Wrong Country', 'Other Brazil High',
-      'Shakira', 'Don Omar', 'Massive Channel', 'Major Contract'],
+      'Shakira', 'Don Omar', 'Major Contract'],
     MX: ['Mexico High'],
   };
   const channelCountry = new Map();
@@ -266,8 +266,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
         const id = query.get('id');
         studies.push(id);
         return Response.json({ items: [{ snippet: { country: channelCountry.get(id) },
-          statistics: { viewCount: id === 'Brazil Low' ? '20' : '2000000000',
-            subscriberCount: id === 'Massive Channel' ? '5000000' : undefined } }] });
+          statistics: { viewCount: id === 'Brazil Low' ? '20' : '7000000000', subscriberCount: '8000000' } }] });
       }
       assert.equal(url.hostname, 'musicbrainz.org');
       if (url.pathname.endsWith('/artist')) {
@@ -320,7 +319,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
   await Promise.all([agent.tick(), anotherWorker.tick()]);
   const { runs } = await agent.settings();
   assert.deepEqual([...runs].sort((a, b) => a.country.localeCompare(b.country)).map(row => [row.country, row.status, row.found,
-    row.duplicate, row.below_threshold]), [['BR', 'completed', 9, 2, 5], ['MX', 'completed', 1, 0, 0]]);
+    row.duplicate, row.below_threshold]), [['BR', 'completed', 8, 2, 4], ['MX', 'completed', 1, 0, 0]]);
   assert.deepEqual(sources.map(row => row.slice(0, 2)).sort(), [
     ['musicbrainz', 'BR'], ['musicbrainz', 'MX'], ['youtube', 'BR'], ['youtube', 'MX'],
   ]);
@@ -351,7 +350,7 @@ test('daily discovery studies providers before promoting only verified high-fit 
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_candidates').get().count, 2);
   const waiting = db.prepare('SELECT payload FROM bdr_discovery_pending').all();
   assert.ok(waiting.length);
-  assert.ok(!waiting.some(row => ['Major Contract', 'Massive Channel'].includes(JSON.parse(row.payload).name)));
+  assert.ok(!waiting.some(row => JSON.parse(row.payload).name === 'Major Contract'));
   db.prepare('INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created) VALUES (?, ?, ?, ?, ?)')
     .run('BR', 'don omar', JSON.stringify({ name: 'Don Omar', country: 'BR', youtube_views: 2_000_000_000 }), '[]', new Date(now()).toISOString());
 

@@ -1,9 +1,9 @@
 # Contexto BDR / BDR context / Contexto BDR
 
-**PT-BR.** Prospecte artistas independentes ou de médio porte e catálogos independentes com lacunas verificáveis de recuperação de direitos. Exclua superestrelas globais (Shakira, Don Omar, Bad Bunny, Karol G, Anitta) e artistas representados por gravadoras ou editoras major: eles já têm estrutura para administrar seus direitos. Alcance alto não é prova de público nos EUA nem de titularidade editorial.
+**PT-BR.** Prospecte artistas e catálogos independentes com lacunas verificáveis de recuperação de direitos, sem teto de audiência. Exclua apenas superestrelas globais da lista de bloqueio (como Shakira, Don Omar, Bad Bunny, Karol G e Anitta) e artistas com vínculo ativo com gravadoras ou editoras major. Alcance alto não é prova de público nos EUA nem de titularidade editorial.
 
-**EN.** Prospect independent or mid-size artists and independent catalogues with verifiable rights recovery gaps. Exclude global mainstream superstars (Shakira, Don Omar, Bad Bunny, Karol G, Anitta) and artists represented by major record labels or publishers: they already have rights administration infrastructure. High reach is not evidence of US audience or publishing ownership.
+**EN.** Prospect independent artists and catalogues with verifiable rights recovery gaps, without an audience ceiling. Exclude only global superstars on the blocklist (such as Shakira, Don Omar, Bad Bunny, Karol G and Anitta) and artists with active major-label or major-publisher representation. High reach is not evidence of US audience or publishing ownership.
 
-**ES.** Busca artistas independientes o de tamaño medio y catálogos independientes con brechas verificables en la recuperación de derechos. Excluye a las superestrellas globales (Shakira, Don Omar, Bad Bunny, Karol G, Anitta) y a artistas representados por sellos o editoriales major: ya cuentan con infraestructura para administrar sus derechos. Un alcance alto no demuestra audiencia en EE. UU. ni titularidad editorial.
+**ES.** Busca artistas y catálogos independientes con brechas verificables en la recuperación de derechos, sin límite de audiencia. Excluye únicamente a las superestrellas globales de la lista de bloqueo (como Shakira, Don Omar, Bad Bunny, Karol G y Anitta) y a artistas con un vínculo activo con sellos o editoriales major. Un alcance alto no demuestra audiencia en EE. UU. ni titularidad editorial.
 
 [BDR playbook](skills/bdr/SKILL.md)

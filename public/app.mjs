@@ -748,7 +748,7 @@ const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
   roster: 'Artistas no catálogo', distribution: 'Mercados de distribuição', latam: 'Mercado na América Latina',
   ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes',
-  out_of_icp: 'Fora do ICP: escala mainstream ou vínculo com major' };
+  out_of_icp: 'Fora do ICP: superestrela global ou vínculo ativo com major' };
 const icpReasonLabel = reason => Object.hasOwn(icpLabels, reason) ? t(icpLabels[reason]) : reason;
 const icpReasonText = lead => (lead.localized?.locale === locale ? lead.localized.icp_reasons ?? icpReasons(lead) : icpReasons(lead))
   .map(icpReasonLabel).join(' · ');
