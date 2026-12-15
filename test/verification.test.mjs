@@ -1411,11 +1411,17 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const topicIndex = topicSearch.candidates.findIndex(row => row.id === 'topic');
   const topic = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [topicIndex] } })).result.result;
   assert.equal(topic.draft.artist, 'Topic Fixture - Topic');
+  const namesakeId = '00000000-0000-4000-8000-000000000003';
+  db.prepare("INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, 'BR', ?, ?, ?)")
+    .run(namesakeId, namesakeId, JSON.stringify({ name: 'Topic Fixture', artist: 'Topic Fixture', country: 'BR', youtube_url: url }),
+      JSON.stringify({ reasons: [], score: 80 }), '2026-01-01');
   await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: topic.evaluationId } });
+  assert.equal(db.prepare('SELECT status FROM bdr_candidates WHERE id = ?').get(namesakeId).status, 'pending');
+  assert.deepEqual((await getVerification(db, 'bdr', namesakeId)).evidence, []);
   const topicDiscard = (await call('bdr?status=dismissed', { cookie: admin })).result.find(row => row.payload.artist === 'Topic Fixture');
   assert.ok(topicDiscard);
   const identities = await bdrIdentities(db);
-  assert.equal(leadDuplicate(identities, { name: 'Topic Fixture' }).id, topicDiscard.id);
+  assert.ok(leadDuplicate(identities.filter(row => row.id === topicDiscard.id), { name: 'Topic Fixture' }));
   assert.equal(duplicateBdrArtist(identities, { name: 'Alternate Artist',
     youtube_url: 'https://m.youtube.com/channel/UC' + 't'.repeat(22) + '/videos?view=0' }).id, topicDiscard.id);
 });
