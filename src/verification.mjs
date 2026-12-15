@@ -71,6 +71,7 @@ export const verificationQuotaColumns = [
 
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
+const youtubeUnavailableRetry = 24;
 const chatQuota = { partner: 300, staff: 1000 };
 const majorAffiliationFields = ['artist_major_label', 'artist_major_publisher'];
 export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count', 'publisher_work_count'];
@@ -266,29 +267,47 @@ export function createVerification({ read, write, adapters, currentWeights, with
     }
     return true;
   }
-  async function tick() {
+  async function tick(refresh) {
     if (running || !Object.values(adapters).some(adapter => adapter.available)) return false;
     running = true;
     try {
       const targetExists = `((kind = 'lead' AND EXISTS (SELECT 1 FROM leads WHERE CAST(id AS TEXT) = target AND is_demo = 0))
         OR (kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates WHERE id = target AND status = 'pending')))`;
-      const available = await read(async db => {
+      const due = `(next_at <= ? OR (source = 'youtube' AND status = 'unavailable' AND last_run <= ?))`;
+      const dueAt = ms => [iso(ms), iso(ms - youtubeUnavailableRetry * hour)];
+      const available = refresh || await read(async db => {
         const sources = await activeSources(db);
         if (!sources.length) return false;
         const placeholders = sources.map(() => '(?)').join(',');
         return db.prepare(`WITH enabled_sources(source) AS (VALUES ${placeholders})
           SELECT 1 WHERE EXISTS (SELECT 1 FROM verification_jobs WHERE source IN (SELECT source FROM enabled_sources)
-            AND next_at <= ? AND ${targetExists})
+            AND ${due} AND ${targetExists})
           OR EXISTS (SELECT 1 FROM leads l CROSS JOIN enabled_sources s WHERE l.is_demo = 0 AND NOT EXISTS
             (SELECT 1 FROM verification_jobs j WHERE j.kind = 'lead' AND j.target = CAST(l.id AS TEXT) AND j.source = s.source))
           OR EXISTS (SELECT 1 FROM bdr_candidates b CROSS JOIN enabled_sources s WHERE b.status = 'pending' AND NOT EXISTS
             (SELECT 1 FROM verification_jobs j WHERE j.kind = 'bdr' AND j.target = b.id AND j.source = s.source))`)
-          .get(...sources, iso(now()));
+          .get(...sources, ...dueAt(now()));
       });
       if (!available) return false;
       const claimed = await write(async db => {
         const sources = await activeSources(db);
-        const nowISO = iso(now());
+        const time = now(), nowISO = iso(time);
+        if (refresh) {
+          const { id, source, since } = refresh;
+          if (!sources.includes(source)) return { skipped: 'disabled' };
+          const job = { kind: 'lead', target: String(id), source, claim: randomUUID() };
+          const subject = await findTarget(db, job);
+          if (!subject) return { skipped: 'missing' };
+          const saved = await db.prepare(`SELECT status, last_run, next_at FROM verification_jobs
+            WHERE kind = 'lead' AND target = ? AND source = ?`).get(job.target, source);
+          if (saved?.status === 'running' && saved.next_at > nowISO) return { skipped: 'running' };
+          if (saved?.last_run >= since && ['verified', 'unavailable', 'ambiguous'].includes(saved.status)) return { status: saved.status };
+          await db.prepare(`INSERT INTO verification_jobs (kind, target, source, status, next_at, claim)
+            VALUES ('lead', ?, ?, 'running', ?, ?) ON CONFLICT (kind, target, source)
+            DO UPDATE SET status = excluded.status, next_at = excluded.next_at, claim = excluded.claim`)
+            .run(job.target, source, iso(time + hour), job.claim);
+          return { job, subject, profile: await discoveryPayload(db, job) };
+        }
         for (const source of sources) {
           await db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status)
             SELECT 'lead', CAST(id AS TEXT), ?, ?, 'queued' FROM leads WHERE is_demo = 0
@@ -299,8 +318,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }
         if (!sources.length) return null;
         const job = await db.prepare(`SELECT * FROM verification_jobs WHERE source IN (${sources.map(() => '?').join(',')})
-          AND next_at <= ? AND ${targetExists}
-          ORDER BY next_at, kind, target, source LIMIT 1`).get(...sources, nowISO);
+          AND ${due} AND ${targetExists}
+          ORDER BY next_at, kind, target, source LIMIT 1`).get(...sources, ...dueAt(time));
         if (!job) return null;
         const claim = randomUUID();
         await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
@@ -308,6 +327,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
         return { job: { ...job, claim }, subject: await findTarget(db, job), profile: await discoveryPayload(db, job) };
       });
       if (!claimed) return false;
+      if (!claimed.job) return claimed;
       const { job, subject, profile } = claimed;
       let status = 'unavailable', error = null, metrics = [], artistProfileUrl;
       try {
@@ -328,8 +348,14 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
         if (resolved?.identity) {
           metrics = await adapter.fetch(resolved.identity, spend);
+          const channelCountry = metrics.find(item => item.field === 'artist_country')?.value;
+          if (resolved.topicFallback && subject.country && channelCountry && channelCountry !== subject.country) {
+            metrics = [];
+            status = 'ambiguous';
+          } else {
+            status = metrics.length ? 'verified' : 'unavailable';
+          }
           if (job.source === 'musicbrainz' && metrics.length) artistProfileUrl = resolved.identity.url;
-          status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
         if (subject && !metrics.length && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
             (subject.segment === 'b2b' || job.kind === 'lead' && !subject.artist && !resolved?.identity)) {
@@ -342,19 +368,30 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }
       } catch (failure) {
         error = limitedError(failure);
-        status = error === 'budget' ? 'deferred' : 'error';
+        status = error === 'budget' ? 'deferred' :
+          refresh && job.source === 'musicbrainz' && error === 'HTTP 404' ? 'unavailable' : 'error';
       }
       const at = iso(now());
-      const changed = await write(async db => {
+      const outcome = await write(async db => {
         const key = [job.kind, job.target, job.source, job.claim];
-        if (!await db.prepare('SELECT 1 FROM verification_jobs WHERE kind = ? AND target = ? AND source = ? AND claim = ?').get(...key)) return false;
+        if (!await db.prepare('SELECT 1 FROM verification_jobs WHERE kind = ? AND target = ? AND source = ? AND claim = ?').get(...key)) return null;
+        if (refresh) {
+          const current = await findTarget(db, job);
+          if (!current || current.updated !== subject.updated) {
+            await db.prepare(`UPDATE verification_jobs SET status = 'queued', next_at = ?, claim = NULL
+              WHERE kind = ? AND target = ? AND source = ? AND claim = ?`).run(at, ...key);
+            return null;
+          }
+        }
         const updated = await persist(db, job, metrics, at, artistProfileUrl);
-        const retry = status === 'deferred' ? 4 : status === 'error' ? 12 : 168;
+        const retry = status === 'deferred' ? 4 : status === 'error' ? 12 :
+          status === 'unavailable' && job.source === 'youtube' ? youtubeUnavailableRetry : 168;
         await db.prepare(`UPDATE verification_jobs SET status = ?, error = ?, last_run = ?, next_at = ?, claim = NULL
           WHERE kind = ? AND target = ? AND source = ? AND claim = ?`).run(status, error, at, iso(now() + retry * hour), ...key);
-        return updated;
+        return { updated };
       });
-      if (changed) afterChange(job);
+      if (refresh) return outcome ? { status, error, updated: outcome.updated } : { skipped: 'changed' };
+      if (outcome?.updated) afterChange(job);
       return true;
     } finally { running = false; }
   }
@@ -378,6 +415,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
     return saveBackfillLeadRights(lead, evidence, iso(now()));
   }
   return { spend, spendPersonal, spendDiscovery: (source, units, detailUnits) => spend(source, units, null, detailUnits, true),
-    settings, configure, activeSources, enqueueLead, tick, backfillLeadRights, saveBackfillLeadRights,
+    settings, configure, activeSources, enqueueLead, tick: () => tick(), backfillLeadRights, saveBackfillLeadRights,
+    refreshLeadSource: (id, source, since) => tick({ id, source, since }),
     chargeBackfillRequests: (units, day) => spend('musicbrainz', units, null, 0, false, day) };
 }

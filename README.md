@@ -219,6 +219,14 @@ No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/righ
 
 Só depois da prévia completa e de um novo backup privado com modo `600`, envie `{"runId":"…","backupConfirmed":true}` à aplicação em lotes até `done: true`. A aplicação salva os resultados da prévia sem consultar novamente o provedor ou consumir cota. Leads alterados ou já verificados desde a prévia não recebem evidência antiga. O progresso fica em memória: há uma prévia por processo e dia UTC, e a aplicação exige a mesma instância. O MusicBrainz recebe `HandaCRM/<versão do pacote> (<contato>)`, com o contato informado no `MUSICBRAINZ_USER_AGENT` ou a página pública de issues do projeto.
 
+Para reverificar YouTube e MusicBrainz em todos os leads reais, use `DATABASE_URL` com
+`node scripts/reverify-leads.mjs --preview` (somente leitura, sem chamadas externas).
+Após um backup privado, configure também `YOUTUBE_API_KEY` e `MUSICBRAINZ_USER_AGENT` e execute
+`node scripts/reverify-leads.mjs --apply <since>`, usando o `since` retornado na prévia.
+O script usa a cota compartilhada do verificador e não chama Gemini ou SDR. Se a cota
+acabar, aguarde a renovação diária em UTC e repita com o mesmo `since` para retomar.
+Resultados sem correspondência ou com identidade ambígua ficam explícitos, sem atribuir dados a outro artista.
+
 Nomes artísticos explicitamente importados de uma planilha são registrados com a grafia da fonte. Para os dois lotes legados, use o backup SQLite privado feito logo após a importação, antes de qualquer edição:
 
 ```sh

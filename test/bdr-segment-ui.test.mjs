@@ -14,11 +14,11 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   const chatActions = [];
   const profile = { source: 'youtube', name: 'Channel Fixture', url: 'https://www.youtube.com/channel/fixture',
     thumbnail: 'https://yt3.ggpht.com/channel', subscribers: 25 };
-  let chat = { turns: [], candidates: [] };
+  let chat = { turns: [{ name: 'Old Search Fixture', country: 'BR', count: 1 }], candidates: [profile] };
   const rows = [
     { id: 'artist', country: 'BR', referring_partner_active: false, payload: { name: 'Legacy Artist', referring_partner: 2 } },
     { id: 'company', country: 'BR', referring_partner_active: true, payload: { name: 'Publisher Fixture', segment: 'b2b', referring_partner: 1 } },
-  ].map(row => ({ ...row, evaluation: { unscored: true } }));
+  ].map(row => ({ ...row, evaluation: { unscored: true }, verification: { jobs: [{ source: 'youtube', status: 'unavailable' }] } }));
   const globals = {
     document: { documentElement: {}, getElementById: node, querySelector() { return null; },
       addEventListener(event, handler) { handlers[event] = handler; } },
@@ -40,7 +40,8 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
           const input = JSON.parse(options.body);
           chatActions.push(input);
           if (input.action === 'search') chat = { turns: [{ name: input.name, country: input.country, count: 1 }], candidates: [profile] };
-          if (input.action === 'dismiss') chat = { ...chat, candidates: [], dismissed: true };
+          if (input.action === 'dismiss') chat = { turns: [], candidates: [], dismissed: true };
+          if (input.action === 'clear') chat = { turns: [], candidates: [] };
           if (input.action === 'select') chat = { ...chat, result: { draft: { artist: profile.name },
             evaluation: { score: 65, verdict: 'medium', reasons: ['streaming'] }, evidence: [] } };
         }
@@ -79,6 +80,9 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.match(html(), /<h1>BDR agent<\/h1>/);
   assert.match(html(), /data-segment="" aria-pressed="true">All/);
   assert.match(html(), /Legacy Artist/);
+  assert.match(html(), /YouTube: No data verified/);
+  assert.doesNotMatch(html(), /Old Search Fixture|Channel Fixture/);
+  assert.ok(!requests.includes('/api/bdr/chat'));
   assert.match(html(), /Publisher Fixture/);
   const approval = id => html().match(new RegExp(`<form data-form="bdr-approve" data-id="${id}"[^>]*>([\\s\\S]*?)</form>`))[1];
   assert.match(approval('artist'), /<select name="rep" required><option value="" selected>Select<\/option><option value="1">Active Partner<\/option>/);
@@ -115,15 +119,19 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.doesNotMatch(html(), /profile_youtube|Assess selected profile|bdr-chat-result/);
   await submit('bdr-chat-dismiss', {});
   assert.match(html(), /No profile confirmed/);
-  assert.doesNotMatch(html(), /This is the artist/);
+  assert.doesNotMatch(html(), /This is the artist|<strong>Fixture<\/strong>/);
   await search();
   await submit('bdr-chat-select', {}, '0');
   assert.match(html(), /class="bdr-chat-result"/);
   assert.match(html(), /65\/100/);
   assert.match(html(), /Royalty recovery signals/i);
   assert.doesNotMatch(html(), /This is the artist/);
-  assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select']);
-  assert.deepEqual(chatActions.at(-1).indices, [0]);
+  assert.match(html(), /Clear chat/);
+  await submit('bdr-chat-clear', {});
+  assert.doesNotMatch(html(), /bdr-chat-result|<strong>Fixture<\/strong>/);
+  assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select', 'clear']);
+  assert.ok(chatActions.filter(row => row.action === 'search').every(row => row.fresh));
+  assert.deepEqual(chatActions.find(row => row.action === 'select').indices, [0]);
   for (const [role, locale, expected, label, landing] of [
     ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
       'wallet', 'reports', 'performance', 'users', 'strategy', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],

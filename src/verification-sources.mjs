@@ -381,6 +381,12 @@ export async function resolveVerification(adapter, subject, spend) {
   if (linked) return { identity: linked };
   const name = subject.artist || subject.name;
   if (!name) return { status: 'unavailable' };
-  const exact = (await adapter.search(name, spend)).filter(row => normalized(row.name) === normalized(name));
-  return exact.length === 1 ? { identity: exact[0] } : { status: exact.length ? 'ambiguous' : 'unavailable' };
+  const wanted = normalized(name);
+  const profiles = await adapter.search(name, spend);
+  const exact = profiles.filter(row => normalized(row.name) === wanted);
+  const matches = exact.length ? exact : profiles.filter(row => row.source === 'youtube' && /\s+-\s+Topic$/i.test(row.name) &&
+    normalized(row.name.replace(/\s+-\s+Topic$/i, '')) === wanted);
+  const unique = [...new Map(matches.map(row => [row.id, row])).values()];
+  if (unique.length === 1) return { identity: unique[0], topicFallback: exact.length === 0 };
+  return { status: unique.length ? 'ambiguous' : 'unavailable' };
 }

@@ -32,6 +32,7 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
     evidence: [{ ...evidence[2], value: { ipis: ['00000000077'], isnis: ['0000000123486830'], worksWithoutIswc: 2 } }] } };
   const globals = {
     document: { documentElement: {}, getElementById: element, addEventListener(event, handler) { handlers[event] = handler; } },
+    FormData: class { constructor(form) { return new Map(Object.entries(form.fields)); } },
     fetch: async path => Response.json(path === '/api/leads/1' ? { lead, activity: [], verification: { evidence } } :
       path === '/api/sdr/queue' ? [] : path.startsWith('/api/bdr?') ? [row] : path === '/api/bdr/chat' ? chat : bootstrap),
   };
@@ -70,6 +71,9 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   assert.match(queue, /IPI não encontrado/);
   assert.doesNotMatch(queue, /IPI não vinculado no MusicBrainz/);
   expectLinks(queue);
+  const form = { dataset: { form: 'bdr-chat-search' }, fields: { name: 'Chat Artist', country: 'BR' },
+    closest() { return this; }, querySelector() { return {}; } };
+  await handlers.submit({ target: form, preventDefault() {} });
   for (const [value, signal, publisher, priority] of [['pt-BR', 'Obras sem ISWC no MusicBrainz: 2', 'Editora independente', 'Prioridade: recuperação'],
     ['en', 'Works without ISWC in MusicBrainz: 2', 'Independent publisher', 'Priority: royalty recovery'],
     ['es', 'Obras sin ISWC en MusicBrainz: 2', 'Editorial independiente', 'Prioridad: recuperación']]) {
