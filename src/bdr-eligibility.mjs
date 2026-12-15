@@ -18,18 +18,23 @@ const majorLabels = ['Sony Music', 'Sony Music Entertainment', 'Sony Music Latin
   'Atlantic Records', 'Columbia Records', 'RCA Records', 'Epic Records', 'Island Records', 'Republic Records', 'Interscope Records',
   'Def Jam Recordings', 'Capitol Records', 'Virgin Records', 'EMI Records', 'Som Livre'];
 const representation = /^(?:signed (?:to|with)|represented by|exclusive deal with|contrato com|assinou com|representad[oa] por|firmad[oa] con|firmo con|contrato con) /;
-const former = /(?:^| )(?:former(?:ly)?|previous(?:ly)?|ex|antig[oa]s?|anterior(?:es|mente)?|antes|pasad[oa]s?)(?: |$)|(?:^| )(?:until|through|ate|hasta) (?:19|20)\d{2}(?: |$)/;
+const formerDeal = /^(?:(?:former|previous|ex|antig[oa]|anterior) (?:label|publisher|deal|gravadora|editora|sello|editorial|contrato)|(?:formerly|previously|anteriormente|antes) (?:signed|represented|assinou|representad[oa]|firmad[oa]|firmo))(?: |$)/;
+const formerStatus = /^(?:former|previous|ex|antig[oa]|anterior)$/;
+const dealEndYear = /(?:^| )(?:until|through|ate|hasta) ((?:19|20)\d{2})$/;
 const nameSets = {
   label: new Set(majorLabels.map(normalize)),
   publisher: new Set(majorPublishers.map(normalize)),
 };
-export function isMajor(value, type) {
+export function isMajor(value, type, year = new Date().getUTCFullYear()) {
   if (typeof value !== 'string') return false;
-  if (former.test(normalize(value))) return false;
   const matches = name => nameSets[type].has(normalize(name).replace(representation, ''));
-  if (matches(value)) return true;
   const qualified = value.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);
-  return Boolean(qualified && (matches(qualified[1]) || matches(qualified[2])));
+  const name = normalize(qualified ? qualified[1] : value);
+  const qualifiers = qualified ? qualified[2].split(/[,;]/).map(normalize) : [];
+  if (formerDeal.test(name) || qualifiers.some(part => formerStatus.test(part) || formerDeal.test(part))) return false;
+  const endYear = part => Number(part.match(dealEndYear)?.[1] ?? Infinity);
+  if ([name, ...qualifiers].some(part => endYear(part) < year)) return false;
+  return matches(name.replace(dealEndYear, '').trim()) || qualifiers.some(matches);
 }
 const limits = { youtube_views: 5_000_000_000, youtube_subscribers: 5_000_000, spotify_monthly_listeners: 10_000_000 };
 const reaches = (value, limit) => (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&

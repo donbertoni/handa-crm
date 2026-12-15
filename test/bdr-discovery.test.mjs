@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBdrDiscovery } from '../src/bdr-discovery.mjs';
+import { isMajor } from '../src/bdr-eligibility.mjs';
 import { bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { assessment, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
@@ -20,6 +21,7 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
     { name: 'Huge Views', youtube_views: 5_000_000_000 }, { name: 'Huge Spotify', spotify_monthly_listeners: 10_000_000 },
     { name: 'Signed Artist', label_distributor: 'Signed with Sony Music Latin' },
     { name: 'Major Legal Name', label_distributor: 'Universal Music Group (UMG)' },
+    { name: 'Major Renamed', label_distributor: 'Sony Music (formerly Sony BMG)' },
     { name: 'Major Acronym', label_distributor: 'Universal Music Brasil Ltda. (UMG)' },
     { name: 'Major Publishing', publishing_situation: 'Warner/Chappell' },
     { name: 'Major Publishing Legal Name', publishing_situation: 'Universal Music Publishing Group (UMPG)' },
@@ -32,6 +34,9 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
       { score: 0, verdict: 'low', reasons: ['out_of_icp'], evidence: null }, row.name);
   }
   assert.equal(assessment(scoringResult(scoringSignal(independent))).verdict, 'high');
+  assert.equal(isMajor('Sony Music (until 2029)', 'label', 2026), true);
+  assert.equal(isMajor('Sony Music (until 2026)', 'label', 2026), true);
+  assert.equal(isMajor('Sony Music (until 2025)', 'label', 2026), false);
   for (const affiliation of ['Formerly signed to Universal Music Group (UMG); now independent',
     'Former label Universal Music Group (UMG)', 'ex-gravadora Universal Music Group (UMG)',
     'Universal Music Group (ex)', 'Universal Music Group (UMG, until 2022)',
