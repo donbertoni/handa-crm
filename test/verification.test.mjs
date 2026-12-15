@@ -610,7 +610,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
-        if (name.endsWith('Referral') || name === 'Large Channel') {
+        if (name.endsWith('Referral') || name === 'Major Fixture') {
           const id = name.toLowerCase().replaceAll(' ', '-');
           return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
         }
@@ -619,15 +619,13 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
       async linked(subject) { return subject.youtube_url === url ? { url } : null; },
       async fetch(identity, spend) {
         if (!await spend('youtube', 1)) throw new Error('budget');
-        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' },
-          ...(identity.url.endsWith('/@large-channel') ? [
-            { field: 'youtube_subscribers', value: 5_000_000, url: identity.url, method: 'measured' },
-          ] : [])];
+        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' }];
       },
     },
     musicbrainz: { available: true,
       search: async name => [{ source: 'musicbrainz', id: 'catalog', name, url: catalogUrl }],
-      fetch: async () => [{ field: 'catalog_start_year', value: 2005, url: catalogUrl, method: 'measured' }],
+      fetch: async identity => [{ field: 'catalog_start_year', value: 2005, url: catalogUrl, method: 'measured' },
+        ...(identity.name === 'Major Fixture' ? [{ field: 'artist_major_label', value: 'Sony Music', url: catalogUrl, method: 'measured' }] : [])],
     },
   };
   db.prepare("INSERT INTO agent_sources (source, enabled, budget) VALUES ('musicbrainz', 0, 100)").run();
@@ -778,14 +776,15 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const blocked = await call('bdr/' + discoveredId + '/approve', { method: 'POST', data: {}, cookie: admin, status: 409 });
   assert.equal(blocked.result.error, 'Explicação do ICP pendente.');
 
-  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: true, budget: 2000 } });
-  await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Large Channel', country: 'BR' } });
-  const { result: { result: excluded } } = await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [0] } });
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'musicbrainz', enabled: true, budget: 100 } });
+  const { result: majorSearch } = await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Major Fixture', country: 'BR' } });
+  const indices = [majorSearch.candidates.findIndex(row => row.source === 'musicbrainz')];
+  const { result: { result: excluded } } = await call('bdr/chat', { cookie: admin, data: { action: 'select', indices } });
   assert.deepEqual(excluded.evaluation.reasons, ['out_of_icp']);
   const { result: saved } = await call('leads', { cookie: admin,
     data: { ...excluded.draft, rep: detail.lead.rep, evaluationId: excluded.evaluationId }, status: 201 });
   const persisted = (await call('leads/' + saved.id, { cookie: admin })).result;
-  assert.ok(persisted.verification.evidence.some(row => row.field === 'youtube_subscribers' && row.value === 5_000_000));
+  assert.ok(persisted.verification.evidence.some(row => row.field === 'artist_major_label' && row.value === 'Sony Music'));
   const modelCallsBeforeRescore = modelCalls.length;
   await call('leads/' + saved.id, { method: 'PATCH', cookie: admin, data: { us_potential: 'high' } });
   for (let i = 0; i < 50 && (await call('icp', { cookie: admin })).result.queued; i++) await setTimeout(10);

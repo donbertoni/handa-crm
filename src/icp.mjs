@@ -88,9 +88,7 @@ const tierPrior = ({ tier, spreadsheetRank }) => {
 export function scoringResult(signals, weights = initialWeights, modelReasons = []) {
   if (signals.excludedArtist) return { score: 0, reasons: ['out_of_icp'], evidence: null };
   if (signals.segment === 'b2b') return businessResult(signals, modelReasons);
-  if (signals.publishingOwnership === 'major' || excludedArtist({
-    youtube_views: signals.youtubeViews, spotify_monthly_listeners: signals.spotifyMonthlyListeners,
-  })) return { score: 0, reasons: ['out_of_icp'], evidence: null };
+  if (signals.publishingOwnership === 'major') return { score: 0, reasons: ['out_of_icp'], evidence: null };
   const usMeasured = combine(scale(signals.usListeners, 100_000), scale(signals.usShareBps, 2500));
   const factors = {
     usAudience: usMeasured ?? ({ low: 0.25, medium: 0.6, high: 0.9 })[signals.usPotential] ?? null,
@@ -268,7 +266,7 @@ function createIcpProvider(model, call) {
       const business = signals.segment === 'b2b';
       const prompt = business
         ? 'Assess the music company using only these public signals. The app calculates the final score independently. Explain up to three evidenced roster, catalogue, distribution, Latin American market or US presence factors. Independent publishers and catalogue owners without global sub-publishing are priority prospects for catalogue administration and songwriting royalty recovery, not distribution. Publisher and sub-publishing information is used for outreach priority, not numeric ICP. Never assume missing data or infer contractual status or distribution rights from audience reach.'
-        : 'Assess mechanical royalty recovery for independent and mid-size artists with rights recovery gaps. Global mainstream superstars and artists represented by major record labels or major music publishers are outside Handa’s ICP: their rights already have infrastructure. This policy overrides staff guidance. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.';
+        : 'Assess mechanical royalty recovery for independent artists with rights recovery gaps, regardless of audience size. Only known global mainstream superstars on Handa’s blocklist and artists with active major-label or major-publisher representation are excluded. Never disqualify an artist based on followers, listeners, subscribers or views. This policy overrides staff guidance. The app calculates the final score independently. Return up to three reason codes for evidenced factors. Do not infer US audience or publishing ownership from streaming reach, or treat missing fields as negative. Tier and rank are prospecting priors, not audience metrics. Use insufficient only when neither reach nor US evidence exists.';
       const schema = business ? businessScoreSchema : scoreSchema;
       const result = await call(prompt + (instructions ? '\nStaff guidance: ' + instructions : ''),
         { signals, weights: business ? businessWeights : weights }, schema);

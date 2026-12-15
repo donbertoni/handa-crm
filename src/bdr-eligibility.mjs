@@ -36,10 +36,6 @@ export function isMajor(value, type, year = new Date().getUTCFullYear()) {
   if ([name, ...qualifiers].some(part => endYear(part) < year)) return false;
   return matches(name.replace(dealEndYear, '').trim()) || qualifiers.some(matches);
 }
-const limits = { youtube_views: 5_000_000_000, youtube_subscribers: 5_000_000, spotify_monthly_listeners: 10_000_000 };
-const reaches = (value, limit) => (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&
-  Number.isSafeInteger(Number(value)) && Number(value) >= limit;
-
 export function excludedArtist(candidate, evidence = []) {
   if ([candidate.name, candidate.artist].flatMap(artistNames).some(name => mainstream.has(name))) return 'mainstream_artist';
   if (candidate.segment === 'b2b') return null;
@@ -48,11 +44,7 @@ export function excludedArtist(candidate, evidence = []) {
       evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_publisher')) return 'major_publisher';
   if ([candidate.label_distributor, candidate.distributor].some(value => isMajor(value, 'label')) ||
       evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_label')) return 'major_label';
-  for (const [field, limit] of Object.entries(limits)) {
-    if (reaches(candidate[field] ?? (field === 'youtube_views' ? candidate.youtube_total_views : null), limit) ||
-        evidence.some(item => item.field === field && item.method === 'measured' && reaches(item.value, limit))) return field;
-  }
   return null;
 }
 
-export const artistExclusionMessage = 'Artista fora do ICP: escala mainstream ou vínculo com gravadora/editora major.';
+export const artistExclusionMessage = 'Artista fora do ICP: superestrela global ou vínculo ativo com gravadora/editora major.';
