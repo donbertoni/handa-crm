@@ -307,8 +307,7 @@ export function createLlm({ gemini, groq, openRouter } = {}) {
         return { ...result, model: result.model ?? provider.model };
       }
       catch (error) {
-        if (provider === google && !(error instanceof ProviderDeferred)) throw error;
-        if (provider === google) deferred = error;
+        if (provider === google && error instanceof ProviderDeferred) deferred = error;
         if (i === providers.length - 1) throw deferred ?? error;
       }
     }

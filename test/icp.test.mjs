@@ -162,6 +162,24 @@ test('ICP normalizes over measured factors and exposes coverage and missing evid
   assert.equal(weakCatalog.evidence.coverage, 85);
 });
 
+test('structured ICP falls back after Gemini times out or returns an invalid score', async () => {
+  for (const request of [
+    async () => { throw new DOMException('Request timed out', 'TimeoutError'); },
+    async () => Response.json({ candidates: [{ content: { parts: [{ text: '{"score":101,"reasons":["streaming"]}' }] } }] }),
+  ]) {
+    let calls = 0;
+    const llm = createLlm({ gemini: { key: 'fixture', models: ['one'], wait: async () => {}, request },
+      groq: { key: 'fixture', request: async (_url, { body }) => {
+        calls++;
+        assert.doesNotMatch(body, /private guidance/);
+        return Response.json({ choices: [{ message: { content: '{"score":72,"reasons":["streaming"]}' } }] });
+      } } });
+    assert.equal((await llm.score(scoringSignal({ youtube_views: 10000 }), initialWeights, 'private guidance')).model,
+      'llama-3.3-70b-versatile');
+    assert.equal(calls, 1);
+  }
+});
+
 test('assessment keeps legacy insufficient evidence distinct from a measured zero', () => {
   assert.deepEqual(assessment({ score: 0, reasons: ['insufficient'] }), { score: null, reasons: ['insufficient'], verdict: 'insufficient' });
   assert.equal(assessment({ score: 0, reasons: ['streaming'] }).verdict, 'low');
