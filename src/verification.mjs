@@ -368,7 +368,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }
       } catch (failure) {
         error = limitedError(failure);
-        status = error === 'budget' ? 'deferred' : 'error';
+        status = error === 'budget' ? 'deferred' :
+          refresh && job.source === 'musicbrainz' && error === 'HTTP 404' ? 'unavailable' : 'error';
       }
       const at = iso(now());
       const outcome = await write(async db => {

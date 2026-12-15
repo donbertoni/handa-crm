@@ -359,6 +359,42 @@ test('lead re-verification previews without writes and resumes using shared quot
   assert.deepEqual(calls, ['youtube', 'musicbrainz']);
 });
 
+test('a missing saved MusicBrainz profile does not block later leads or repeat on batch resume', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const removed = '11111111-1111-4111-8111-111111111111';
+  const available = '22222222-2222-4222-8222-222222222222';
+  for (const [id, mbid] of [[501, removed], [502, available]]) {
+    db.prepare(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, is_demo)
+      VALUES (?, 'Name', 'Public Artist', '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 0)`)
+      .run(id, 'https://musicbrainz.org/artist/' + mbid);
+  }
+  const now = () => Date.UTC(2026, 11, 15);
+  const read = fn => fn(db);
+  const calls = [];
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'test' }, now, wait: async () => {},
+    request: async input => {
+      const path = new URL(input).pathname;
+      calls.push(path);
+      if (path.endsWith(removed)) return new Response(null, { status: 404 });
+      if (path.endsWith(available)) return Response.json({ relations: [] });
+      return Response.json({ 'release-group-count': 1, 'release-groups': [{ 'first-release-date': '2011' }] });
+    } });
+  const agent = createVerification({ read, write: read, adapters, now,
+    currentWeights: async () => ({ version: 0, weights: initialWeights }) });
+  const options = { read, agent, since: new Date(now()).toISOString(), apply: true, wait: async () => {} };
+  const result = await reverifyLeads(options);
+  assert.deepEqual(result.providers.musicbrainz.outcomes, { unavailable: 1, verified: 1 });
+  const missing = await getVerification(db, 'lead', 501);
+  assert.equal(missing.jobs[0].status, 'unavailable');
+  assert.equal(missing.jobs[0].error, 'HTTP 404');
+  assert.deepEqual(missing.evidence, []);
+  assert.equal((await getVerification(db, 'lead', 502)).jobs[0].status, 'verified');
+  const count = calls.length;
+  assert.equal((await reverifyLeads(options)).providers.musicbrainz.alreadyChecked, 2);
+  assert.equal(calls.length, count);
+});
+
 test('verification only refreshes agent-owned values, even when manual values matched earlier evidence', async t => {
   const db = openDb(':memory:');
   t.after(() => db.close());
