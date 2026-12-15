@@ -16,6 +16,7 @@ import { ProviderDeferred } from '../src/gemini-client.mjs';
 import { createApp } from '../server.mjs';
 import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
+import { bdrIdentities, leadDuplicate } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { createGemini, createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources, musicBrainzRightsTarget, resolveVerification } from '../src/verification-sources.mjs';
@@ -582,6 +583,80 @@ test('player batch records a missing Topic playlist and resumes only the MusicBr
   clock += 600000;
   assert.equal((await research.retryDue()).status, 'found');
   assert.deepEqual(calls, ['topic', 'topic', first, second, first]);
+});
+
+test('Spotify market-matched release credits defer on Retry-After, cache the token and preserve manual labels', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const insert = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES (?, ?, '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`);
+  const { id } = insert.get('Ajaxx', 'Ajaxx');
+  const { id: ambiguous } = insert.get('Namesake', 'Namesake');
+  const artist = 'a'.repeat(22), album = 'b'.repeat(22), foreign = 'f'.repeat(22);
+  let clock = 60000, blocked = true, requests = 0, tokens = 0;
+  const adapters = createVerificationSources({ env: { SPOTIFY_CLIENT_ID: 'fixture', SPOTIFY_CLIENT_SECRET: 'fixture' },
+    now: () => clock, request: async input => {
+      requests++;
+      const url = new URL(input);
+      if (url.pathname === '/api/token') { tokens++; return Response.json({ access_token: 'fixture', expires_in: 3600 }); }
+      assert.equal(url.searchParams.get('market'), 'BR');
+      if (url.pathname === '/v1/search') {
+        if (blocked) { blocked = false; return new Response(null, { status: 429, headers: { 'Retry-After': '120' } }); }
+        const q = url.searchParams.get('q');
+        return Response.json({ artists: { items: q === 'Namesake' ? [{ id: artist, name: q }, { id: foreign, name: q }]
+          : [{ id: foreign, name: 'Ajaxx Tribute' }, { id: artist, name: 'Ájaxx', followers: null, popularity: null, genres: null }] } });
+      }
+      const artists = [{ id: artist }];
+      if (url.pathname === '/v1/artists/' + artist + '/albums') return Response.json({ items: [
+        { id: foreign, artists, available_markets: ['US'] }, { id: album, artists, available_markets: ['BR'] },
+      ] });
+      assert.equal(url.pathname, '/v1/albums/' + album);
+      return Response.json({ id: album, artists, label: 'MNT Records',
+        copyrights: [{ type: 'P', text: '℗ 2026 MNT Records. Distributed by Believe Music' }, { type: 'C', text: '2026 MNT Records' }] });
+    } });
+  const read = fn => fn(db), write = fn => fn(db);
+  const verifier = createVerification({ read, write, adapters, now: () => clock });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, now: () => clock });
+  assert.deepEqual(await research.run(id, 'spotify'), { status: 'deferred', error: 'HTTP 429', nextAttempt: 180000 });
+  assert.equal((await research.run(id, 'spotify')).status, 'deferred');
+  assert.equal(await research.retryDue(), undefined);
+  assert.equal(requests, 2);
+  clock = 180000;
+  assert.equal((await research.retryDue()).status, 'found');
+  const players = async () => artistPlayers({}, (await getVerification(db, 'lead', id)).evidence);
+  assert.equal((await players()).label.value, 'MNT Records');
+  assert.equal((await players()).distributor.value, 'Believe Music');
+  assert.match((await players()).copyright.value, /℗ 2026.*© 2026/);
+  assert.equal((await players()).spotify.url, 'https://open.spotify.com/artist/' + artist);
+  assert.equal((await players()).possibleB2b, true);
+  await saveArtistPlayers(db, { id }, { label: 'Manual Records', label_url: 'https://example.com/label' }, new Date(clock).toISOString());
+  assert.equal((await players()).label.value, 'Manual Records');
+  assert.equal((await research.run(id, 'spotify')).status, 'cached');
+  assert.equal((await research.run(ambiguous, 'spotify')).status, 'not_found');
+  assert.equal((await research.run(ambiguous, 'spotify')).status, 'cached');
+  assert.equal(requests, 6);
+  assert.equal(tokens, 1);
+});
+
+test('Topic daily budget failures persist and resume only at the next UTC window', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES ('Topic Artist', 'Topic Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
+  let clock = 86399000, calls = 0;
+  const read = fn => fn(db), write = fn => fn(db);
+  const adapters = { youtube: { available: true, topicCredits: async () => {
+    calls++;
+    if (clock < 86400000) throw new Error('budget');
+    return [];
+  } } };
+  const verifier = createVerification({ read, write, adapters, now: () => clock });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, now: () => clock });
+  assert.deepEqual(await research.run(id, 'youtube'), { status: 'deferred', error: 'budget', nextAttempt: 86400000 });
+  assert.equal(await research.retryDue(), undefined);
+  clock = 86400000;
+  assert.equal((await research.retryDue()).status, 'not_found');
+  assert.equal(calls, 2);
 });
 
 test('Wikidata uses exact market-matched artist identity and caches cited role, label and publisher', async t => {
@@ -1288,4 +1363,17 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.deepEqual(cleared, { turns: [], candidates: [], result: null });
   assert.deepEqual((await call('bdr/chat', { cookie: admin })).result, cleared);
   assert.deepEqual(quota(), beforeClear);
+  await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Discard Fixture', country: 'BR' } });
+  const evaluated = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [0] } })).result.result;
+  await call('bdr/chat', { cookie: a, data: { action: 'exclude', evaluationId: evaluated.evaluationId }, status: 403 });
+  const discarded = await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: evaluated.evaluationId } });
+  assert.deepEqual(discarded.result, cleared);
+  assert.deepEqual((await call('bdr/chat', { cookie: admin })).result, cleared);
+  const listed = (await call('bdr?status=dismissed', { cookie: admin })).result.find(row => row.payload.artist === 'Discard Fixture');
+  assert.equal(listed.decision_reason, 'Incompatível com o ICP');
+  assert.equal(leadDuplicate(await bdrIdentities(db), { name: 'Díscard Fixture' }).id, listed.id);
+  assert.ok(!(await call('bdr', { cookie: admin })).result.some(row => row.id === listed.id));
+  await call('bdr/' + listed.id + '/restore', { cookie: admin, data: {}, status: 201 });
+  assert.ok((await call('bdr', { cookie: admin })).result.some(row => row.id === listed.id));
+  assert.ok(!(await call('bdr?status=dismissed', { cookie: admin })).result.some(row => row.id === listed.id));
 });

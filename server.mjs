@@ -167,7 +167,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const splitWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/split$/.test(path);
   const handaRouteWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/handa-route$/.test(path);
   const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
-  const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss)$/);
+  const bdrDecision = method === 'POST' && path.match(/^\/api\/bdr\/([a-f0-9-]{36})\/(approve|dismiss|restore)$/);
   if (path === '/api/strategy' || path.startsWith('/api/strategy/')) {
     return strategyRoute(db, user, method, path, input, await enabledMarkets(db));
   }
@@ -268,15 +268,21 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (input.country && !country) bad('Mercado inválido.');
     const segment = input.segment;
     if (segment && !['b2c', 'b2b'].includes(segment)) bad('Segmento inválido.');
+    const status = input.status || 'pending';
+    if (!['pending', 'dismissed'].includes(status)) bad('Dados inválidos.');
     const payload = db.dialect === 'postgres'
       ? "CAST(REPLACE(payload, CHR(92) || 'u0000', CHR(92) || 'uFFFD') AS jsonb)" : 'payload';
-    const select = db.prepare(`SELECT id, run_id, country, payload, evaluation, model,
+    const select = db.prepare(`SELECT id, run_id, country, payload, evaluation, model, decision_reason,
       CASE WHEN model IS NULL AND EXISTS (SELECT 1 FROM bdr_discovery_runs WHERE id = bdr_candidates.run_id) THEN 1 ELSE 0 END AS explanation_pending
-      FROM bdr_candidates WHERE status = 'pending'` +
+      FROM bdr_candidates WHERE status = ?` +
       (country ? ' AND country = ?' : '') +
       (segment ? ` AND (CASE WHEN ${payload}->>'segment' = 'b2b' THEN 'b2b' ELSE 'b2c' END) = ?` : '') +
       ' ORDER BY created DESC, id LIMIT 500');
-    const rows = await select.all(...[country, segment].filter(Boolean));
+    const rows = await select.all(status, ...[country, segment].filter(Boolean));
+    if (status === 'dismissed') return rows.map(({ id, country, payload, decision_reason }) => {
+      const candidate = JSON.parse(payload);
+      return { id, country, decision_reason, payload: { name: candidate.name, artist: candidate.artist, segment: bdrSegment(candidate) } };
+    });
     const candidates = rows.map(row => {
       const payload = JSON.parse(row.payload);
       return { ...row, payload: { ...payload, segment: bdrSegment(payload) }, evaluation: JSON.parse(row.evaluation) };
@@ -303,6 +309,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!reviewer) forbid();
     const [, id, decision] = bdrDecision;
     const result = await transaction(db, async () => {
+      if (decision === 'restore') {
+        const row = await db.prepare("SELECT payload FROM bdr_candidates WHERE id = ? AND status = 'dismissed'").get(id);
+        if (!row) missing();
+        const exclusion = bdrExclusion(JSON.parse(row.payload), (await getVerification(db, 'bdr', id)).evidence);
+        if (exclusion) bad(exclusion);
+        await db.prepare("UPDATE bdr_candidates SET status = 'pending', decision_reason = NULL, decided_by = NULL WHERE id = ?").run(id);
+        return { id };
+      }
       const row = await db.prepare("SELECT * FROM bdr_candidates WHERE id = ? AND status = 'pending'").get(id);
       if (!row) missing();
       if (decision === 'dismiss') {
@@ -805,12 +819,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         let artistScoreChanged = false;
         const artistChanged = (old.artist ?? '').trim() !== (savedSignals.artist ?? '').trim() || artistProfileChanged;
         const youtubeChanged = (old.youtube_url || null) !== (savedSignals.youtube_url || null);
+        const spotifyChanged = (old.spotify_url || null) !== (savedSignals.spotify_url || null);
         const artistCountryChanged = marketCode(old.country) !== marketCode(savedSignals.country);
-        if (artistChanged || youtubeChanged || artistCountryChanged) {
+        if (artistChanged || youtubeChanged || spotifyChanged || artistCountryChanged) {
           const { evidence } = await getVerification(db, 'lead', id);
           if (artistChanged) await detachArtistPlayerEvidence(db, id);
           else {
             if (youtubeChanged) await detachArtistPlayerEvidence(db, id, 'youtube');
+            if (spotifyChanged || artistCountryChanged) await detachArtistPlayerEvidence(db, id, 'spotify');
             if (artistCountryChanged) await detachArtistPlayerEvidence(db, id, 'wikidata');
           }
           const remaining = (await getVerification(db, 'lead', id)).evidence;
@@ -1340,11 +1356,14 @@ export function createApp(store, {
           if (contentType !== 'application/json') throw new HttpError(415, 'Envie os dados em formato JSON.');
           await body(req, 1024);
           const id = integer(Number(artistLookup[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
-          for (const source of ['youtube', 'musicbrainz', 'wikidata']) {
+          const primary = [];
+          for (const source of ['spotify', 'youtube', 'musicbrainz', 'wikidata']) {
             const result = await artistResearch.run(id, source);
-            if (result.status === 'error' || result.status === 'no_public_artist') return send(200, result);
+            if (result.status === 'no_public_artist') return send(200, result);
+            primary.push(result);
           }
-          return send(200, await artistResearch.run(id, 'gemini_search', { fallback: true }));
+          const grounded = await artistResearch.run(id, 'gemini_search', { fallback: true });
+          return send(200, primary.find(row => ['found', 'restored'].includes(row.status)) ?? grounded);
         }
         const backfill = method === 'POST' && path.match(/^\/api\/agent\/rights-backfill\/(preview|apply)$/);
         if (backfill) {

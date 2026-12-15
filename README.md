@@ -16,12 +16,13 @@ Render environment variables (configure only the providers you want to use):
 | Variable | Purpose |
 | --- | --- |
 | `YOUTUBE_API_KEY` | YouTube Data API v3 channel views and subscribers |
-| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Spotify followers, popularity and genres; not monthly listeners |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Spotify artist profile and release credits; does not require followers, popularity or genre and does not supply monthly listeners |
 | `MUSICBRAINZ_USER_AGENT` | MusicBrainz application/version and operator contact, e.g. `HandaCRM/1.0 (ops@example.com)` |
 | `LASTFM_API_KEY` | Optional Last.fm listener count |
 | `BANDSINTOWN_APP_ID` | Optional upcoming U.S. shows; a proxy, not measured U.S. audience |
 | `GEMINI_API_KEY`, `GEMINI_API_KEYS`, `GEMINI_API_KEY_2` | Primary key, optional comma-separated additional keys, then the optional legacy secondary key; duplicates are ignored |
 | `GEMINI_MODELS` | Comma-separated model chain (default: `gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash`) |
+| `GEMINI_GROUNDED_MODELS` | Optional model chain for Google Search; when neither model chain is configured, grounded research uses `gemini-3.5-flash,gemini-2.5-flash,gemini-2.5-flash-lite` |
 | `GEMINI_REQUESTS_PER_MINUTE`, `GEMINI_REQUESTS_PER_DAY` | Persisted request caps per key/model, by UTC minute and day (defaults: 5 and 20) |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Optional structured ICP fallback (default: `llama-3.3-70b-versatile`) |
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Optional structured ICP fallback after Groq (default: `openrouter/free`); overrides must support JSON |
@@ -126,6 +127,9 @@ use, and existing manual contacts take precedence.
 
 **BDR batch ingest (Admin only).** Sign in with an Admin session, then send
 `POST /api/bdr/ingest` or use **Prospecção inicial → Sugestões BDR → Importar sugestões**.
+Admin/Gestor can use **Excluir** on a BDR chat result to clear the chat and
+discard the artist. Discovery skips discarded artists. To return an eligible
+artist to review, use **Sugestões BDR → Descartados → Restaurar**.
 Send a JSON array (or an object with an `items` array), a raw UTF-8 CSV with
 `Content-Type: text/csv`, or a JSON object with a `csv` string. Each request
 accepts 1–100 records, up to 1 MiB. Required headers/keys: `name`, `country`
@@ -237,11 +241,14 @@ sugestão pendente específica. Para retomar só MusicBrainz, use `--musicbrainz
 Para pesquisar gravadoras, distribuidoras e editoras nos leads reais, rode
 `node scripts/research-artist-players.mjs --preview --primary` com `DATABASE_URL`
 e as credenciais das fontes. Após o backup, use `--apply --primary` para pesquisar
+primeiro perfil, gravadora e créditos de lançamento no Spotify, depois
 créditos públicos no YouTube, relacionamentos no MusicBrainz e gravadora, editora
 e ocupação no Wikidata (com resolução de nomes pela Wikipedia quando necessário),
 dentro da cota. Playlist Topic ausente (404) é registrada
 sem resultados; MusicBrainz 429/503 adia o lead e o lote segue adiante.
-Créditos de uma gravação não provam contrato ativo. Admin/Gestor podem revisar os
+O limite diário de uma fonte adia a pesquisa para a próxima janela UTC.
+Créditos de uma gravação não provam contrato ativo; titular de ©/℗ só é indicado
+como distribuidora se o crédito identificar explicitamente a distribuição. Admin/Gestor podem revisar os
 dados e cadastrar correções com fonte pública no detalhe do lead.
 
 Com uma chave Gemini, rode `--preview --grounded` e depois `--apply --grounded`

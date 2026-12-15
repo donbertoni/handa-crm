@@ -32,7 +32,11 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
       if (path === '/api/sdr/queue') return Response.json([{ lead: 1, name: 'Draft Fixture', kind: 'first_contact', status: 'draft' }]);
       if (path === '/api/strategy') return Response.json([]);
       if (path.startsWith('/api/bdr?')) {
-        const segment = new URL(path, 'https://example.test').searchParams.get('segment');
+        const params = new URL(path, 'https://example.test').searchParams;
+        if (params.get('status') === 'dismissed') return Response.json([
+          { id: 'discarded', country: 'BR', payload: { artist: 'Excluded Fixture' }, decision_reason: 'Incompatível com o ICP' },
+        ]);
+        const segment = params.get('segment');
         return Response.json(rows.filter(row => !segment || (row.payload.segment ?? 'b2c') === segment));
       }
       if (path === '/api/bdr/chat') {
@@ -41,8 +45,8 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
           chatActions.push(input);
           if (input.action === 'search') chat = { turns: [{ name: input.name, country: input.country, count: 1 }], candidates: [profile] };
           if (input.action === 'dismiss') chat = { turns: [], candidates: [], dismissed: true };
-          if (input.action === 'clear') chat = { turns: [], candidates: [] };
-          if (input.action === 'select') chat = { ...chat, result: { draft: { artist: profile.name },
+          if (['clear', 'exclude'].includes(input.action)) chat = { turns: [], candidates: [] };
+          if (input.action === 'select') chat = { ...chat, result: { evaluationId: 'evaluation-fixture', draft: { artist: profile.name },
             evaluation: { score: 65, verdict: 'medium', reasons: ['streaming'] }, evidence: [] } };
         }
         return Response.json(chat);
@@ -132,6 +136,16 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select', 'clear']);
   assert.ok(chatActions.filter(row => row.action === 'search').every(row => row.fresh));
   assert.deepEqual(chatActions.find(row => row.action === 'select').indices, [0]);
+  await search();
+  await submit('bdr-chat-select', {}, '0');
+  assert.match(html(), /data-action="bdr-chat-exclude">Exclude/);
+  await click({ action: 'bdr-chat-exclude' });
+  assert.deepEqual(chatActions.at(-1), { action: 'exclude', evaluationId: 'evaluation-fixture' });
+  assert.doesNotMatch(html(), /bdr-chat-result|<strong>Fixture<\/strong>/);
+  await click({ action: 'filter-bdr-status', segment: 'dismissed' });
+  assert.match(html(), /Excluded Fixture/);
+  assert.match(html(), /data-form="bdr-restore" data-id="discarded"/);
+  assert.doesNotMatch(html(), /Legacy Artist/);
   for (const [role, locale, expected, label, landing] of [
     ['gestor', 'es', ['approvals', 'dashboard', 'alerts', 'prospecting', 'sdr', 'icp', 'leads', 'funnel',
       'wallet', 'reports', 'performance', 'users', 'strategy', 'documents', 'settings'], 'Inicio', 'Aprobaciones'],

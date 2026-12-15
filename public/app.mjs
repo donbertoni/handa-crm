@@ -873,7 +873,8 @@ function bdrChat() {
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
         `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
       ${result.evaluation.reasons?.includes('out_of_icp') ? '' : result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
-        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></article>` : ''}
+        `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}
+      ${isManager() && !result.created ? `<button class="secondary" data-action="bdr-chat-exclude">${t("Excluir")}</button>` : ''}</div></article>` : ''}
     <form data-form="bdr-chat-search"><div class="form-grid">
       ${field('name', t("Nome artístico"), '', 'text', 'maxlength="100" required')}
       ${select('country', t("País"), [['', t("Selecione")], ...countries(state.data.markets)], chat.turns.at(-1)?.country ?? '', 'required')}
@@ -905,6 +906,7 @@ function prospecting() {
 
 function bdrQueue() {
   const rows = (state.bdr ?? []).filter(row => !state.bdrSegment || (row.payload.segment ?? 'b2c') === state.bdrSegment);
+  const discarded = state.bdrStatus === 'dismissed';
   return `<section class="panel document-section"><h2>${t("Sugestões BDR")}</h2>
     ${isAdmin() ? `<details class="optional-fields"><summary>${t("Importar sugestões")} (JSON/CSV)</summary><form data-form="bdr-ingest" class="form-grid">
       <label class="field">${t("Arquivo JSON ou CSV")}<input type="file" name="file" accept=".json,.csv" required></label>
@@ -914,7 +916,11 @@ function bdrQueue() {
       ${state.bdrSummary.items.filter(row => row.reason).map(row => `<small>${e(t("Linha {line}: {reason}", { line: row.row, reason: t(row.reason) }))}</small>`).join(' ')}` : ''}
     <div class="form-grid">${select('bdr-country', t("País"), [['', t("Todos os países")], ...countries()], state.bdrCountry ?? '', 'id="bdr-country"')}</div>
     ${segmentSwitch(state.bdrSegment ?? '', 'filter-bdr-segment', [['', t("Todos")], ...segments])}
-    ${rows.map(row => `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>${segmentBadge(row.payload)}
+    ${segmentSwitch(discarded ? 'dismissed' : 'pending', 'filter-bdr-status', [['pending', t("Pendentes")], ['dismissed', t("Descartados")]])}
+    ${rows.map(row => discarded ? `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>
+      <p>${e(countryName(row.country))} · ${e(t(row.decision_reason ?? ''))}</p>
+      <form data-form="bdr-restore" data-id="${e(row.id)}"><button class="secondary">${t("Restaurar")}</button><p class="form-error" role="alert"></p></form>
+    </article>` : `<article class="bdr-item"><h3>${e(row.payload.artist ?? row.payload.name)}</h3>${segmentBadge(row.payload)}
       ${row.payload.publisher_profile ? `<span class="pill">${e(t(publisherProfiles[row.payload.publisher_profile]))}</span>` : ''}
       ${row.payload.global_subpublishing === 'none' ? `<span class="pill">${t("Sem subedição global")}</span>` : ''}
       ${row.priority?.recovery ? `<span class="pill">${t("Prioridade: recuperação")}</span>` : ''}
@@ -937,7 +943,7 @@ function bdrQueue() {
         ${field('reason', t("Motivo"), '', 'text', 'required maxlength="2000"')}
         <button class="secondary">${t("Descartar")}</button><p class="form-error" role="alert"></p>
       </form>
-    </article>`).join('') || empty(t("Nenhuma sugestão pendente."))}
+    </article>`).join('') || empty(t(discarded ? "Nenhuma sugestão descartada." : "Nenhuma sugestão pendente."))}
   </section>`;
 }
 function bdrSources(payload) {
@@ -948,7 +954,8 @@ function bdrSources(payload) {
 let bdrRequest = 0;
 async function loadBdr() {
   const request = ++bdrRequest;
-  const rows = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '', segment: state.bdrSegment ?? '' }));
+  const rows = await api('bdr?' + new URLSearchParams({ country: state.bdrCountry ?? '', segment: state.bdrSegment ?? '',
+    ...(state.bdrStatus === 'dismissed' && { status: 'dismissed' }) }));
   if (request === bdrRequest) state.bdr = rows;
 }
 function assessmentResult(result, agent = false) {
@@ -1394,7 +1401,8 @@ function artistPlayersBlock(id, players = {}) {
       const row = players[key];
       const value = key === 'role' ? Object.fromEntries(roles)[row?.value ?? (players.producer ? 'producer' : '')] : row?.value;
       return `<div><dt>${t(label)}</dt><dd>${e(value || '—')}${row?.url ? ' · ' + linkList(row.url) : ''}</dd></div>`;
-    }).join('')}</dl></section>`;
+    }).join('')}${players.copyright ? `<div><dt>${t("Créditos © / ℗")}</dt><dd>${e(players.copyright.value)} · ${linkList(players.copyright.url)}</dd></div>` : ''}
+    ${players.spotify ? `<div><dt>${verificationSources.spotify}</dt><dd>${linkList(players.spotify.url)}</dd></div>` : ''}</dl></section>`;
 }
 
 function activityText(item) {
@@ -1696,6 +1704,13 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'sdr') { await showSdr(id); return; }
     if (action === 'sdr-copy') { await copySdr(button); return; }
+    if (action === 'filter-bdr-status') {
+      state.bdrStatus = button.dataset.segment;
+      await loadBdr();
+      render();
+      document.querySelector('[data-action="filter-bdr-status"][aria-pressed="true"]')?.focus();
+      return;
+    }
     if (action === 'filter-bdr-segment') {
       state.bdrSegment = button.dataset.segment;
       await loadBdr();
@@ -1734,11 +1749,12 @@ document.addEventListener('click', async event => {
       leadForm({ ...draft, evaluationId });
       return;
     }
-    if (action === 'bdr-chat-suggest') {
+    if (action === 'bdr-chat-suggest' || action === 'bdr-chat-exclude') {
       button.disabled = true;
       const request = navigation;
       try {
-        const chat = await api('bdr/chat', 'POST', { action: 'suggest' });
+        const chat = await api('bdr/chat', 'POST', action === 'bdr-chat-exclude'
+          ? { action: 'exclude', evaluationId: state.bdrChat.result.evaluationId } : { action: 'suggest' });
         if (request === navigation && state.page === 'prospecting') state.bdrChat = chat;
         if (isManager()) await loadBdr();
         if (request === navigation && state.page === 'prospecting') render();
@@ -2069,10 +2085,11 @@ document.addEventListener('submit', async event => {
       render();
       return;
     }
-    if (key === 'bdr-approve' || key === 'bdr-dismiss') {
-      const decision = key === 'bdr-approve' ? 'approve' : 'dismiss';
+    if (['bdr-approve', 'bdr-dismiss', 'bdr-restore'].includes(key)) {
+      const decision = key.slice('bdr-'.length);
       try {
-        await api('bdr/' + id + '/' + decision, 'POST', decision === 'approve' ? { rep: Number(data.rep) || null } : { reason: data.reason });
+        await api('bdr/' + id + '/' + decision, 'POST', decision === 'approve' ? { rep: Number(data.rep) || null } :
+          decision === 'dismiss' ? { reason: data.reason } : {});
       } catch (error) {
         if (!error.existing) throw error;
         await loadBdr();

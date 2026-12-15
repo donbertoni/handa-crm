@@ -122,6 +122,24 @@ test('Gemini exhausts each model before rotating keys and persists minute/day li
   await assert.rejects(createGeminiClient(one).generate({}), error => error.nextAttempt === 86400000 && !error.attempted);
 });
 
+test('Google Search uses an independent model chain and cleans model resource names from the endpoint', async () => {
+  const calls = [];
+  const client = createGeminiClient({ key: 'fixture', models: ['gemini-2.0-flash'],
+    groundedModels: ['models/unavailable', 'models/gemini-3.5-flash'], wait: async () => {},
+    request: async (url, { body }) => {
+      calls.push([new URL(url).pathname, JSON.parse(body).tools]);
+      return url.includes('/unavailable:') ? new Response(null, { status: 404 }) : Response.json({});
+    } });
+  const tools = [{ google_search: {} }];
+  assert.equal((await client.generate({ tools })).model, 'gemini-3.5-flash');
+  assert.equal((await client.generate({})).model, 'gemini-2.0-flash');
+  assert.deepEqual(calls, [
+    ['/v1beta/models/unavailable:generateContent', tools],
+    ['/v1beta/models/gemini-3.5-flash:generateContent', tools],
+    ['/v1beta/models/gemini-2.0-flash:generateContent', undefined],
+  ]);
+});
+
 test('Groq only receives structured ICP after Gemini exhaustion; grounded lookup defers with RetryInfo', async () => {
   let groqCalls = 0;
   const llm = createLlm({

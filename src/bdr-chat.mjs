@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
-import { ingestBdr } from './bdr.mjs';
-import { marketCode, publicUrl } from './domain.mjs';
+import { bdrCandidate, ingestBdr, leadDuplicate } from './bdr.mjs';
+import { canReview, marketCode, publicUrl } from './domain.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { latestInstruction } from './meetings.mjs';
 import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
@@ -45,6 +45,35 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         await saveChat(db, owner, next);
         return input.action === 'dismiss' ? { ...next, dismissed: true } : next;
       });
+      if (input.action === 'exclude') {
+        if (!canReview(user.role)) throw new HttpError(403, 'Acesso negado.');
+        return write(async db => {
+          const state = await readChat(db, owner);
+          const result = state.result;
+          if (!result || result.created || result.evaluationId !== input.evaluationId) bad('Selecione um perfil do artista.');
+          const { draft, evidence, evaluation } = result;
+          const rows = await db.prepare("SELECT id, payload, status FROM bdr_candidates WHERE status IN ('pending', 'dismissed')").all();
+          const existing = leadDuplicate(rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, status: row.status })), draft);
+          const reason = 'Incompatível com o ICP';
+          if (existing?.status === 'pending') {
+            await db.prepare("UPDATE bdr_candidates SET status = 'dismissed', decision_reason = ?, decided_by = ? WHERE id = ?")
+              .run(reason, owner, existing.id);
+          } else if (!existing) {
+            const candidate = bdrCandidate(draft, await enabledMarkets(db));
+            const id = randomUUID();
+            await db.prepare(`INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, model, status, decision_reason, decided_by, created)
+              VALUES (?, ?, ?, ?, ?, ?, 'dismissed', ?, ?, ?)`).run(id, id, candidate.country, JSON.stringify({ ...candidate,
+              verification_owners: evidenceOwners(evidence, draft) }), JSON.stringify({ ...assessment(evaluation), at: evaluation.at,
+              weights: (await currentWeights(db)).weights, version: evaluation.version, formulaVersion: evaluation.formulaVersion }),
+              evaluation.model, reason, owner, evaluation.at);
+            await addVerificationEvidence(db, 'bdr', id, evidence, evaluation.at);
+          }
+          await db.prepare('DELETE FROM prospect_evaluations WHERE id = ? AND owner = ?').run(result.evaluationId, owner);
+          const next = { turns: [], candidates: [], result: null };
+          await saveChat(db, owner, next);
+          return next;
+        });
+      }
       if (input.action === 'suggest') {
         const chat = await write(async db => {
           const state = await readChat(db, owner);
