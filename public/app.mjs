@@ -788,7 +788,7 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
   publisher_youtube: 'Canal da editora no YouTube', publisher_work_count: 'Obras vinculadas à editora',
   us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
-  ambiguous: 'Identidade ambígua', unavailable: 'Sem dados públicos', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
+  ambiguous: 'Identidade ambígua', unavailable: 'Nenhum dado verificado', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
 function verificationView(data, history = false) {
   const rows = (data?.evidence ?? []).filter(row => row.field !== 'musicbrainz_rights');
   const latest = new Map();
@@ -875,7 +875,9 @@ function bdrChat() {
     <form data-form="bdr-chat-search"><div class="form-grid">
       ${field('name', t("Nome artístico"), '', 'text', 'maxlength="100" required')}
       ${select('country', t("País"), [['', t("Selecione")], ...countries(state.data.markets)], chat.turns.at(-1)?.country ?? '', 'required')}
-    </div><button class="primary">${t("Buscar artista")}</button><p class="form-error" role="alert"></p></form></section>`;
+    </div><button class="primary">${t("Buscar artista")}</button><p class="form-error" role="alert"></p></form>
+    ${chat.turns.length || chat.dismissed ? `<form data-form="bdr-chat-clear"><button class="secondary">${t("Limpar chat")}</button>
+      <p class="form-error" role="alert"></p></form>` : ''}</section>`;
 }
 function prospecting() {
   const draft = state.prospectDraft ?? {};
@@ -1618,7 +1620,7 @@ document.addEventListener('click', async event => {
     const scope = ['funnel', 'leads'].includes(page) ? 'pipeline'
       : ['dashboard', 'wallet', 'approvals', 'sdr', 'settings'].includes(page) ? page : 'workspace';
     try {
-      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, chat, verificationStatus, , sdrQueue, sdrSettings, strategyIdeas] = await Promise.all([
+      const [data, users, report, icp, docs, perf, alertData, fireflies, instructions, verificationStatus, , sdrQueue, sdrSettings, strategyIdeas] = await Promise.all([
         api('bootstrap?scope=' + scope),
         page === 'users' ? api('users') : null,
         page === 'reports' ? api('reports?' + new URLSearchParams(state.reportFilters ?? {})) : null,
@@ -1628,7 +1630,6 @@ document.addEventListener('click', async event => {
         page === 'alerts' ? api('alerts') : null,
         page === 'settings' && isAdmin() ? api('fireflies/settings') : null,
         page === 'settings' && isAdmin() ? api('agent-instructions') : null,
-        page === 'prospecting' ? api('bdr/chat') : null,
         page === 'settings' && isAdmin() ? api('agent/settings') : null,
         page === 'prospecting' && isManager() ? loadBdr() : null,
         ['approvals', 'sdr'].includes(page) ? api('sdr/queue') : null,
@@ -1652,7 +1653,7 @@ document.addEventListener('click', async event => {
       if (alertData) state.alerts = alertData;
       if (fireflies) state.fireflies = fireflies;
       if (instructions) state.instructions = instructions;
-      if (chat) state.bdrChat = chat;
+      if (page === 'prospecting') state.bdrChat = null;
       if (verificationStatus) state.verificationStatus = verificationStatus;
       if (sdrQueue) state.sdrQueue = sdrQueue;
       if (sdrSettings) state.sdrSettings = sdrSettings;
@@ -1709,10 +1710,12 @@ document.addEventListener('click', async event => {
     }
     if (action === 'bdr-chat-suggest') {
       button.disabled = true;
+      const request = navigation;
       try {
-        state.bdrChat = await api('bdr/chat', 'POST', { action: 'suggest' });
+        const chat = await api('bdr/chat', 'POST', { action: 'suggest' });
+        if (request === navigation && state.page === 'prospecting') state.bdrChat = chat;
         if (isManager()) await loadBdr();
-        if (state.page === 'prospecting') render();
+        if (request === navigation && state.page === 'prospecting') render();
       } finally { button.disabled = false; }
       return;
     }
@@ -1971,11 +1974,12 @@ document.addEventListener('submit', async event => {
       if (state.page === 'prospecting') render();
       return;
     }
-    if (key === 'bdr-chat-search' || key === 'bdr-chat-select' || key === 'bdr-chat-dismiss') {
+    if (['bdr-chat-search', 'bdr-chat-select', 'bdr-chat-dismiss', 'bdr-chat-clear'].includes(key)) {
       const request = navigation;
-      const chat = await api('bdr/chat', 'POST', key === 'bdr-chat-search'
-        ? { action: 'search', name: data.name, country: data.country }
-        : key === 'bdr-chat-select' ? { action: 'select', indices: [Number(id)] } : { action: 'dismiss' });
+      const action = key.slice('bdr-chat-'.length);
+      const chat = await api('bdr/chat', 'POST', action === 'search'
+        ? { action, name: data.name, country: data.country, fresh: !state.bdrChat?.turns.length }
+        : action === 'select' ? { action, indices: [Number(id)] } : { action });
       if (request === navigation && state.page === 'prospecting') { state.bdrChat = chat; render(); }
       return;
     }

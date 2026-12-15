@@ -38,12 +38,12 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
     if (busy.has(owner)) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
     busy.add(owner);
     try {
-      if (input.action === 'dismiss') return await write(async db => {
+      if (input.action === 'dismiss' || input.action === 'clear') return await write(async db => {
         const state = await readChat(db, owner);
-        if (state.result) return state;
-        const next = { ...state, candidates: [], dismissed: true };
+        if (state.result) await db.prepare('DELETE FROM prospect_evaluations WHERE id = ? AND owner = ?').run(state.result.evaluationId, owner);
+        const next = { turns: [], candidates: [], result: null };
         await saveChat(db, owner, next);
-        return next;
+        return input.action === 'dismiss' ? { ...next, dismissed: true } : next;
       });
       if (input.action === 'suggest') {
         const chat = await write(async db => {
@@ -82,7 +82,8 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         const quotaSources = sources.filter((_, i) => results[i].status === 'rejected' && results[i].reason?.message === 'budget');
         if (!candidates.length && quotaSources.length) throw new HttpError(429, 'Cota diária esgotada.');
         const failedSources = sources.filter((source, i) => results[i].status === 'rejected' && !quotaSources.includes(source));
-        const next = { turns: [...state.turns.slice(-11), { name, country, count: candidates.length }], candidates, failedSources, quotaSources, result: null };
+        const next = { turns: [...(input.fresh === true ? [] : state.turns.slice(-11)), { name, country, count: candidates.length }],
+          candidates, failedSources, quotaSources, result: null };
         await write(async db => {
           if (state.result) await db.prepare('DELETE FROM prospect_evaluations WHERE id = ? AND owner = ?').run(state.result.evaluationId, owner);
           await saveChat(db, owner, next);
