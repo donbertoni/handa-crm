@@ -44,6 +44,12 @@ export async function saveArtistPlayers(db, lead, input, at) {
   return true;
 }
 
+export async function detachArtistPlayerEvidence(db, id) {
+  await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
+    AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))`).run(String(id));
+  await db.prepare('UPDATE artist_research_runs SET applied = 0 WHERE lead = ? AND applied = 1').run(id);
+}
+
 export function groundedArtistPlayers(candidate) {
   const texts = (candidate?.content?.parts ?? []).filter(part => !part.thought && typeof part.text === 'string').map(part => part.text);
   const metadata = candidate?.groundingMetadata;
@@ -72,12 +78,13 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     gemini_search: lookupArtist && (async (lead, identity) => groundedArtistPlayers(await lookupArtist(identity.artist, identity.country))),
   };
   const plan = async (db, lead, source, fallback) => {
-    if (!sources[source]) return 'disabled';
     const identity = identityOf(lead);
     if (!identity) return 'no_public_artist';
     const key = queryKey(identity);
-    if (await db.prepare('SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?').get(lead.id, key, source))
-      return 'cached';
+    const cached = await db.prepare('SELECT status, items, applied FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?')
+      .get(lead.id, key, source);
+    if (cached) return cached.status === 'found' && !cached.applied ? { key, items: JSON.parse(cached.items) } : 'cached';
+    if (!sources[source]) return 'disabled';
     if (source === 'gemini_search' && fallback) {
       if (sources.youtube && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
         AND source = 'youtube' AND status IN ('found', 'not_found')`).get(lead.id, key)) return 'waiting_for_primary';
@@ -85,6 +92,11 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
       if (players.label && (players.role || players.producer)) return 'not_needed';
     }
     return { identity, key };
+  };
+  const attach = async (db, id, source, key, items) => {
+    await addVerificationEvidence(db, 'lead', id, items.map(item => ({ ...item, source })), new Date().toISOString());
+    await db.prepare('UPDATE artist_research_runs SET applied = 1 WHERE lead = ? AND query_key = ? AND source = ?').run(id, key, source);
+    if (items.some(item => /^artist_(?:major_|player_role)/.test(item.field))) await verifier.rescoreArtistPlayers(db, id);
   };
   return {
     async preview(db, lead, source, fallback) {
@@ -97,6 +109,10 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
         if (!lead) return 'not_applicable';
         const next = await plan(db, lead, source, fallback);
         if (typeof next === 'string') return next;
+        if (next.items) {
+          await attach(db, id, source, next.key, next.items);
+          return 'restored';
+        }
         const inserted = await db.prepare(`INSERT INTO artist_research_runs (lead, query_key, source, status)
           VALUES (?, ?, ?, 'running') ON CONFLICT DO NOTHING RETURNING lead`).get(id, next.key, source);
         return inserted ? { ...next, lead } : 'cached';
@@ -112,16 +128,12 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
           await db.prepare('DELETE FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?').run(id, claim.key, source);
           return 'error';
         }
+        const outcome = error ? 'error' : items.length ? 'found' : 'not_found';
+        await db.prepare('UPDATE artist_research_runs SET status = ?, items = ? WHERE lead = ? AND query_key = ? AND source = ?')
+          .run(outcome, items?.length ? JSON.stringify(items) : null, id, claim.key, source);
         const current = await getLead(db, id);
         if (!current || queryKey(identityOf(current) ?? {}) !== claim.key) return 'changed';
-        const outcome = error ? 'error' : items.length ? 'found' : 'not_found';
-        await db.prepare('UPDATE artist_research_runs SET status = ? WHERE lead = ? AND query_key = ? AND source = ?')
-          .run(outcome, id, claim.key, source);
-        if (items?.length) {
-          const at = new Date().toISOString();
-          await addVerificationEvidence(db, 'lead', id, items.map(item => ({ ...item, source })), at);
-          if (items.some(item => /^artist_(?:major_|player_role)/.test(item.field))) await verifier.rescoreArtistPlayers(db, id);
-        }
+        if (items?.length) await attach(db, id, source, claim.key, items);
         return outcome;
       });
       return { status, ...(error && { error }), ...(source === 'gemini_search' && { calledGemini: true }) };

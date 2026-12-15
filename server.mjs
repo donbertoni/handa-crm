@@ -21,7 +21,7 @@ import { strategyRoute } from './src/strategy.mjs';
 import { contentTranslations, freeTextReasons, leadTranslationTexts, purgeUnusedTranslations } from './src/content-translations.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './src/artist-agent.mjs';
-import { artistPlayers, createArtistPlayerResearch, saveArtistPlayers } from './src/artist-players.mjs';
+import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from './src/artist-players.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createRightsBackfill } from './src/rights-backfill.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
@@ -803,10 +803,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         if ((old.artist || old.name) !== (savedSignals.artist || savedSignals.name) ||
             old.country !== savedSignals.country || old.segment !== savedSignals.segment) {
           const { evidence } = await getVerification(db, 'lead', id);
-          await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
-            AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))`).run(String(id));
+          await detachArtistPlayerEvidence(db, id);
           const remaining = (await getVerification(db, 'lead', id)).evidence;
-          artistScoreChanged = JSON.stringify(scoringSignal(old, undefined, evidence)) !==
+          artistScoreChanged = JSON.stringify(scoringSignal(savedSignals, undefined, evidence)) !==
             JSON.stringify(scoringSignal(savedSignals, undefined, remaining));
         }
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),

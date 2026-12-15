@@ -12,7 +12,7 @@ import { originalImportedArtists, restoreImportedArtists } from '../scripts/back
 import { reverifyLeads } from '../scripts/reverify-leads.mjs';
 import { researchPlayers } from '../scripts/research-artist-players.mjs';
 import { createApp } from '../server.mjs';
-import { artistPlayers, createArtistPlayerResearch, saveArtistPlayers } from '../src/artist-players.mjs';
+import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createGemini, createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
@@ -509,6 +509,37 @@ test('artist player research records a MusicBrainz profile 404 and continues wit
   assert.deepEqual((await researchPlayers(options)).results.musicbrainz.outcomes, { not_found: 1, found: 1 });
   assert.equal((await researchPlayers(options)).results.musicbrainz.plan.cached, 2);
   assert.deepEqual(calls, profiles);
+});
+
+test('reverting an artist rename restores researched player evidence without another model call', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES ('Private Name', 'Original Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
+  let calls = 0;
+  const lookupArtist = async () => {
+    calls++;
+    const text = 'label: Mainstreet Records';
+    return { content: { parts: [{ text }] }, groundingMetadata: {
+      groundingChunks: [{ web: { uri: 'https://example.com/artist' } }],
+      groundingSupports: [{ segment: { text }, groundingChunkIndices: [0] }],
+    } };
+  };
+  const read = fn => fn(db), write = fn => fn(db);
+  const research = createArtistPlayerResearch({ read, write, adapters: {}, lookupArtist });
+  assert.equal((await research.run(id, 'gemini_search')).status, 'found');
+  for (const name of ['New Artist', 'Original Artist']) {
+    db.prepare('UPDATE leads SET artist = ? WHERE id = ?').run(name, id);
+    await detachArtistPlayerEvidence(db, id);
+  }
+  const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  const players = async () => artistPlayers(lead, (await getVerification(db, 'lead', id)).evidence);
+  assert.equal((await players()).label, null);
+  assert.equal(await research.preview(db, lead, 'gemini_search', true), 'ready');
+  assert.deepEqual(await research.run(id, 'gemini_search'), { status: 'restored' });
+  assert.equal((await players()).label.value, 'Mainstreet Records');
+  assert.equal((await research.run(id, 'gemini_search')).status, 'cached');
+  assert.equal(calls, 1);
 });
 
 test('a missing saved MusicBrainz profile does not block later leads or repeat on batch resume', async t => {

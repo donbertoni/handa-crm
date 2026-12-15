@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS verification_evidence (
 );
 CREATE TABLE IF NOT EXISTS artist_research_runs (
   lead BIGINT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
-  query_key TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
+  query_key TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, items TEXT,
+  applied INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (lead, query_key, source)
 );
 CREATE INDEX IF NOT EXISTS verification_target ON verification_evidence (kind, target, verified_at);
