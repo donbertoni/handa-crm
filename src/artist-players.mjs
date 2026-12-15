@@ -2,13 +2,17 @@ import { createHash } from 'node:crypto';
 import { isMajor } from './bdr-eligibility.mjs';
 import { isProducerLead, publicUrl } from './domain.mjs';
 import { addVerificationEvidence, getVerification } from './verification.mjs';
+import { linkedMusicBrainz } from './verification-sources.mjs';
 
 export const artistPlayerFields = ['role', 'label', 'distributor', 'publisher', 'agent'];
 const playerField = key => 'artist_player_' + key;
 const identityOf = lead => lead.segment === 'b2c' && lead.artist?.trim() && {
   artist: lead.artist.trim(), country: lead.country,
 };
-const queryKey = identity => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+const queryKey = (identity, source, lead) => {
+  const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') : null;
+  return createHash('sha256').update(JSON.stringify(profile ? { ...identity, profile } : identity)).digest('hex');
+};
 const publicSource = value => {
   const url = publicUrl(value);
   return url?.startsWith('https://') ? url : null;
@@ -80,7 +84,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
   const plan = async (db, lead, source, fallback) => {
     const identity = identityOf(lead);
     if (!identity) return 'no_public_artist';
-    const key = queryKey(identity);
+    const key = queryKey(identity, source, lead);
     const cached = await db.prepare('SELECT status, items, applied FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?')
       .get(lead.id, key, source);
     if (cached) return cached.status === 'found' && !cached.applied ? { key, items: JSON.parse(cached.items) } : 'cached';
@@ -132,7 +136,8 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
         await db.prepare('UPDATE artist_research_runs SET status = ?, items = ? WHERE lead = ? AND query_key = ? AND source = ?')
           .run(outcome, items?.length ? JSON.stringify(items) : null, id, claim.key, source);
         const current = await getLead(db, id);
-        if (!current || queryKey(identityOf(current) ?? {}) !== claim.key) return 'changed';
+        const identity = current && identityOf(current);
+        if (!identity || queryKey(identity, source, current) !== claim.key) return 'changed';
         if (items?.length) await attach(db, id, source, claim.key, items);
         return outcome;
       });

@@ -515,6 +515,11 @@ test('artist player research records a MusicBrainz profile 404 and continues wit
   assert.deepEqual((await researchPlayers(options)).results.musicbrainz.outcomes, { not_found: 1, found: 1 });
   assert.equal((await researchPlayers(options)).results.musicbrainz.plan.cached, 2);
   assert.deepEqual(calls, profiles);
+  const { id } = db.prepare("SELECT id FROM leads WHERE artist = 'Artist 0'").get();
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + profiles[1], id);
+  assert.deepEqual((await researchPlayers(options)).results.musicbrainz.outcomes, { found: 1 });
+  assert.deepEqual(calls, [...profiles, profiles[1]]);
+  assert.equal((await getVerification(db, 'lead', id)).evidence.find(row => row.field === 'artist_player_label')?.value, 'Mainstreet Records');
 });
 
 test('reverting an artist rename restores researched player evidence without another model call', async t => {
