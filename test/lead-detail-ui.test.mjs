@@ -16,7 +16,7 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   };
   const user = { role: 'admin', name: 'Admin Fixture', locale: 'pt-BR' };
   const lead = { id: 1, name: 'Artist Fixture', genre: 'Rock', segment: 'b2c', stage: 'prospecting', created: '2026-01-01', updated: '2026-01-01',
-    ipi: '00000000023' };
+    ipi: '00000000023', notes: 'Estrutura / fonte: Produtor independente RJ' };
   const evidence = [
     { field: 'genre', source: 'spreadsheet', method: 'imported', value: 'Rock', url: 'spreadsheet:fixture' },
     { field: '<next-field>', source: 'musicbrainz', method: 'listed', value: 'a value' },
@@ -56,6 +56,8 @@ test('lead detail opens with spreadsheet genre evidence and unrecognized verific
   assert.equal(element('dialog').open, true, element('toast').textContent);
   assert.match(element('dialog').innerHTML, /Gênero musical:<\/strong> Rock · Importado da planilha/);
   assert.match(element('dialog').innerHTML, /&lt;next-field&gt;:<\/strong> a value/);
+  assert.match(element('dialog').innerHTML, /YouTube: Não se aplica \(produtor\)/);
+  assert.match(element('dialog').innerHTML, /Gravadora \/ Distribuidora \/ Editora/);
   const expectLinks = html => {
     for (const url of ['https://ecadnet.ecad.org.br/', 'https://iswcnet.cisac.org/', 'https://portal.themlc.com/search']) {
       assert.ok(html.includes(`href="${url}" target="_blank" rel="noopener noreferrer"`), url);
@@ -102,4 +104,6 @@ test('royalty recovery signals are translated in all three locales', () => {
     const keys = ['Sinais de recuperação de royalties', 'IPI não encontrado', 'IPI não vinculado no MusicBrainz', 'Obras sem ISWC no MusicBrainz: {count}'];
     assert.deepEqual(keys.map(key => translate(locale, key, { count: 2 })), expected);
   }
+  assert.equal(translate('en', 'Não se aplica (produtor)'), 'Not applicable (producer)');
+  assert.equal(translate('es', 'Não se aplica (produtor)'), 'No aplica (productor)');
 });

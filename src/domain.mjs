@@ -46,6 +46,14 @@ export const commission = (cents, basisPoints = 1000) =>
   Number((BigInt(cents) * BigInt(basisPoints) + 5000n) / 10000n);
 
 export const normalizeSearch = value => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+export const isProducerLead = (lead, evidence = []) => {
+  if (!lead || lead.segment === 'b2b') return false;
+  const role = ['manual_artist', 'gemini_search'].map(source =>
+    evidence.find(row => row.field === 'artist_player_role' && row.source === source)?.value).find(Boolean);
+  if (role) return role === 'producer';
+  return typeof lead.notes === 'string' && normalizeSearch(lead.notes).split(/\r?\n/).some(line =>
+    /^(?:(?:estrutura \/ fonte|grupo \/ nicho):\s*(?:[^·\n]+·\s*)?)?(?:produtor(?:a)?|productor(?:a)?|producer)\b/.test(line.trim()));
+};
 const marketAliases = new Map(latamMarkets.flatMap(code => [code, ...['pt-BR', 'es', 'en'].map(locale =>
   new Intl.DisplayNames([locale], { type: 'region' }).of(code))].map(name => [normalizeSearch(name), code])));
 export const marketCode = value => typeof value === 'string' ? marketAliases.get(normalizeSearch(value)) ?? null : null;

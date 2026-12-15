@@ -1,4 +1,4 @@
-import { audienceFields, canReview, crmDateMillis, csvText, currentRole, formatDateEntry, hasSignedContract, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
+import { audienceFields, canReview, crmDateMillis, csvText, currentRole, formatDateEntry, hasSignedContract, isProducerLead, latamMarkets, localCalendarDay, marketCode, normalizeSearch, parseDateEntry, parseUSD, publicUrl, saoPauloDate, socialFields, stages, statuses, tiers } from './domain.mjs';
 import { defaultLocale, locales, translate } from './i18n.mjs';
 
 const q = id => document.getElementById(id);
@@ -788,9 +788,11 @@ const verificationFields = { artist_country: 'País do artista', youtube_views: 
   publisher_youtube: 'Canal da editora no YouTube', publisher_work_count: 'Obras vinculadas à editora',
   us_events: 'Shows futuros nos EUA', us_potential: 'Potencial nos EUA' };
 const verificationStates = { queued: 'Na fila', running: 'Em andamento', verified: 'Verificado pelo agente',
+  not_applicable: 'Não se aplica (produtor)',
   ambiguous: 'Identidade ambígua', unavailable: 'Nenhum dado verificado', error: 'Erro na fonte', deferred: 'Limite diário atingido' };
-function verificationView(data, history = false) {
-  const rows = (data?.evidence ?? []).filter(row => row.field !== 'musicbrainz_rights');
+function verificationView(data, history = false, producer = false) {
+  const jobs = producer ? [{ source: 'youtube', status: 'not_applicable' }, ...(data?.jobs ?? []).filter(job => job.source !== 'youtube')] : data?.jobs;
+  const rows = (data?.evidence ?? []).filter(row => row.field !== 'musicbrainz_rights' && !row.field.startsWith('artist_player_'));
   const latest = new Map();
   for (const row of rows) {
     const key = row.source + ':' + row.field;
@@ -809,7 +811,7 @@ function verificationView(data, history = false) {
       · ${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(source)}</a>` : e(source)} · ${e(at(row.verified_at))}</li>`;
   }).join('');
   return `<section class="verification-signals"><h3>${t("Status da verificação")}</h3>
-    ${data?.jobs?.length ? `<ul>${data.jobs.map(job => `<li>${e(verificationSources[job.source])}: ${t(verificationStates[job.status])}</li>`).join('')}</ul>` : ''}
+    ${jobs?.length ? `<ul>${jobs.map(job => `<li>${e(verificationSources[job.source])}: ${t(verificationStates[job.status])}</li>`).join('')}</ul>` : ''}
     ${rows.length ? `<ul>${entries([...latest.values()])}</ul>` : `<p>${t("Sem evidências verificadas")}</p>`}
     ${history && rows.length > latest.size ? `<details><summary>${t("Histórico de verificações")}</summary><ul>${entries(rows)}</ul></details>` : ''}
     </section>`;
@@ -1357,10 +1359,11 @@ function linkList(value) {
 const artistAgentFields = [['name', 'Nome profissional', 'text'], ['agency', 'Agência / Escritório', 'text'],
   ['email', 'E-mail', 'email'], ['phone', 'Telefone / WhatsApp', 'tel'], ['source', 'Fonte pública', 'url']];
 
-function artistAgentBlock(id, agent = {}) {
+function artistAgentBlock(id, agent = {}, researched) {
   const title = t("Agente / Empresário");
   const missing = !artistAgentFields.some(([key]) => agent[key])
-    ? `<p>${t("Nenhum contato de agente ou empresário cadastrado.")}</p>` : '';
+    ? researched ? `<p>${e(researched.value)} · ${linkList(researched.url)}</p>`
+      : `<p>${t("Nenhum contato de agente ou empresário cadastrado.")}</p>` : '';
   if (isManager()) return `<section class="document-item"><h3>${title}</h3>
     ${missing}
     <form data-form="artist-agent" data-id="${id}" class="form-grid">
@@ -1370,6 +1373,28 @@ function artistAgentBlock(id, agent = {}) {
   return `<section class="document-item"><h3>${title}</h3>${missing}<dl class="details">
     ${artistAgentFields.map(([key, label]) => `<div><dt>${t(label)}</dt><dd>${(key === 'source' ? linkList(agent[key]) : e(agent[key])) || '—'}</dd></div>`).join('')}
     </dl></section>`;
+}
+
+const artistPlayerLabels = { role: 'Função musical', label: 'Gravadora', distributor: 'Distribuidora', publisher: 'Editora / publishing' };
+function artistPlayersBlock(id, players = {}) {
+  const fields = Object.entries(artistPlayerLabels);
+  const roles = [['', t("Não definido")], ['artist', t("Artista")], ['producer', t("Produtor musical")]];
+  const button = form => `<button class="secondary">${t(form)}</button>${sdrError}`;
+  return `<section class="document-item"><h3>${t("Gravadora / Distribuidora / Editora")}</h3>
+    ${players.possibleB2b ? `<p>${t("Possível candidato B2B · revisar")}</p>` : ''}
+    ${isManager() ? `<form data-form="artist-players" data-id="${id}" class="form-grid">
+      ${fields.map(([key, label]) => {
+        const row = players[key];
+        const value = row?.source === 'manual_artist' ? row.value : '';
+        return `${key === 'role' ? select(key, t(label), roles, value) : field(key, t(label), value, 'text', 'maxlength="250"')}
+          ${field(key + '_url', t("Fonte pública") + ' · ' + t(label), value ? row.url : '', 'url', 'maxlength="2000"')}`;
+      }).join('')}${button("Salvar correções de pesquisa")}</form>
+      <form data-form="artist-research" data-id="${id}">${button("Pesquisar equipe e direitos")}</form>` : ''}
+    <dl class="details">${fields.map(([key, label]) => {
+      const row = players[key];
+      const value = key === 'role' ? Object.fromEntries(roles)[row?.value ?? (players.producer ? 'producer' : '')] : row?.value;
+      return `<div><dt>${t(label)}</dt><dd>${e(value || '—')}${row?.url ? ' · ' + linkList(row.url) : ''}</dd></div>`;
+    }).join('')}</dl></section>`;
 }
 
 function activityText(item) {
@@ -1461,7 +1486,7 @@ async function showSigning(id, mode = 'review', stage = '', drafts = {}) {
 }
 
 async function showDetail(id) {
-  const { lead, activity, can_delete, verification, artist_agent } = await api('leads/' + id);
+  const { lead, activity, can_delete, verification, artist_agent, artist_players } = await api('leads/' + id);
   const pairs = [[t("Nome completo"), e(lead.name)], [t("Nome artístico"), e(lead.artist)], ['IPI', e(lead.ipi)], [t("Sociedade de gestão coletiva"), e(lead.society)],
     [t("E-mail"), e(lead.email)], [t("Telefone / WhatsApp"), e(lead.phone)],
     [t("País"), e(countryName(lead.country))], [t("Gênero musical"), e(lead.genre)], [t("Representante"), e(repName(lead.rep))],
@@ -1485,7 +1510,8 @@ async function showDetail(id) {
     lead.icp_model ? `<small>${e(lead.icp_model)} · v${e(lead.icp_version)}</small>` : ''].filter(Boolean).join('<br>')]);
   if (lead.spreadsheet_rank) pairs.push([t("Classificação na planilha"), e(lead.spreadsheet_rank)]);
   pairs.push([t("Próximo contato"), date(lead.next_contact)], [t("Nota do próximo contato"), e(localized(lead, 'contact_note'))]);
-  showDialog(lead.artist || lead.name, `${lead.segment === 'b2c' ? artistAgentBlock(id, artist_agent ?? {}) : ''}<div class="detail-actions">
+  showDialog(lead.artist || lead.name, `${lead.segment === 'b2c' ? artistAgentBlock(id, artist_agent ?? {}, artist_players?.agent) +
+    artistPlayersBlock(id, artist_players) : ''}<div class="detail-actions">
     ${segmentBadge(lead)} ${stageBadge(lead.stage)} ${signingBadge(lead)} ${canEdit(lead) ? `<button class="secondary" data-action="edit" data-id="${id}">${t("Editar lead")}</button>` : ''}
     ${isTeamLead() ? '' : `<button class="primary" data-action="sdr" data-id="${id}">${t("Agente SDR")}</button>`}
     ${signingButton(lead)}
@@ -1500,7 +1526,7 @@ async function showDetail(id) {
   ${isManager() && hasSignedContract(lead.stage) ? `<section class="document-item"><h3>${t("Contrato assinado")}</h3>
     <button class="secondary" data-action="correct-signing" data-id="${id}">${t("Corrigir comissão")}</button></section>` : ''}
   ${prospectAssessment(lead)}
-  ${verificationView(verification, true)}
+  ${verificationView(verification, true, artist_players?.producer ?? isProducerLead(lead, verification?.evidence))}
   ${royaltySignals(lead, verification)}
   <section class="history"><h3>${t("Histórico de atividades")}</h3>${canEdit(lead) ? `<form data-form="note" data-id="${id}">
     ${textarea('note', t("Adicionar nota"), '', 5000)}<label class="contact-check"><input type="checkbox" name="contacted"> ${t("Registrar contato realizado")}</label>
@@ -2201,6 +2227,15 @@ document.addEventListener('submit', async event => {
       if (!form.reportValidity()) return;
       await api('leads/' + id + '/artist-agent', 'PATCH', data);
       await showDetail(id);
+      return;
+    }
+    if (key === 'artist-players' || key === 'artist-research') {
+      if (!form.reportValidity()) return;
+      const { status } = await api('leads/' + id + '/' + key, key === 'artist-players' ? 'PATCH' : 'POST', data);
+      if (status === 'error' || status === 'disabled') throw new Error(t("Pesquisa indisponível."));
+      await showDetail(id);
+      if (status === 'cached' || status === 'not_found' || status === 'no_public_artist')
+        toast(t("Nenhuma nova informação verificada."));
       return;
     }
     await refresh();

@@ -10,11 +10,13 @@ import pkg from '../package.json' with { type: 'json' };
 import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
 import { originalImportedArtists, restoreImportedArtists } from '../scripts/backfill-imported-artists.mjs';
 import { reverifyLeads } from '../scripts/reverify-leads.mjs';
+import { researchPlayers } from '../scripts/research-artist-players.mjs';
 import { createApp } from '../server.mjs';
+import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
-import { createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
-import { createVerificationSources, musicBrainzRightsTarget } from '../src/verification-sources.mjs';
+import { createGemini, createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
+import { createVerificationSources, musicBrainzRightsTarget, resolveVerification } from '../src/verification-sources.mjs';
 import { addVerificationEvidence, createVerification, getVerification, getVerifications, readBackfillLeads,
   verificationQuotaColumns } from '../src/verification.mjs';
 
@@ -266,7 +268,7 @@ test('an idle verifier avoids write transactions and picks up new and due jobs o
   assert.ok(writes > previous);
 });
 
-test('stale unavailable YouTube jobs retry one at a time and do not guess between same-name channels', async t => {
+test('stale unavailable YouTube jobs retry one at a time, ranking matching non-fan artist channels before Topics', async t => {
   const db = openDb(':memory:');
   t.after(() => db.close());
   const now = () => Date.UTC(2026, 11, 15);
@@ -276,18 +278,22 @@ test('stale unavailable YouTube jobs retry one at a time and do not guess betwee
     if (url.pathname.endsWith('/search')) {
       const name = url.searchParams.get('q');
       calls.push(name);
-      const titles = name === 'Ambiguous Artist' ? [name + ' - Topic', name, name] : [name + ' - Topic'];
-      return Response.json({ items: titles.map((title, i) => ({
-        id: { channelId: name === 'Other Market Artist' ? 'other-market' : 'channel' + i }, snippet: { title },
+      const entries = name === 'MC G15' ? [['topic', name + ' - Topic'], ['noise', name], ['fans', name + ' Fã Clube'],
+        ['official', name + ' OFICIAL'], ['tied', name]] : [[name === 'Other Market Artist' ? 'other-market' : 'channel0', name + ' - Topic']];
+      return Response.json({ items: entries.map(([channelId, title]) => ({
+        id: { channelId }, snippet: { title },
       })) });
     }
     const id = url.searchParams.get('id');
     calls.push(id);
-    return Response.json({ items: [{ statistics: { viewCount: '98765' }, snippet: { country: id === 'other-market' ? 'US' : 'BR' } }] });
+    return Response.json({ items: id.split(',').reverse().map(id => ({ id,
+      ...(id === 'noise' && { topicDetails: { topicCategories: ['https://en.wikipedia.org/wiki/Gaming'] } }),
+      statistics: { viewCount: id === 'official' ? '133469754' : '98765', subscriberCount: ['topic', 'noise'].includes(id) ? '900000' : '140000' },
+      snippet: { country: id === 'other-market' ? 'US' : 'BR' } })) });
   } });
   const agent = createVerification({ adapters, read: fn => fn(db), write: fn => fn(db), now,
     currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {} });
-  for (const [id, name, lastRun] of [['a', 'Topic Artist', '2026-12-09'], ['b', 'Ambiguous Artist', '2026-12-09'],
+  for (const [id, name, lastRun] of [['a', 'Topic Artist', '2026-12-09'], ['b', 'MC G15', '2026-12-09'],
     ['c', 'Fresh Artist', '2026-12-14T23:00:00Z'], ['d', 'Other Market Artist', '2026-12-09']]) {
     db.prepare('INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, 'batch', 'BR', JSON.stringify({ name, country: 'BR' }), '{}', lastRun);
@@ -298,10 +304,13 @@ test('stale unavailable YouTube jobs retry one at a time and do not guess betwee
   assert.deepEqual(calls, ['Topic Artist', 'channel0']);
   const verified = await getVerification(db, 'bdr', 'a');
   assert.equal(verified.jobs[0].status, 'verified');
-  assert.equal(verified.evidence[0].value, 98765);
+  assert.equal(verified.evidence.find(row => row.field === 'youtube_views').value, 98765);
   assert.ok(await agent.tick());
-  assert.deepEqual(calls, ['Topic Artist', 'channel0', 'Ambiguous Artist']);
-  assert.equal((await getVerification(db, 'bdr', 'b')).jobs[0].status, 'ambiguous');
+  assert.deepEqual(calls, ['Topic Artist', 'channel0', 'MC G15', 'topic,noise,official,tied']);
+  const mc = await getVerification(db, 'bdr', 'b');
+  assert.equal(mc.jobs[0].status, 'verified');
+  assert.ok(mc.evidence.every(row => row.url === 'https://www.youtube.com/channel/official'));
+  assert.equal(mc.evidence.find(row => row.field === 'youtube_views').value, 133469754);
   assert.ok(await agent.tick());
   assert.deepEqual(calls.slice(-2), ['Other Market Artist', 'other-market']);
   const mismatched = await getVerification(db, 'bdr', 'd');
@@ -311,7 +320,7 @@ test('stale unavailable YouTube jobs retry one at a time and do not guess betwee
   assert.equal(JSON.parse(unchanged.payload).youtube_views, undefined);
   assert.deepEqual(JSON.parse(unchanged.evaluation), {});
   assert.equal(await agent.tick(), false);
-  assert.equal((await agent.settings()).sources.find(row => row.source === 'youtube').used, 302);
+  assert.equal((await agent.settings()).sources.find(row => row.source === 'youtube').used, 303);
 });
 
 test('lead re-verification previews without writes and resumes using shared quota without model callbacks', async t => {
@@ -357,6 +366,207 @@ test('lead re-verification previews without writes and resumes using shared quot
   const repeat = await reverifyLeads({ ...options, apply: true });
   assert.equal(repeat.providers.youtube.alreadyChecked, 1);
   assert.deepEqual(calls, ['youtube', 'musicbrainz']);
+});
+
+test('YouTube subscriber ranking excludes a larger foreign namesake while allowing unlisted countries', async () => {
+  const channels = [
+    ['foreign', 'US', '900000'], ['local', 'BR', '40000'], ['unlisted', undefined, '10000'],
+  ];
+  const { youtube } = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture' }, request: async input =>
+    Response.json({ items: new URL(input).pathname.endsWith('/search') ? channels.map(([channelId]) =>
+      ({ id: { channelId }, snippet: { title: 'Shared Name' } })) : channels.map(([id, country, subscriberCount]) =>
+      ({ id, snippet: { country }, statistics: { subscriberCount } })) }) });
+  const resolve = country => resolveVerification(youtube, { artist: 'Shared Name', country }, async () => true);
+  assert.equal((await resolve('BR')).identity.id, 'local');
+  assert.equal((await resolve('MX')).identity.id, 'unlisted');
+});
+
+test('Ajaxx-style Topic credits and grounded producer research are sourced, cached, and overridden by staff', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage, us_listeners) VALUES ('Private Name', 'Ajaxx', '', '', 'BR', 'Rap', '', '', '', '', 1, '', 'prospecting', 10000) RETURNING id`).get();
+  const channel = 'UC' + 'a'.repeat(22);
+  const ytCalls = [];
+  const adapters = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture' }, request: async input => {
+    const url = new URL(input);
+    ytCalls.push(url.pathname);
+    if (url.pathname.endsWith('/search')) return Response.json({ items: [{ id: { channelId: channel }, snippet: { title: 'Ajaxx - Topic' } }] });
+    assert.equal(url.searchParams.get('playlistId'), 'UU' + channel.slice(2));
+    return Response.json({ items: [{ snippet: { resourceId: { videoId: 'abcdefghijk' },
+      description: 'Provided to YouTube by ONErpm\n\nTrack · Ajaxx\n℗ 2025 Mainstreet Records\nAuto-generated by YouTube.' } }] });
+  } });
+  let geminiCalls = 0;
+  const lookupArtist = createGemini({ key: 'fixture', request: async (url, options) => {
+    geminiCalls++;
+    const payload = JSON.parse(options.body);
+    assert.deepEqual(payload.tools, [{ google_search: {} }]);
+    assert.match(payload.contents[0].parts[0].text, /Ajaxx/);
+    assert.doesNotMatch(payload.contents[0].parts[0].text, /Private Name/);
+    return Response.json({ candidates: [{ content: { parts: [{ text: 'role: producer\nagent: Source Management\npublisher: Unsupported Guess' }] },
+      groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/artist' } }],
+        groundingSupports: ['role: producer', 'agent: Source Management'].map(text => ({ segment: { text }, groundingChunkIndices: [0] })) },
+    }] });
+  } }).lookupArtist;
+  const read = fn => fn(db), write = fn => fn(db);
+  const verifier = createVerification({ read, write, adapters, currentWeights: async () => ({ version: 0, weights: initialWeights }) });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, lookupArtist });
+  assert.equal((await research.run(id, 'youtube')).status, 'found');
+  assert.equal((await research.run(id, 'youtube')).status, 'cached');
+  assert.equal((await research.run(id, 'gemini_search', { fallback: true })).status, 'found');
+  assert.equal((await research.run(id, 'gemini_search')).status, 'cached');
+  assert.equal(geminiCalls, 1);
+  const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  const players = async () => artistPlayers(lead, (await getVerification(db, 'lead', id)).evidence);
+  let selected = await players();
+  assert.equal(selected.label.value, 'Mainstreet Records');
+  assert.equal(selected.distributor.value, 'ONErpm');
+  assert.equal(selected.label.url, 'https://www.youtube.com/watch?v=abcdefghijk');
+  assert.equal(selected.publisher, null);
+  assert.equal(selected.agent.value, 'Source Management');
+  assert.equal(selected.possibleB2b, true);
+  assert.equal(selected.producer, true);
+  assert.ok(!JSON.parse(lead.icp_evidence).missing.includes('youtubeViews'));
+  const rechecked = await verifier.refreshLeadSource(id, 'youtube', '2026-01-01');
+  assert.equal(rechecked.status, 'not_applicable');
+  assert.deepEqual(ytCalls, ['/youtube/v3/search', '/youtube/v3/playlistItems']);
+  assert.deepEqual(await adapters.youtube.topicCredits('Ajaxx', async () => true,
+    'https://www.youtube.com/channel/UC' + 'b'.repeat(22)), []);
+  assert.equal(ytCalls.at(-1), '/youtube/v3/search');
+  assert.equal(await saveArtistPlayers(db, lead, { label: 'Sony Music', label_url: 'https://example.com/current-label' }, new Date().toISOString()), true);
+  await verifier.rescoreArtistPlayers(db, id);
+  selected = await players();
+  assert.equal(selected.label.value, 'Sony Music');
+  assert.equal(selected.possibleB2b, false);
+  assert.equal(db.prepare('SELECT icp_score FROM leads WHERE id = ?').get(id).icp_score, 0);
+});
+
+test('YouTube gaps mode checks only unresolved artist leads and the requested BDR suggestion', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  for (const [id, status] of [[1, 'ambiguous'], [2, 'verified'], [3, 'unavailable']]) {
+    db.prepare(`INSERT INTO leads (id, name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage, segment)
+      VALUES (?, 'Artist', 'Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting', ?)`).run(id, id === 3 ? 'b2b' : 'b2c');
+    db.prepare(`INSERT INTO verification_jobs (kind, target, source, status, next_at, last_run)
+      VALUES ('lead', ?, 'youtube', ?, '2026-12-16', '2026-12-09')`).run(String(id), status);
+  }
+  const calls = [];
+  const result = await reverifyLeads({ read: fn => fn(db), since: '2026-12-15T13:00:00Z', apply: true, youtubeGaps: true,
+    bdrId: 'mc-g15', wait: async () => {}, agent: {
+      activeSources: async () => ['youtube', 'musicbrainz'],
+      refreshLeadSource: async (id, source) => { calls.push([id, source]); return { status: 'verified' }; },
+      refreshBdrSource: async (id, source) => { calls.push([id, source]); return { status: 'verified' }; },
+    } });
+  assert.deepEqual(calls, [[1, 'youtube'], ['mc-g15', 'youtube']]);
+  assert.deepEqual(Object.keys(result.providers), ['youtube']);
+});
+
+test('lead profile edits preserve staff corrections and only artist identity changes detach automatic evidence', async t => {
+  const db = openDb(':memory:', { demo: false });
+  const password = 'local test password';
+  db.prepare("UPDATE users SET email = 'admin@example.test', password_hash = ?, active = 1, must_change = 0 WHERE id = 1")
+    .run(hashPassword(password));
+  const profile = 'https://musicbrainz.org/artist/5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage, us_listeners) VALUES ('Private Name', 'Original Artist', '', '', 'BR', '', '', '', ?, '', 1, '', 'prospecting', 10000)
+    RETURNING id`).get(profile);
+  const server = createApp(db, { gemini: null, verificationAdapters: {}, verificationInterval: 0 }).listen(0, '127.0.0.1');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  await once(server, 'listening');
+  let cookie;
+  const request = async (path, method, body) => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie && { Cookie: cookie }) }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200, path);
+    return response;
+  };
+  cookie = (await request('login', 'POST', { email: 'admin@example.test', password })).headers.get('set-cookie').split(';')[0];
+  await request(`leads/${id}/artist-players`, 'PATCH', { label: 'Sony Music', label_url: 'https://example.com/current-deal',
+    distributor: 'ONErpm', distributor_url: 'https://example.com/distributor' });
+  const score = () => db.prepare('SELECT icp_score, icp_reasons FROM leads WHERE id = ?').get(id);
+  assert.equal(score().icp_score, 0);
+  await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
+    source: 'musicbrainz', url: profile, method: 'measured' }, { field: 'artist_player_label', value: 'Namesake Records',
+    source: 'youtube', url: 'https://www.youtube.com/watch?v=abcdefghijk', method: 'listed' }], new Date().toISOString());
+  for (const edit of [{ country: 'MX' }, { youtube_url: 'https://www.youtube.com/@artist' },
+    { links: 'https://musicbrainz.org/artist/46f0f4cd-8aab-4b33-b698-f459faf64190' }, { artist: 'Renamed Artist' }]) {
+    await request(`leads/${id}`, 'PATCH', edit);
+    const { evidence } = await getVerification(db, 'lead', id);
+    assert.equal(evidence.some(row => row.field === 'artist_major_label'), !edit.links && !edit.artist);
+    assert.equal(evidence.some(row => row.field === 'artist_player_label' && row.source === 'youtube'), Boolean(edit.country));
+    assert.equal(evidence.find(row => row.field === 'artist_player_label' && row.source === 'manual_artist')?.value, 'Sony Music');
+  }
+  assert.ok(JSON.parse(score().icp_reasons).includes('out_of_icp'));
+  await request(`leads/${id}/artist-players`, 'PATCH', { label: '' });
+  await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
+    source: 'musicbrainz', url: profile, method: 'measured' }], new Date().toISOString());
+  await request(`leads/${id}/artist-players`, 'PATCH', { distributor: 'ONErpm', distributor_url: 'https://example.com/distributor' });
+  assert.equal(score().icp_score, 0);
+  await request(`leads/${id}`, 'PATCH', { artist: 'Another Artist' });
+  assert.ok(score().icp_score > 0);
+  assert.ok(!JSON.parse(score().icp_reasons).includes('out_of_icp'));
+  assert.ok(!(await getVerification(db, 'lead', id)).evidence.some(row => row.field === 'artist_player_label'));
+});
+
+test('artist player research records a MusicBrainz profile 404 and continues without retrying it on resume', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const profiles = ['5b11f4ce-a62d-471e-81fc-a69a8278c7da', '46f0f4cd-8aab-4b33-b698-f459faf64190'];
+  const insert = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES (?, ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'prospecting')`);
+  profiles.forEach((id, i) => insert.run('Artist ' + i, 'Artist ' + i, 'https://musicbrainz.org/artist/' + id));
+  const calls = [];
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, wait: async () => {},
+    request: async input => {
+      const id = new URL(input).pathname.split('/').at(-1);
+      calls.push(id);
+      return id === profiles[0] ? new Response(null, { status: 404 }) :
+        Response.json({ relations: [{ type: 'recording contract', label: { name: 'Mainstreet Records' } }] });
+    } });
+  const read = fn => fn(db), write = fn => fn(db);
+  const verifier = createVerification({ read, write, adapters });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier });
+  const options = { read, research, sources: ['musicbrainz'], apply: true, wait: async () => {} };
+  assert.deepEqual((await researchPlayers(options)).results.musicbrainz.outcomes, { not_found: 1, found: 1 });
+  assert.equal((await researchPlayers(options)).results.musicbrainz.plan.cached, 2);
+  assert.deepEqual(calls, profiles);
+  const { id } = db.prepare("SELECT id FROM leads WHERE artist = 'Artist 0'").get();
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + profiles[1], id);
+  assert.deepEqual((await researchPlayers(options)).results.musicbrainz.outcomes, { found: 1 });
+  assert.deepEqual(calls, [...profiles, profiles[1]]);
+  assert.equal((await getVerification(db, 'lead', id)).evidence.find(row => row.field === 'artist_player_label')?.value, 'Mainstreet Records');
+});
+
+test('reverting an artist rename restores researched player evidence without another model call', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES ('Private Name', 'Original Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
+  let calls = 0;
+  const lookupArtist = async () => {
+    calls++;
+    const text = 'label: Mainstreet Records';
+    return { content: { parts: [{ text }] }, groundingMetadata: {
+      groundingChunks: [{ web: { uri: 'https://example.com/artist' } }],
+      groundingSupports: [{ segment: { text }, groundingChunkIndices: [0] }],
+    } };
+  };
+  const read = fn => fn(db), write = fn => fn(db);
+  const research = createArtistPlayerResearch({ read, write, adapters: {}, lookupArtist });
+  assert.equal((await research.run(id, 'gemini_search')).status, 'found');
+  for (const name of ['New Artist', 'Original Artist']) {
+    db.prepare('UPDATE leads SET artist = ? WHERE id = ?').run(name, id);
+    await detachArtistPlayerEvidence(db, id);
+  }
+  const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  const players = async () => artistPlayers(lead, (await getVerification(db, 'lead', id)).evidence);
+  assert.equal((await players()).label, null);
+  assert.equal(await research.preview(db, lead, 'gemini_search', true), 'ready');
+  assert.deepEqual(await research.run(id, 'gemini_search'), { status: 'restored' });
+  assert.equal((await players()).label.value, 'Mainstreet Records');
+  assert.equal((await research.run(id, 'gemini_search')).status, 'cached');
+  assert.equal(calls, 1);
 });
 
 test('a missing saved MusicBrainz profile does not block later leads or repeat on batch resume', async t => {
