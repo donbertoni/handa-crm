@@ -1,6 +1,10 @@
 import { normalizeSearch } from './domain.mjs';
 
 const normalize = value => typeof value === 'string' ? normalizeSearch(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : '';
+const artistNames = value => {
+  const name = normalize(value);
+  return [name, name.replace(/(?:(?: (?:topic|official artist channel|official channel|official|canal oficial|oficial|vevo))|vevo)+$/, '')];
+};
 const mainstream = new Set([
   'Shakira', 'Shakira Isabel Mebarak Ripoll', 'Don Omar', 'William Omar Landrón Rivera',
   'Bad Bunny', 'Benito Antonio Martínez Ocasio', 'Karol G', 'Carolina Giraldo Navarro', 'Anitta', 'Larissa de Macedo Machado',
@@ -24,7 +28,7 @@ const reaches = (value, limit) => (typeof value === 'number' || (typeof value ==
   Number.isSafeInteger(Number(value)) && Number(value) >= limit;
 
 export function excludedArtist(candidate, evidence = []) {
-  if ([candidate.name, candidate.artist].some(value => mainstream.has(normalize(value)))) return 'mainstream_artist';
+  if ([candidate.name, candidate.artist].flatMap(artistNames).some(name => mainstream.has(name))) return 'mainstream_artist';
   if (candidate.segment === 'b2b') return null;
   if (candidate.publishing_ownership === 'major' ||
       [candidate.publishing_situation, candidate.publisher].some(value => isMajor(value, 'publisher')) ||

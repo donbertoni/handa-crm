@@ -13,6 +13,7 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
   const strong = { country: 'BR', us_potential: 'high', youtube_views: 500_000_000 };
   const rejected = [
     { name: 'SHÁKIRA' }, { name: 'Fixture Alias', artist: 'Don-Omar' }, { name: 'Bad Bunny' },
+    { name: 'Don Omar - Topic' }, { name: 'ShakiraVEVO' }, { name: 'Anitta (Official Artist Channel)' },
     { name: 'Karol G' }, { name: 'Anitta' }, { name: 'Huge Channel', youtube_subscribers: 5_000_000 },
     { name: 'Rubén Blades' }, { name: 'El Gran Combo de Puerto Rico' }, { name: 'Silvio Rodríguez' },
     { name: 'Shakira', segment: 'b2b', business_type: 'label' },
@@ -28,6 +29,7 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
       { score: 0, verdict: 'low', reasons: ['out_of_icp'], evidence: null }, row.name);
   }
   assert.equal(assessment(scoringResult(scoringSignal(independent))).verdict, 'high');
+  assert.equal(assessment(scoringResult(scoringSignal({ ...independent, name: 'Don Omar Tribute - Topic' }))).verdict, 'high');
   const { items } = await ingestBdr(db, { items: [...rejected, independent] }, ['BR'], { version: 0, weights: initialWeights });
   assert.deepEqual(items.map(item => item.status), [...rejected.map(() => 'invalid'), 'queued']);
   assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), [independent.name]);
