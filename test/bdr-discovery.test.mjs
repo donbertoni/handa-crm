@@ -19,7 +19,10 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
     { name: 'Shakira', segment: 'b2b', business_type: 'label' },
     { name: 'Huge Views', youtube_views: 5_000_000_000 }, { name: 'Huge Spotify', spotify_monthly_listeners: 10_000_000 },
     { name: 'Signed Artist', label_distributor: 'Signed with Sony Music Latin' },
+    { name: 'Major Legal Name', label_distributor: 'Universal Music Group (UMG)' },
+    { name: 'Major Acronym', label_distributor: 'Universal Music Brasil Ltda. (UMG)' },
     { name: 'Major Publishing', publishing_situation: 'Warner/Chappell' },
+    { name: 'Major Publishing Legal Name', publishing_situation: 'Universal Music Publishing Group (UMPG)' },
     { name: 'Declared Publishing', publishing_ownership: 'major' },
   ].map(row => ({ ...strong, ...row }));
   const independent = { ...strong, name: 'Indie Fixture', publishing_ownership: 'independent',
@@ -29,6 +32,8 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
       { score: 0, verdict: 'low', reasons: ['out_of_icp'], evidence: null }, row.name);
   }
   assert.equal(assessment(scoringResult(scoringSignal(independent))).verdict, 'high');
+  assert.equal(assessment(scoringResult(scoringSignal({ ...independent,
+    label_distributor: 'Formerly signed to Universal Music Group (UMG); now independent' }))).verdict, 'high');
   assert.equal(assessment(scoringResult(scoringSignal({ ...independent, name: 'Don Omar Tribute - Topic' }))).verdict, 'high');
   const { items } = await ingestBdr(db, { items: [...rejected, independent] }, ['BR'], { version: 0, weights: initialWeights });
   assert.deepEqual(items.map(item => item.status), [...rejected.map(() => 'invalid'), 'queued']);

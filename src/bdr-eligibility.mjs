@@ -22,7 +22,13 @@ const nameSets = {
   label: new Set(majorLabels.map(normalize)),
   publisher: new Set(majorPublishers.map(normalize)),
 };
-export const isMajor = (value, type) => nameSets[type].has(normalize(value).replace(representation, ''));
+export function isMajor(value, type) {
+  if (typeof value !== 'string') return false;
+  const matches = name => nameSets[type].has(normalize(name).replace(representation, ''));
+  if (matches(value)) return true;
+  const qualified = value.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);
+  return Boolean(qualified && (matches(qualified[1]) || matches(qualified[2])));
+}
 const limits = { youtube_views: 5_000_000_000, youtube_subscribers: 5_000_000, spotify_monthly_listeners: 10_000_000 };
 const reaches = (value, limit) => (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&
   Number.isSafeInteger(Number(value)) && Number(value) >= limit;
