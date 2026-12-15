@@ -18,12 +18,14 @@ const majorLabels = ['Sony Music', 'Sony Music Entertainment', 'Sony Music Latin
   'Atlantic Records', 'Columbia Records', 'RCA Records', 'Epic Records', 'Island Records', 'Republic Records', 'Interscope Records',
   'Def Jam Recordings', 'Capitol Records', 'Virgin Records', 'EMI Records', 'Som Livre'];
 const representation = /^(?:signed (?:to|with)|represented by|exclusive deal with|contrato com|assinou com|representad[oa] por|firmad[oa] con|firmo con|contrato con) /;
+const former = /(?:^| )(?:former(?:ly)?|previous(?:ly)?|ex|antig[oa]s?|anterior(?:es|mente)?|antes|pasad[oa]s?)(?: |$)|(?:^| )(?:until|through|ate|hasta) (?:19|20)\d{2}(?: |$)/;
 const nameSets = {
   label: new Set(majorLabels.map(normalize)),
   publisher: new Set(majorPublishers.map(normalize)),
 };
 export function isMajor(value, type) {
   if (typeof value !== 'string') return false;
+  if (former.test(normalize(value))) return false;
   const matches = name => nameSets[type].has(normalize(name).replace(representation, ''));
   if (matches(value)) return true;
   const qualified = value.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);

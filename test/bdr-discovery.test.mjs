@@ -32,8 +32,13 @@ test('BDR ingestion and ICP veto mainstream names, massive reach and confirmed m
       { score: 0, verdict: 'low', reasons: ['out_of_icp'], evidence: null }, row.name);
   }
   assert.equal(assessment(scoringResult(scoringSignal(independent))).verdict, 'high');
-  assert.equal(assessment(scoringResult(scoringSignal({ ...independent,
-    label_distributor: 'Formerly signed to Universal Music Group (UMG); now independent' }))).verdict, 'high');
+  for (const affiliation of ['Formerly signed to Universal Music Group (UMG); now independent',
+    'Former label Universal Music Group (UMG)', 'ex-gravadora Universal Music Group (UMG)',
+    'Universal Music Group (ex)', 'Universal Music Group (UMG, until 2022)',
+    'Antiga gravadora Universal Music Group (UMG)', 'Anteriormente representado por Universal Music Group (UMG)',
+    'Universal Music Group (hasta 2021)']) {
+    assert.equal(assessment(scoringResult(scoringSignal({ ...independent, label_distributor: affiliation }))).verdict, 'high', affiliation);
+  }
   assert.equal(assessment(scoringResult(scoringSignal({ ...independent, name: 'Don Omar Tribute - Topic' }))).verdict, 'high');
   const { items } = await ingestBdr(db, { items: [...rejected, independent] }, ['BR'], { version: 0, weights: initialWeights });
   assert.deepEqual(items.map(item => item.status), [...rejected.map(() => 'invalid'), 'queued']);
