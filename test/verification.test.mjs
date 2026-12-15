@@ -10,6 +10,7 @@ import pkg from '../package.json' with { type: 'json' };
 import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
 import { originalImportedArtists, restoreImportedArtists } from '../scripts/backfill-imported-artists.mjs';
 import { reverifyLeads } from '../scripts/reverify-leads.mjs';
+import { researchPlayers } from '../scripts/research-artist-players.mjs';
 import { createApp } from '../server.mjs';
 import { artistPlayers, createArtistPlayerResearch, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
@@ -484,6 +485,30 @@ test('renaming a lead removes the manual major-label veto and updates its stored
   assert.ok(score().icp_score > 0);
   assert.ok(!JSON.parse(score().icp_reasons).includes('out_of_icp'));
   assert.ok(!(await getVerification(db, 'lead', id)).evidence.some(row => row.field === 'artist_player_label'));
+});
+
+test('artist player research records a MusicBrainz profile 404 and continues without retrying it on resume', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const profiles = ['5b11f4ce-a62d-471e-81fc-a69a8278c7da', '46f0f4cd-8aab-4b33-b698-f459faf64190'];
+  const insert = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES (?, ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'prospecting')`);
+  profiles.forEach((id, i) => insert.run('Artist ' + i, 'Artist ' + i, 'https://musicbrainz.org/artist/' + id));
+  const calls = [];
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' }, wait: async () => {},
+    request: async input => {
+      const id = new URL(input).pathname.split('/').at(-1);
+      calls.push(id);
+      return id === profiles[0] ? new Response(null, { status: 404 }) :
+        Response.json({ relations: [{ type: 'recording contract', label: { name: 'Mainstreet Records' } }] });
+    } });
+  const read = fn => fn(db), write = fn => fn(db);
+  const verifier = createVerification({ read, write, adapters });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier });
+  const options = { read, research, sources: ['musicbrainz'], apply: true, wait: async () => {} };
+  assert.deepEqual((await researchPlayers(options)).results.musicbrainz.outcomes, { not_found: 1, found: 1 });
+  assert.equal((await researchPlayers(options)).results.musicbrainz.plan.cached, 2);
+  assert.deepEqual(calls, profiles);
 });
 
 test('a missing saved MusicBrainz profile does not block later leads or repeat on batch resume', async t => {

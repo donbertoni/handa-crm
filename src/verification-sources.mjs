@@ -368,8 +368,13 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           return rows.length === 1 ? rows[0] : null;
         })();
         if (!identity) return [];
-        const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'label-rels' }, spend);
-        return artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
+        try {
+          const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'label-rels' }, spend);
+          return artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
+        } catch (error) {
+          if (error.message === 'HTTP 404') return [];
+          throw error;
+        }
       },
       async companyEvidence(channel, country, youtubeAdapter, spend, labelId) {
         const name = channel.name.replace(/["\\]/g, ' ');
