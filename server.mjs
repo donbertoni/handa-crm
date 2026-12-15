@@ -799,9 +799,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           for (const field of verificationFields) if (Object.hasOwn(input, field)) delete owners[field];
           await saveLeadVerificationOwners(db, id, owners);
         }
+        let artistScoreChanged = false;
         if ((old.artist || old.name) !== (savedSignals.artist || savedSignals.name) ||
             old.country !== savedSignals.country || old.segment !== savedSignals.segment) {
-          await db.prepare("DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ? AND field LIKE 'artist_player_%'").run(String(id));
+          const { evidence } = await getVerification(db, 'lead', id);
+          await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
+            AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))`).run(String(id));
+          const remaining = (await getVerification(db, 'lead', id)).evidence;
+          artistScoreChanged = JSON.stringify(scoringSignal(old, undefined, evidence)) !==
+            JSON.stringify(scoringSignal(savedSignals, undefined, remaining));
         }
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
@@ -816,7 +822,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           await db.prepare(`UPDATE verification_jobs SET status = 'queued', next_at = ?, claim = NULL, error = NULL, last_run = NULL
             WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz'`).run(new Date().toISOString(), String(id));
         }
-        if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
+        if (artistScoreChanged) await verificationAgent.rescoreArtistPlayers(db, id);
+        else if (JSON.stringify(scoringSignal(old)) !== JSON.stringify(scoringSignal(savedSignals))) await invalidateScore(id);
       } else {
         let seeded = false;
         if (evaluation) {
