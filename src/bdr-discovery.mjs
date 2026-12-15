@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { bdrCandidate, bdrIdentities, bdrPriority, bdrPriorityPicker, bdrSegment, excludedPublisher, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
+import { bdrCandidate, bdrExclusion, bdrIdentities, bdrPriority, bdrPriorityPicker, bdrSegment, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
 import { HttpError } from './auth.mjs';
 import { marketCode, publicUrl } from './domain.mjs';
 import { assessment, scoringResult, scoringSignal } from './icp.mjs';
@@ -145,8 +145,9 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       if (!enabled.includes(candidate.country)) return 'skipped';
       const current = await currentWeights(db);
       if (current.version !== weights.version) return 'explanation_pending';
-      if (assessment(scoringResult(scoringSignal(candidate), current.weights)).verdict !== 'high') return 'below_threshold';
-      const { items: [item] } = await ingestBdr(db, { items: [candidate] }, enabled, current, run.id);
+      if (bdrExclusion(candidate, evidence) ||
+          assessment(scoringResult(scoringSignal(candidate), current.weights)).verdict !== 'high') return 'below_threshold';
+      const { items: [item] } = await ingestBdr(db, { items: [candidate] }, enabled, current, run.id, evidence);
       if (item.status !== 'queued') return item.status === 'duplicate' ? 'duplicate' : 'issues';
       const row = await db.prepare('SELECT evaluation FROM bdr_candidates WHERE id = ?').get(item.id);
       const evaluation = JSON.parse(row.evaluation);
@@ -176,7 +177,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       try {
         for (const profile of await adapters[source][method]({ country: run.country, term, market, includeBusinesses: true }, spend)) {
           const name = profile.name?.trim();
-          if (!name || name.length > 250 || excludedPublisher(profile)) continue;
+          if (!name || name.length > 250 || bdrExclusion(profile)) continue;
           const group = profiles.find(group => (group[0].segment ?? 'b2c') === (profile.segment ?? 'b2c') && leadDuplicate(group, { name }));
           if (!group) profiles.push([{ ...profile, source }]);
           else if (!group.some(row => row.source === source && row.id === profile.id)) group.push({ ...profile, source });
@@ -199,12 +200,13 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       .all(run.country));
     for (const row of retryPending ? pending : []) {
       const candidate = JSON.parse(row.payload);
-      if (excludedPublisher(candidate)) {
+      const evidence = JSON.parse(row.evidence);
+      if (bdrExclusion(candidate, evidence)) {
         await write(db => clearPending(db, candidate));
       } else if (leadDuplicate(identities, candidate)) {
         counts.duplicate++;
         await write(db => clearPending(db, candidate));
-      } else await collect(candidate, JSON.parse(row.evidence));
+      } else await collect(candidate, evidence);
     }
     const pendingNames = new Set(pending.map(row => row.identity));
     for (const group of profiles) {
@@ -229,6 +231,11 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     }
 
     async function collect(candidate, evidence) {
+      if (bdrExclusion(candidate, evidence)) {
+        counts.below_threshold++;
+        await write(db => clearPending(db, candidate));
+        return;
+      }
       const signals = scoringSignal(candidate);
       const { score, verdict } = assessment(scoringResult(signals, weights.weights));
       if (verdict !== 'high') {

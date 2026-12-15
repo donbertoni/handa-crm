@@ -427,6 +427,44 @@ test('MusicBrainz worker uses the saved artist MBID instead of searching the sta
   assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'musicbrainz_rights')?.url, link);
 });
 
+test('a successful MusicBrainz refresh clears ended major affiliations and rescoring uses the latest evidence', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const url = 'https://musicbrainz.org/artist/' + id;
+  db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes,
+    stage, youtube_views, us_potential) VALUES ('Indie Artist', 'Indie Artist', '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 500000000, 'high')`).run(url);
+  let clock = Date.UTC(2026, 0, 1), unavailable = false;
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' },
+    now: () => clock, wait: async ms => { clock += ms; },
+    request: async input => {
+      if (new URL(input).pathname.endsWith('/release-group')) return Response.json({ 'release-group-count': 0 });
+      if (unavailable) return new Response(null, { status: 404 });
+      return Response.json({ relations: [
+        { type: 'recording contract', end: '2026-01-10', ended: true, label: { name: 'Sony Music' } },
+        { type: 'publishing', end: '2026-01-09', label: { name: 'Universal Music Publishing Group' } },
+      ] });
+    },
+  });
+  const agent = createVerification({ adapters, read: fn => fn(db), write: fn => fn(db), now: () => clock,
+    currentWeights: async () => ({ weights: initialWeights, version: 0 }), afterChange() {} });
+  const score = () => db.prepare('SELECT icp_score FROM leads WHERE id = 1').get().icp_score;
+  await agent.tick();
+  assert.equal(score(), 0);
+  unavailable = true;
+  clock += 8 * 86400000;
+  await agent.tick();
+  assert.equal(score(), 0);
+  assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'artist_major_label').value, 'Sony Music');
+  unavailable = false;
+  clock += 86400000;
+  await agent.tick();
+  assert.ok(score() >= 70);
+  const latest = (await getVerification(db, 'lead', 1)).evidence.filter(row => row.field.startsWith('artist_major_'));
+  assert.equal(latest.length, 2);
+  assert.ok(latest.every(row => row.value === null));
+});
+
 test('publisher verification fills and refreshes the scoring field but leaves a manual work count unchanged', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
@@ -572,7 +610,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
-        if (name.endsWith('Referral')) {
+        if (name.endsWith('Referral') || name === 'Large Channel') {
           const id = name.toLowerCase().replaceAll(' ', '-');
           return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
         }
@@ -581,7 +619,10 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
       async linked(subject) { return subject.youtube_url === url ? { url } : null; },
       async fetch(identity, spend) {
         if (!await spend('youtube', 1)) throw new Error('budget');
-        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' }];
+        return [{ field: 'youtube_views', value: 1500000, url: identity.url, method: 'measured' },
+          ...(identity.url.endsWith('/@large-channel') ? [
+            { field: 'youtube_subscribers', value: 5_000_000, url: identity.url, method: 'measured' },
+          ] : [])];
       },
     },
     musicbrainz: { available: true,
@@ -736,4 +777,21 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.equal(rows.find(row => row.id === discoveredId)?.explanation_pending, 1);
   const blocked = await call('bdr/' + discoveredId + '/approve', { method: 'POST', data: {}, cookie: admin, status: 409 });
   assert.equal(blocked.result.error, 'Explicação do ICP pendente.');
+
+  await call('agent/settings', { cookie: admin, method: 'PATCH', data: { source: 'youtube', enabled: true, budget: 2000 } });
+  await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Large Channel', country: 'BR' } });
+  const { result: { result: excluded } } = await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [0] } });
+  assert.deepEqual(excluded.evaluation.reasons, ['out_of_icp']);
+  const { result: saved } = await call('leads', { cookie: admin,
+    data: { ...excluded.draft, rep: detail.lead.rep, evaluationId: excluded.evaluationId }, status: 201 });
+  const persisted = (await call('leads/' + saved.id, { cookie: admin })).result;
+  assert.ok(persisted.verification.evidence.some(row => row.field === 'youtube_subscribers' && row.value === 5_000_000));
+  const modelCallsBeforeRescore = modelCalls.length;
+  await call('leads/' + saved.id, { method: 'PATCH', cookie: admin, data: { us_potential: 'high' } });
+  for (let i = 0; i < 50 && (await call('icp', { cookie: admin })).result.queued; i++) await setTimeout(10);
+  const { result: rescored } = await call('icp/explain/' + saved.id, { cookie: admin });
+  assert.equal(rescored.stale, false);
+  assert.equal(rescored.score, 0);
+  assert.deepEqual(rescored.reasons, ['out_of_icp']);
+  assert.equal(modelCalls.length, modelCallsBeforeRescore);
 });

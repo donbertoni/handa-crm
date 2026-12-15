@@ -72,6 +72,7 @@ export const verificationQuotaColumns = [
 const iso = ms => new Date(ms).toISOString();
 const hour = 3600000;
 const chatQuota = { partner: 300, staff: 1000 };
+const majorAffiliationFields = ['artist_major_label', 'artist_major_publisher'];
 export const verificationFields = ['youtube_views', 'catalog_start_year', 'us_potential', 'catalog_release_count', 'publisher_work_count'];
 export const leadVerificationOwners = lead => JSON.parse(lead?.verification_owners ?? '{}');
 export const evidenceOwners = (items, subject) => Object.fromEntries(items.filter(item =>
@@ -211,12 +212,19 @@ export function createVerification({ read, write, adapters, currentWeights, with
     const actual = await adapters.youtube.linked(subject, spend);
     return Boolean(expected && actual?.id === expected.id);
   }
-  async function persist(db, job, metrics, at) {
+  async function persist(db, job, metrics, at, artistProfileUrl) {
     const subject = await findTarget(db, job);
     if (!subject) return false;
     const previous = await db.prepare(`SELECT id, source, field, value, url, method FROM verification_evidence
       WHERE kind = ? AND target = ? ORDER BY verified_at DESC, id DESC`).all(job.kind, job.target);
     const owners = job.kind === 'lead' ? leadVerificationOwners(subject) : subject.verification_owners ?? {};
+    if (artistProfileUrl) {
+      metrics = [...metrics, ...majorAffiliationFields.flatMap(field => {
+        const prior = previous.find(row => row.source === 'musicbrainz' && row.field === field);
+        return prior && prior.value !== 'null' && !metrics.some(item => item.field === field)
+          ? [{ field, value: null, url: artistProfileUrl, method: 'measured' }] : [];
+      })];
+    }
     const changed = {};
     for (const item of metrics) {
       const prior = previous.find(row => row.field === item.field && row.source === job.source);
@@ -233,12 +241,17 @@ export function createVerification({ read, write, adapters, currentWeights, with
       } else await db.prepare('UPDATE verification_evidence SET verified_at = ? WHERE id = ?').run(at, prior.id);
     }
     const fields = Object.keys(changed);
-    if (!fields.length) return false;
+    if (!fields.length && !metrics.some(item => majorAffiliationFields.includes(item.field)) && job.kind === 'lead') return false;
+    const { evidence } = await getVerification(db, job.kind, job.target);
+    const signals = scoringSignal({ ...subject, ...changed }, undefined, evidence);
+    const wasExcluded = (subject.evaluation?.reasons ?? JSON.parse(subject.icp_reasons ?? '[]')).includes('out_of_icp');
+    if (!fields.length && Boolean(signals.excludedArtist) === wasExcluded) return false;
     const { version, weights } = await currentWeights(db);
-    const result = assessment(scoringResult(scoringSignal({ ...subject, ...changed }), weights));
+    const result = assessment(scoringResult(signals, weights));
     if (job.kind === 'lead') {
       await saveLeadVerificationOwners(db, Number(job.target), owners);
-      await db.prepare(`UPDATE leads SET ${fields.map(field => field + ' = ?').join(', ')}, icp_pending_revision = ?,
+      const assignments = fields.map(field => field + ' = ?, ').join('');
+      await db.prepare(`UPDATE leads SET ${assignments}icp_pending_revision = ?,
         icp_score = ?, icp_reasons = ?, icp_evidence = ?, icp_version = ?, icp_formula_version = ?, icp_scored_at = ?,
         icp_model = NULL WHERE id = ?`)
         .run(...Object.values(changed), withModel ? randomUUID() : null, result.score, JSON.stringify(result.reasons),
@@ -296,7 +309,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
       });
       if (!claimed) return false;
       const { job, subject, profile } = claimed;
-      let status = 'unavailable', error = null, metrics = [];
+      let status = 'unavailable', error = null, metrics = [], artistProfileUrl;
       try {
         const adapter = adapters[job.source];
         const labelId = subject?.segment === 'b2b' && job.source === 'musicbrainz' ? linkedMusicBrainz(subject, 'label') : null;
@@ -315,6 +328,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
         if (resolved?.identity) {
           metrics = await adapter.fetch(resolved.identity, spend);
+          if (job.source === 'musicbrainz' && metrics.length) artistProfileUrl = resolved.identity.url;
           status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
         if (subject && !metrics.length && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
@@ -334,7 +348,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
       const changed = await write(async db => {
         const key = [job.kind, job.target, job.source, job.claim];
         if (!await db.prepare('SELECT 1 FROM verification_jobs WHERE kind = ? AND target = ? AND source = ? AND claim = ?').get(...key)) return false;
-        const updated = await persist(db, job, metrics, at);
+        const updated = await persist(db, job, metrics, at, artistProfileUrl);
         const retry = status === 'deferred' ? 4 : status === 'error' ? 12 : 168;
         await db.prepare(`UPDATE verification_jobs SET status = ?, error = ?, last_run = ?, next_at = ?, claim = NULL
           WHERE kind = ? AND target = ? AND source = ? AND claim = ?`).run(status, error, at, iso(now() + retry * hour), ...key);

@@ -51,7 +51,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           if (!state.result || state.result.suggested) bad('Selecione um perfil do artista.');
           const { draft, evidence } = state.result;
           const payload = { ...draft, ...Object.fromEntries(evidence.map(item => [item.field + '_source_url', item.url])) };
-          const imported = await ingestBdr(db, { items: [payload] }, await enabledMarkets(db), await currentWeights(db));
+          const imported = await ingestBdr(db, { items: [payload] }, await enabledMarkets(db), await currentWeights(db), undefined, evidence);
           const [item] = imported.items;
           if (item.status === 'invalid') bad(item.reason);
           if (item.status === 'duplicate') throw new HttpError(409, 'Já existe um artista parecido.');
@@ -106,9 +106,10 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
       const sourceUrls = [...new Set(profiles.filter(profile => !profileLinkFields.includes(profile.source + '_url'))
         .map(profile => publicUrl(profile.url)).filter(Boolean))];
       if (sourceUrls.length) draft.enrichment_sources = sourceUrls.join('\n');
-      const signals = scoringSignal(draft);
+      const signals = scoringSignal(draft, undefined, evidence);
       const fallback = scoringResult(signals, scoring.weights);
-      const review = fallback.score == null || !model ? null : await evaluate(signals, scoring.weights, instruction.instruction).catch(() => null);
+      const review = fallback.score == null || signals.excludedArtist || !model
+        ? null : await evaluate(signals, scoring.weights, instruction.instruction).catch(() => null);
       const evaluationId = randomUUID();
       const evaluation = { ...assessment(review ?? fallback), version: scoring.version, formulaVersion: icpFormulaVersion,
         at, country: query.country, instructionVersion: instruction.version, model: review?.model ?? (review ? model : null), signals,

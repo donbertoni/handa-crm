@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import pkg from '../package.json' with { type: 'json' };
 import { normalizeSearch } from './domain.mjs';
+import { isMajor } from './bdr-eligibility.mjs';
 
 export const verificationSources = {
   youtube: 9500, spotify: 1000, musicbrainz: 1500, lastfm: 500, bandsintown: 500, public_contacts: 40,
@@ -15,6 +16,19 @@ const metric = (field, value, url, method = 'measured') => {
 };
 const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
   ? metric(field, Number(value), url) : [];
+const relationshipDate = value => typeof value === 'string' && /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value) ? value : null;
+const artistMajorEvidence = (artist, url, today) => (artist.relations ?? []).flatMap(row => {
+  const end = relationshipDate(row.end), begin = relationshipDate(row.begin);
+  const ended = end ? end < today.slice(0, end.length) || end === today : row.ended;
+  if (ended || (begin && begin > today.slice(0, begin.length))) return [];
+  const name = row.label?.name;
+  const year = Number(today.slice(0, 4));
+  if (['recording contract', 'recording'].includes(row.type) && isMajor(name, 'label', year))
+    return metric('artist_major_label', name, url);
+  if (['publishing', 'publishing contract', 'publisher'].includes(row.type) && isMajor(name, 'publisher', year))
+    return metric('artist_major_publisher', name, url);
+  return [];
+});
 function rightsEvidence(entity, url, workLinksRequested = false) {
   const identifiers = (rows, pattern) => Array.isArray(rows)
     ? [...new Set(rows.filter(value => typeof value === 'string' && pattern.test(value)))].sort() : null;
@@ -289,7 +303,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return rightsEvidence(profile, 'https://musicbrainz.org/' + kind + '/' + id, kind === 'artist');
       },
       async artistProfile(identity, spend) {
-        const profile = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels' }, spend);
+        const profile = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels label-rels' }, spend);
         return { ...profile, youtube: (profile.relations ?? []).flatMap(row => {
           const url = inputUrl(row.url?.resource, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
           return url ? [url.href] : [];
@@ -323,12 +337,12 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           groups.push(...(page['release-groups'] ?? []));
         }
         const years = groups.map(row => Number(row['first-release-date']?.slice(0, 4))).filter(year => year >= 1900 && year <= new Date(now()).getUTCFullYear());
-        const artist = profile ?? await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels' }, spend);
+        const artist = profile ?? await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'work-rels url-rels label-rels' }, spend);
         const credits = new Set((artist.relations ?? []).filter(row => ['composer', 'lyricist', 'writer'].includes(row.type) && row.work?.id).map(row => row.work.id));
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
           ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url), ...officialWebsites(artist),
-          ...rightsEvidence(artist, identity.url, true)];
+          ...rightsEvidence(artist, identity.url, true), ...artistMajorEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10))];
       },
     },
     lastfm: {

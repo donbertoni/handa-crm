@@ -747,7 +747,8 @@ const publishingOptions = () => [['', t("Não definido")], ['self', t("Direitos 
 const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda")], ['stable', t("Estável")], ['growing', t("Em crescimento")]];
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
   roster: 'Artistas no catálogo', distribution: 'Mercados de distribuição', latam: 'Mercado na América Latina',
-  ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes' };
+  ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes',
+  out_of_icp: 'Fora do ICP: escala mainstream ou vínculo com major' };
 const icpReasonLabel = reason => Object.hasOwn(icpLabels, reason) ? t(icpLabels[reason]) : reason;
 const icpReasonText = lead => (lead.localized?.locale === locale ? lead.localized.icp_reasons ?? icpReasons(lead) : icpReasons(lead))
   .map(icpReasonLabel).join(' · ');
@@ -869,7 +870,7 @@ function bdrChat() {
           `<h4>${t("Sinais de recuperação de royalties")}</h4><p>${t("Sem evidências verificadas")}</p>`}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
         `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
-      ${result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
+      ${result.evaluation.reasons?.includes('out_of_icp') ? '' : result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
         `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}</div></article>` : ''}
     <form data-form="bdr-chat-search"><div class="form-grid">
       ${field('name', t("Nome artístico"), '', 'text', 'maxlength="100" required')}
