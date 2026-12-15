@@ -232,10 +232,11 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const [winner] = ranked;
         return { identity: winner.identity, metrics: winner.metrics };
       },
-      async topicCredits(name, spend) {
+      async topicCredits(name, spend, youtube_url) {
         const topics = [...new Set((await this.search(name, spend)).filter(({ name: title }) => topicSuffix.test(title) &&
           normalized(title.replace(topicSuffix, '')) === normalized(name)).map(({ id }) => id))];
         if (topics.length !== 1 || !/^UC[A-Za-z0-9_-]{22}$/.test(topics[0])) return [];
+        if (youtube_url && (await this.linked({ artist: name, youtube_url }, spend))?.id !== topics[0]) return [];
         const result = await youtube('playlistItems', { part: 'snippet', playlistId: 'UU' + topics[0].slice(2), maxResults: 10 }, spend);
         for (const { snippet } of result.items ?? []) {
           const description = snippet?.description;

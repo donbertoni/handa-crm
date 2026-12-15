@@ -430,6 +430,9 @@ test('Ajaxx-style Topic credits and grounded producer research are sourced, cach
   const rechecked = await verifier.refreshLeadSource(id, 'youtube', '2026-01-01');
   assert.equal(rechecked.status, 'not_applicable');
   assert.deepEqual(ytCalls, ['/youtube/v3/search', '/youtube/v3/playlistItems']);
+  assert.deepEqual(await adapters.youtube.topicCredits('Ajaxx', async () => true,
+    'https://www.youtube.com/channel/UC' + 'b'.repeat(22)), []);
+  assert.equal(ytCalls.at(-1), '/youtube/v3/search');
   assert.equal(await saveArtistPlayers(db, lead, { label: 'Sony Music', label_url: 'https://example.com/current-label' }, new Date().toISOString()), true);
   await verifier.rescoreArtistPlayers(db, id);
   selected = await players();
@@ -484,12 +487,14 @@ test('lead profile edits preserve staff corrections and only artist identity cha
   const score = () => db.prepare('SELECT icp_score, icp_reasons FROM leads WHERE id = ?').get(id);
   assert.equal(score().icp_score, 0);
   await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
-    source: 'musicbrainz', url: profile, method: 'measured' }], new Date().toISOString());
+    source: 'musicbrainz', url: profile, method: 'measured' }, { field: 'artist_player_label', value: 'Namesake Records',
+    source: 'youtube', url: 'https://www.youtube.com/watch?v=abcdefghijk', method: 'listed' }], new Date().toISOString());
   for (const edit of [{ country: 'MX' }, { youtube_url: 'https://www.youtube.com/@artist' },
     { links: 'https://musicbrainz.org/artist/46f0f4cd-8aab-4b33-b698-f459faf64190' }, { artist: 'Renamed Artist' }]) {
     await request(`leads/${id}`, 'PATCH', edit);
     const { evidence } = await getVerification(db, 'lead', id);
     assert.equal(evidence.some(row => row.field === 'artist_major_label'), !edit.links && !edit.artist);
+    assert.equal(evidence.some(row => row.field === 'artist_player_label' && row.source === 'youtube'), Boolean(edit.country));
     assert.equal(evidence.find(row => row.field === 'artist_player_label' && row.source === 'manual_artist')?.value, 'Sony Music');
   }
   assert.ok(JSON.parse(score().icp_reasons).includes('out_of_icp'));

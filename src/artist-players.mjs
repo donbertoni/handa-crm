@@ -10,7 +10,7 @@ const identityOf = lead => lead.segment === 'b2c' && lead.artist?.trim() && {
   artist: lead.artist.trim(), country: lead.country,
 };
 const queryKey = (identity, source, lead) => {
-  const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') : null;
+  const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') : source === 'youtube' ? lead.youtube_url : null;
   return createHash('sha256').update(JSON.stringify(profile ? { ...identity, profile } : identity)).digest('hex');
 };
 const publicSource = value => {
@@ -48,11 +48,13 @@ export async function saveArtistPlayers(db, lead, input, at) {
   return true;
 }
 
-export async function detachArtistPlayerEvidence(db, id) {
+export async function detachArtistPlayerEvidence(db, id, source = null) {
   await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
     AND source IN ('youtube', 'musicbrainz', 'gemini_search')
-    AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))`).run(String(id));
-  await db.prepare('UPDATE artist_research_runs SET applied = 0 WHERE lead = ? AND applied = 1').run(id);
+    AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))
+    ${source ? 'AND source = ?' : ''}`).run(String(id), ...(source ? [source] : []));
+  await db.prepare(`UPDATE artist_research_runs SET applied = 0 WHERE lead = ? AND applied = 1
+    ${source ? 'AND source = ?' : ''}`).run(id, ...(source ? [source] : []));
 }
 
 export function groundedArtistPlayers(candidate) {
@@ -77,7 +79,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
   const getLead = (db, id) => db.prepare("SELECT * FROM leads WHERE id = ? AND is_demo = 0 AND segment = 'b2c'").get(id);
   const sources = {
     youtube: adapters.youtube?.available && adapters.youtube.topicCredits &&
-      ((lead, identity) => adapters.youtube.topicCredits(identity.artist, spend)),
+      ((lead, identity) => adapters.youtube.topicCredits(identity.artist, spend, lead.youtube_url)),
     musicbrainz: adapters.musicbrainz?.available && adapters.musicbrainz.artistLabelCredits &&
       (lead => adapters.musicbrainz.artistLabelCredits(lead, spend)),
     gemini_search: lookupArtist && (async (lead, identity) => groundedArtistPlayers(await lookupArtist(identity.artist, identity.country))),
@@ -92,7 +94,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     if (!sources[source]) return 'disabled';
     if (source === 'gemini_search' && fallback) {
       if (sources.youtube && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
-        AND source = 'youtube' AND status IN ('found', 'not_found')`).get(lead.id, key)) return 'waiting_for_primary';
+        AND source = 'youtube' AND status IN ('found', 'not_found')`).get(lead.id, queryKey(identity, 'youtube', lead))) return 'waiting_for_primary';
       const players = artistPlayers(lead, (await getVerification(db, 'lead', lead.id)).evidence);
       if (players.label && (players.role || players.producer)) return 'not_needed';
     }

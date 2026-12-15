@@ -801,9 +801,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           await saveLeadVerificationOwners(db, id, owners);
         }
         let artistScoreChanged = false;
-        if ((old.artist ?? '').trim() !== (savedSignals.artist ?? '').trim() || artistProfileChanged) {
+        const artistChanged = (old.artist ?? '').trim() !== (savedSignals.artist ?? '').trim() || artistProfileChanged;
+        if (artistChanged || (old.youtube_url || null) !== (savedSignals.youtube_url || null)) {
           const { evidence } = await getVerification(db, 'lead', id);
-          await detachArtistPlayerEvidence(db, id);
+          await detachArtistPlayerEvidence(db, id, artistChanged ? null : 'youtube');
           const remaining = (await getVerification(db, 'lead', id)).evidence;
           artistScoreChanged = JSON.stringify(scoringSignal(savedSignals, undefined, evidence)) !==
             JSON.stringify(scoringSignal(savedSignals, undefined, remaining));
