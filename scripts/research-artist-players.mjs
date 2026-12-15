@@ -51,11 +51,12 @@ async function main() {
     const verifier = createVerification({ read, write, adapters, currentWeights });
     const research = createArtistPlayerResearch({ read, write, adapters, verifier,
       wikidata: createWikidataArtist(), lookupArtist: createGemini({ ...geminiOptions(), quota: createGeminiQuota(write) })?.lookupArtist });
-    const sources = phase === '--primary' ? ['youtube', 'musicbrainz', 'wikidata'] : ['gemini_search'];
+    const sources = phase === '--primary' ? ['spotify', 'youtube', 'musicbrainz', 'wikidata'] : ['gemini_search'];
     const quotas = (await verifier.settings()).sources.filter(row => sources.includes(row.source));
     const result = await researchPlayers({ read, research, sources, apply });
     console.log(JSON.stringify({ mode, ...result, quotas }, null, 2));
-    if (apply && Object.values(result.results).some(row => row.stopped || row.plan.disabled)) process.exitCode = 1;
+    if (apply && Object.entries(result.results).some(([source, row]) =>
+      row.stopped || (source !== 'spotify' && row.plan.disabled))) process.exitCode = 1;
   } finally { await store.close(); }
 }
 

@@ -16,6 +16,7 @@ import { ProviderDeferred } from '../src/gemini-client.mjs';
 import { createApp } from '../server.mjs';
 import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
+import { bdrIdentities, duplicateBdrArtist, leadDuplicate } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { createGemini, createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources, musicBrainzRightsTarget, resolveVerification } from '../src/verification-sources.mjs';
@@ -584,6 +585,110 @@ test('player batch records a missing Topic playlist and resumes only the MusicBr
   assert.deepEqual(calls, ['topic', 'topic', first, second, first]);
 });
 
+test('Spotify market-matched release credits defer on Retry-After, cache the token and preserve manual labels', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const insert = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES (?, ?, '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`);
+  const { id } = insert.get('Ajaxx', 'Ajaxx');
+  const { id: ambiguous } = insert.get('Namesake', 'Namesake');
+  const { id: unconfirmed } = insert.get('Unconfirmed', 'Unconfirmed');
+  const artist = 'a'.repeat(22), album = 'b'.repeat(22), foreign = 'f'.repeat(22);
+  const mbid = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + mbid, id);
+  let clock = 60000, blocked = true, requests = 0, tokens = 0;
+  const adapters = createVerificationSources({ env: { SPOTIFY_CLIENT_ID: 'fixture', SPOTIFY_CLIENT_SECRET: 'fixture',
+    MUSICBRAINZ_USER_AGENT: 'fixture' },
+    now: () => clock, wait: async () => {}, request: async input => {
+      requests++;
+      const url = new URL(input);
+      if (url.pathname === '/api/token') { tokens++; return Response.json({ access_token: 'fixture', expires_in: 3600 }); }
+      if (url.hostname === 'musicbrainz.org') {
+        assert.equal(url.pathname, '/ws/2/artist/' + mbid);
+        assert.equal(url.searchParams.get('inc'), 'url-rels');
+        return Response.json({ id: mbid, name: 'Ajaxx', relations: [{ url: { resource: 'https://open.spotify.com/artist/' + artist } }] });
+      }
+      assert.equal(url.searchParams.get('market'), 'BR');
+      if (url.pathname === '/v1/search') {
+        if (blocked) { blocked = false; return new Response(null, { status: 429, headers: { 'Retry-After': '120' } }); }
+        const q = url.searchParams.get('q');
+        return Response.json({ artists: { items: q === 'Namesake' || q === 'Ajaxx' && clock > 180000
+          ? [{ id: foreign, name: q }, { id: artist, name: q }]
+          : [{ id: foreign, name: q + ' Tribute' }, { id: artist, name: q === 'Ajaxx' ? 'Ájaxx' : q,
+            followers: null, popularity: null, genres: null }] } });
+      }
+      const artists = [{ id: artist }];
+      if (url.pathname === '/v1/artists/' + artist + '/albums') return Response.json({ items: [
+        { id: foreign, artists, available_markets: ['US'] }, { id: album, artists, available_markets: ['BR'] },
+      ] });
+      assert.equal(url.pathname, '/v1/albums/' + album);
+      return Response.json({ id: album, artists, label: 'MNT Records',
+        copyrights: [{ type: 'P', text: '℗ 2026 MNT Records. Distributed by Believe Music' }, { type: 'C', text: '2026 MNT Records' }] });
+    } });
+  const read = fn => fn(db), write = fn => fn(db);
+  const verifier = createVerification({ read, write, adapters, now: () => clock });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, now: () => clock });
+  assert.deepEqual(await research.run(id, 'spotify'), { status: 'deferred', error: 'HTTP 429', nextAttempt: 180000 });
+  assert.equal((await research.run(id, 'spotify')).status, 'deferred');
+  assert.equal(await research.retryDue(), undefined);
+  assert.equal(requests, 2);
+  clock = 180000;
+  assert.equal((await research.retryDue()).status, 'found');
+  const players = async () => artistPlayers({}, (await getVerification(db, 'lead', id)).evidence);
+  assert.equal((await players()).label.value, 'MNT Records');
+  assert.equal((await players()).distributor.value, 'Believe Music');
+  assert.match((await players()).copyright.value, /℗ 2026.*© 2026/);
+  assert.equal((await players()).spotify.url, 'https://open.spotify.com/artist/' + artist);
+  assert.equal((await players()).possibleB2b, true);
+  await saveArtistPlayers(db, { id }, { label: 'Manual Records', label_url: 'https://example.com/label' }, new Date(clock).toISOString());
+  assert.equal((await players()).label.value, 'Manual Records');
+  assert.equal((await research.run(id, 'spotify')).status, 'cached');
+  assert.equal((await research.run(ambiguous, 'spotify')).status, 'ambiguous');
+  assert.equal((await research.run(ambiguous, 'spotify')).status, 'cached');
+  assert.equal(requests, 7);
+  assert.equal(tokens, 1);
+  await addVerificationEvidence(db, 'lead', unconfirmed, [{ source: 'musicbrainz', field: 'artist_player_label',
+    value: 'Verified Label', url: 'https://musicbrainz.org/artist/example', method: 'listed' }], new Date(clock).toISOString());
+  assert.equal((await research.run(unconfirmed, 'spotify')).status, 'ambiguous');
+  assert.equal(artistPlayers({}, (await getVerification(db, 'lead', unconfirmed)).evidence).label.value, 'Verified Label');
+  db.prepare('UPDATE leads SET spotify_url = ? WHERE id = ?').run('https://open.spotify.com/artist/' + artist, unconfirmed);
+  assert.equal((await research.run(unconfirmed, 'spotify')).status, 'found');
+  const { id: afterEnable } = insert.get('Ajaxx (second lead)', 'Ajaxx');
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + mbid, afterEnable);
+  await verifier.configure('musicbrainz', false, 100);
+  assert.equal((await research.run(afterEnable, 'spotify')).status, 'ambiguous');
+  assert.equal((await research.run(afterEnable, 'spotify')).status, 'cached');
+  await verifier.configure('musicbrainz', true, 100);
+  assert.equal((await research.run(afterEnable, 'spotify')).status, 'found');
+  clock++;
+  const { id: corroboratedNamesake } = insert.get('Ajaxx (third lead)', 'Ajaxx');
+  db.prepare('UPDATE leads SET links = ? WHERE id = ?').run('https://musicbrainz.org/artist/' + mbid, corroboratedNamesake);
+  assert.equal((await research.run(corroboratedNamesake, 'spotify')).status, 'found');
+  const matched = artistPlayers({}, (await getVerification(db, 'lead', corroboratedNamesake)).evidence);
+  assert.equal(matched.spotify.url, 'https://open.spotify.com/artist/' + artist);
+});
+
+test('Topic daily budget failures persist and resume only at the next UTC window', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES ('Topic Artist', 'Topic Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
+  let clock = 86399000, calls = 0;
+  const read = fn => fn(db), write = fn => fn(db);
+  const adapters = { youtube: { available: true, topicCredits: async () => {
+    calls++;
+    if (clock < 86400000) throw new Error('budget');
+    return [];
+  } } };
+  const verifier = createVerification({ read, write, adapters, now: () => clock });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, now: () => clock });
+  assert.deepEqual(await research.run(id, 'youtube'), { status: 'deferred', error: 'budget', nextAttempt: 86400000 });
+  assert.equal(await research.retryDue(), undefined);
+  clock = 86400000;
+  assert.equal((await research.retryDue()).status, 'not_found');
+  assert.equal(calls, 2);
+});
+
 test('Wikidata uses exact market-matched artist identity and caches cited role, label and publisher', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
@@ -1079,6 +1184,15 @@ test('only ICP falls back from Gemini to the configured OpenRouter model', async
   await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini quota cooldown/);
 });
 
+test('BDR can reuse a same-name suggestion saved with a YouTube handle or custom URL', () => {
+  const candidate = { name: 'Topic Fixture', youtube_url: 'https://www.youtube.com/channel/UC' + 't'.repeat(22) };
+  for (const youtube_url of ['https://www.youtube.com/@fixture', 'https://www.youtube.com/c/fixture']) {
+    const pending = { name: candidate.name, youtube_url };
+    assert.equal(duplicateBdrArtist([pending], candidate), pending);
+    assert.equal(duplicateBdrArtist([candidate], pending), candidate);
+  }
+});
+
 test('scheduler authorization, source controls, Partner chat isolation and evidence handoff', async t => {
   const db = openDb(':memory:');
   const password = 'local test password';
@@ -1093,6 +1207,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
+        if (name === 'Topic Fixture') return [{
+          source: 'youtube', id: 'topic', name: name + ' - Topic', url: 'https://www.youtube.com/channel/UC' + 't'.repeat(22),
+        }];
         if (name.endsWith('Referral') || name === 'Major Fixture') {
           const id = name.toLowerCase().replaceAll(' ', '-');
           return [{ source: 'youtube', id, name, url: 'https://www.youtube.com/@' + id }];
@@ -1288,4 +1405,46 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.deepEqual(cleared, { turns: [], candidates: [], result: null });
   assert.deepEqual((await call('bdr/chat', { cookie: admin })).result, cleared);
   assert.deepEqual(quota(), beforeClear);
+  const majorId = '00000000-0000-4000-8000-000000000002';
+  db.prepare("INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, 'BR', ?, ?, ?)")
+    .run(majorId, majorId, JSON.stringify({ name: 'Major Fixture', artist: 'Major Fixture', country: 'BR' }),
+      JSON.stringify({ reasons: [], score: 80 }), '2026-01-01');
+  const refreshedMajor = (await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Major Fixture', country: 'BR' } })).result;
+  const majorIndex = refreshedMajor.candidates.findIndex(row => row.source === 'musicbrainz');
+  const reevaluated = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [majorIndex] } })).result.result;
+  await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: reevaluated.evaluationId } });
+  await call('bdr/' + majorId + '/restore', { cookie: admin, data: {}, status: 400 });
+  assert.equal(db.prepare('SELECT status FROM bdr_candidates WHERE id = ?').get(majorId).status, 'dismissed');
+  await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Discard Fixture', country: 'BR' } });
+  const evaluated = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [0] } })).result.result;
+  await call('bdr/chat', { cookie: a, data: { action: 'exclude', evaluationId: evaluated.evaluationId }, status: 403 });
+  const discarded = await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: evaluated.evaluationId } });
+  assert.deepEqual(discarded.result, cleared);
+  assert.deepEqual((await call('bdr/chat', { cookie: admin })).result, cleared);
+  const listed = (await call('bdr?status=dismissed', { cookie: admin })).result.find(row => row.payload.artist === 'Discard Fixture');
+  assert.equal(listed.decision_reason, 'Incompatível com o ICP');
+  assert.equal(leadDuplicate(await bdrIdentities(db), { name: 'Díscard Fixture' }).id, listed.id);
+  assert.ok(!(await call('bdr', { cookie: admin })).result.some(row => row.id === listed.id));
+  await call('bdr/' + listed.id + '/restore', { cookie: admin, data: {}, status: 201 });
+  assert.ok((await call('bdr', { cookie: admin })).result.some(row => row.id === listed.id));
+  assert.ok(!(await call('bdr?status=dismissed', { cookie: admin })).result.some(row => row.id === listed.id));
+  db.prepare('UPDATE bdr_chats SET quota_used = 0 WHERE owner = 1').run();
+  db.prepare("UPDATE agent_sources SET used = 0, chat_used = 0 WHERE source = 'youtube'").run();
+  const topicSearch = (await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Topic Fixture', country: 'BR' } })).result;
+  const topicIndex = topicSearch.candidates.findIndex(row => row.id === 'topic');
+  const topic = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [topicIndex] } })).result.result;
+  assert.equal(topic.draft.artist, 'Topic Fixture - Topic');
+  const namesakeId = '00000000-0000-4000-8000-000000000003';
+  db.prepare("INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, 'BR', ?, ?, ?)")
+    .run(namesakeId, namesakeId, JSON.stringify({ name: 'Topic Fixture', artist: 'Topic Fixture', country: 'BR', youtube_url: url }),
+      JSON.stringify({ reasons: [], score: 80 }), '2026-01-01');
+  await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: topic.evaluationId } });
+  assert.equal(db.prepare('SELECT status FROM bdr_candidates WHERE id = ?').get(namesakeId).status, 'pending');
+  assert.deepEqual((await getVerification(db, 'bdr', namesakeId)).evidence, []);
+  const topicDiscard = (await call('bdr?status=dismissed', { cookie: admin })).result.find(row => row.payload.artist === 'Topic Fixture');
+  assert.ok(topicDiscard);
+  const identities = await bdrIdentities(db);
+  assert.ok(leadDuplicate(identities.filter(row => row.id === topicDiscard.id), { name: 'Topic Fixture' }));
+  assert.equal(duplicateBdrArtist(identities, { name: 'Alternate Artist',
+    youtube_url: 'https://m.youtube.com/channel/UC' + 't'.repeat(22) + '/videos?view=0' }).id, topicDiscard.id);
 });

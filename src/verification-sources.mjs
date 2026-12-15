@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import pkg from '../package.json' with { type: 'json' };
-import { normalizeSearch } from './domain.mjs';
+import { marketCode, normalizeSearch } from './domain.mjs';
 import { isMajor } from './bdr-eligibility.mjs';
 import { retryAfter } from './gemini-client.mjs';
 
@@ -13,6 +13,7 @@ const topicSuffix = /\s+-\s+topic$/i;
 const officialSuffix = /\s+(?:[-–—]\s*)?\(?(?:official(?: (?:artist )?channel)?|(?:canal )?oficial)\)?$/i;
 const fanTitle = /(?:^|\s)(?:fa clube|fan club|fans)(?:\s|$)/;
 const musicbrainzId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const spotifyId = /^[A-Za-z0-9]{22}$/;
 const metric = (field, value, url, method = 'measured') => {
   if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 || typeof value === 'string' && value.length > 0
@@ -61,7 +62,7 @@ function inputUrl(input, hosts) {
     return ['https:', 'http:'].includes(url.protocol) && hosts.includes(url.hostname) ? url : null;
   } catch { return null; }
 }
-function youtubeChannel(input) {
+export function youtubeChannel(input) {
   const url = inputUrl(input, ['www.youtube.com', 'youtube.com', 'm.youtube.com']);
   if (!url || url.username || url.password) return null;
   const id = url.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1];
@@ -124,7 +125,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
   const contact = env.MUSICBRAINZ_USER_AGENT?.match(/\(\s*([^()\s]+)\s*\)\s*$/)?.[1];
   const operator = /^(https?:\/\/[^\s]+|[^\s@]+@[^\s@]+\.[^\s@]+)$/.test(contact ?? '') ? contact
     : 'https://github.com/donbertoni/handa-crm/issues';
-  let mbLast = 0, mbQueue = Promise.resolve(), spotifyToken, tokenUntil = 0;
+  let mbLast = 0, mbQueue = Promise.resolve(), spotifyToken, tokenUntil = 0, spotifyCooldown = 0, tokenRequest;
   const read = async (source, url, spend, units = 1, options = {}) => {
     const run = async () => {
       if (!await spend(source, units)) throw new Error('budget');
@@ -136,6 +137,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
       const response = await request(url, { ...options, signal: AbortSignal.timeout(12000) });
       if (!response.ok) {
         const error = new Error('HTTP ' + response.status);
+        if (source === 'spotify' && response.status === 429)
+          error.nextAttempt = spotifyCooldown = now() + Math.max(1000, retryAfter(response, now()) || 60000);
         if (source === 'musicbrainz' && [429, 503].includes(response.status))
           error.nextAttempt = now() + Math.max(300000, retryAfter(response, now()));
         throw error;
@@ -155,14 +158,17 @@ export function createVerificationSources({ env = process.env, request = fetch, 
   const lastLink = name => 'https://www.last.fm/music/' + encodeURIComponent(name);
   const bandsLink = name => 'https://www.bandsintown.com/a/' + encodeURIComponent(name);
   const spotify = async (path, params, spend) => {
+    if (spotifyCooldown > now()) throw Object.assign(new Error('HTTP 429'), { nextAttempt: spotifyCooldown });
     if (tokenUntil <= now()) {
-      const token = await read('spotify', 'https://accounts.spotify.com/api/token', spend, 1, {
+      tokenRequest ??= read('spotify', 'https://accounts.spotify.com/api/token', spend, 1, {
         method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from(env.SPOTIFY_CLIENT_ID + ':' + env.SPOTIFY_CLIENT_SECRET).toString('base64'),
           'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials',
-      });
-      if (typeof token.access_token !== 'string' || !token.access_token) throw new Error('token');
-      spotifyToken = token.access_token;
-      tokenUntil = now() + Math.max(0, Number(token.expires_in ?? 3600) - 30) * 1000;
+      }).then(token => {
+        if (typeof token.access_token !== 'string' || !token.access_token) throw new Error('token');
+        spotifyToken = token.access_token;
+        tokenUntil = now() + Math.max(0, Number(token.expires_in ?? 3600) - 30) * 1000;
+      }).finally(() => { tokenRequest = null; });
+      await tokenRequest;
     }
     return api('spotify', 'https://api.spotify.com/v1/' + path, params, spend, 1, { headers: { Authorization: 'Bearer ' + spotifyToken } });
   };
@@ -292,6 +298,53 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const url = inputUrl(subject.spotify_url, ['open.spotify.com']);
         const id = url?.pathname.match(/\/(?:intl-[a-z]+\/)?artist\/([A-Za-z0-9]{22})(?:\/|$)/)?.[1];
         return id && candidate('spotify', id, subject.artist || subject.name, spLink(id))[0];
+      },
+      async artistLabelCredits(subject, spend, { useMusicBrainz = false } = {}) {
+        const market = marketCode(subject.country);
+        if (!market) return [];
+        const name = subject.artist.trim();
+        const linkedId = this.linked(subject)?.id;
+        let id = linkedId;
+        if (!id) {
+          const data = await spotify('search', { q: name, type: 'artist', market, limit: 10 }, spend);
+          const matches = [...new Set((data.artists?.items ?? []).filter(row => spotifyId.test(row.id) &&
+            normalized(row.name) === normalized(name)).map(row => row.id))];
+          if (!matches.length) return [];
+          const mbid = useMusicBrainz && linkedMusicBrainz(subject, 'artist');
+          if (!mbid) return null;
+          const profile = await musicbrainz('artist/' + mbid, { inc: 'url-rels' }, spend).catch(error => {
+            if (error.message !== 'HTTP 404') throw error;
+            return null;
+          });
+          if (!profile || profile.id !== mbid || normalized(profile.name) !== normalized(name)) return null;
+          const linked = new Set((profile.relations ?? []).filter(row => !row.ended)
+            .map(row => this.linked({ artist: name, spotify_url: row.url?.resource })?.id));
+          const corroborated = matches.filter(match => linked.has(match));
+          if (corroborated.length !== 1) return null;
+          [id] = corroborated;
+        }
+        const url = spLink(id);
+        const items = metric('artist_player_spotify', url, url, 'listed');
+        const matchesArtist = album => album.artists?.some(artist => artist.id === id);
+        const inMarket = album => album.is_playable !== false && (!album.available_markets?.length || album.available_markets.includes(market));
+        const { items: albums } = await spotify('artists/' + id + '/albums', { market, include_groups: 'album,single', limit: 10 }, spend);
+        const recent = (albums ?? []).filter(row => spotifyId.test(row.id) && matchesArtist(row) && inMarket(row))
+          .sort((a, b) => String(b.release_date ?? '').localeCompare(String(a.release_date ?? '')));
+        for (const release of recent.slice(0, 2)) {
+          const album = await spotify('albums/' + release.id, { market }, spend);
+          if (album.id !== release.id || !matchesArtist(album) || !inMarket(album)) continue;
+          const albumUrl = 'https://open.spotify.com/album/' + release.id;
+          const credit = value => typeof value === 'string' ? value.trim().slice(0, 250) : '';
+          const copyrights = (Array.isArray(album.copyrights) ? album.copyrights : []).filter(row => ['C', 'P'].includes(row.type) && credit(row.text));
+          const copyright = [...new Set(copyrights.map(row => (row.type === 'P' ? '℗ ' : '© ') + credit(row.text).replace(/^[©℗]\s*/, '')))]
+            .join(' · ').slice(0, 500);
+          const distributors = [...new Set(copyrights.map(row => credit(row.text.match(/\b(?:distributed by|distribu[ií]d[oa] por)\s+([^;©℗]+)/iu)?.[1])).filter(Boolean))];
+          const credits = [...metric('artist_player_label', credit(album.label), albumUrl, 'listed'),
+            ...metric('artist_player_copyright', copyright, albumUrl, 'listed'),
+            ...metric('artist_player_distributor', distributors.length === 1 ? distributors[0] : '', albumUrl, 'listed')];
+          if (credits.length) return [...items, ...credits];
+        }
+        return linkedId || recent.length ? items : null;
       },
       async fetch(identity, spend) {
         const result = await spotify('artists/' + encodeURIComponent(identity.id), {}, spend);

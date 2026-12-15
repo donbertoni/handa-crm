@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const defaults = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+const groundedDefaults = ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 const csv = value => typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : [];
 const limit = (value, fallback) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback;
 const retryable = new Set([429, 500, 502, 503, 504]);
@@ -21,7 +22,7 @@ export class ProviderDeferred extends Error {
 
 export function geminiOptions(env = process.env) {
   return { key: env.GEMINI_API_KEY, keys: csv(env.GEMINI_API_KEYS), secondaryKey: env.GEMINI_API_KEY_2,
-    models: csv(env.GEMINI_MODELS), perMinute: limit(env.GEMINI_REQUESTS_PER_MINUTE, 5),
+    models: csv(env.GEMINI_MODELS), groundedModels: csv(env.GEMINI_GROUNDED_MODELS), perMinute: limit(env.GEMINI_REQUESTS_PER_MINUTE, 5),
     perDay: limit(env.GEMINI_REQUESTS_PER_DAY, 20) };
 }
 
@@ -35,25 +36,29 @@ export function createGeminiQuota(write) {
   });
 }
 
-export function createGeminiClient({ key, keys = [], secondaryKey, models = [], model, fallbackModel, quota,
+export function createGeminiClient({ key, keys = [], secondaryKey, models = [], groundedModels = [], model, fallbackModel, quota,
   perMinute = 5, perDay = 20, request = fetch, wait = delay, now = Date.now } = {}) {
   const credentials = [...new Set([key, ...keys, secondaryKey].filter(Boolean))];
   if (!credentials.length) return null;
-  const chain = [...new Set(model ? [model, fallbackModel].filter(Boolean) : models.length ? models : defaults)];
+  const normalize = list => [...new Set(list.map(name => name.replace(/^models\//, '')))];
+  const custom = model ? [model, fallbackModel].filter(Boolean) : models;
+  const chain = normalize(custom.length ? custom : defaults);
+  const groundedChain = normalize(groundedModels.length ? groundedModels : custom.length ? custom : groundedDefaults);
   const memory = new Map();
   const state = quota ?? (async (id, update) => {
     const [next, result] = update(memory.get(id) ?? {});
     memory.set(id, next);
     return result;
   });
-  const combinations = credentials.flatMap(token => chain.map(model => ({
+  const combinations = models => credentials.flatMap(token => models.map(model => ({
     token, model, bucket: createHash('sha256').update(token).update('\0').update(model).digest('hex'),
   })));
+  const structured = combinations(chain), grounded = combinations(groundedChain);
   let previous = Promise.resolve(), next = 0;
   function generate(payload) {
     const run = previous.then(async () => {
       let earliest = Infinity, failure, attempted = false;
-      for (const { token, model, bucket } of combinations) {
+      for (const { token, model, bucket } of payload.tools?.some(tool => tool.google_search) ? grounded : structured) {
         if (next > now()) await wait(next - now());
         const deferUntil = await state(bucket, old => {
           const time = now(), minute = Math.floor(time / 60000), day = Math.floor(time / 86400000);

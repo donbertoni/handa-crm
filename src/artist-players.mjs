@@ -10,7 +10,8 @@ const identityOf = lead => lead.segment === 'b2c' && lead.artist?.trim() && {
   artist: lead.artist.trim(), country: lead.country,
 };
 const queryKey = (identity, source, lead) => {
-  const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') : source === 'youtube' ? lead.youtube_url : null;
+  const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') :
+    source === 'youtube' ? lead.youtube_url : source === 'spotify' ? [lead.spotify_url, linkedMusicBrainz(lead, 'artist')] : null;
   return createHash('sha256').update(JSON.stringify(profile ? { ...identity, profile } : identity)).digest('hex');
 };
 const publicSource = value => {
@@ -19,8 +20,8 @@ const publicSource = value => {
 };
 
 export function artistPlayers(lead, evidence) {
-  const fields = Object.fromEntries(artistPlayerFields.map(key => {
-    const row = ['manual_artist', 'musicbrainz', 'youtube', 'wikidata', 'gemini_search'].map(source =>
+  const fields = Object.fromEntries([...artistPlayerFields, 'spotify', 'copyright'].map(key => {
+    const row = ['manual_artist', 'spotify', 'musicbrainz', 'youtube', 'wikidata', 'gemini_search'].map(source =>
       evidence.find(item => item.field === playerField(key) && item.source === source)).find(item => item?.value);
     return [key, row ? { value: row.value, url: row.url, source: row.source } : null];
   }));
@@ -50,7 +51,7 @@ export async function saveArtistPlayers(db, lead, input, at) {
 
 export async function detachArtistPlayerEvidence(db, id, source = null) {
   await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
-    AND source IN ('youtube', 'musicbrainz', 'wikidata', 'gemini_search')
+    AND source IN ('spotify', 'youtube', 'musicbrainz', 'wikidata', 'gemini_search')
     AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))
     ${source ? 'AND source = ?' : ''}`).run(String(id), ...(source ? [source] : []));
   await db.prepare(`UPDATE artist_research_runs SET applied = 0 WHERE lead = ? AND applied = 1
@@ -78,6 +79,8 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
   const spend = (source, units) => verifier.spend(source, units);
   const getLead = (db, id) => db.prepare("SELECT * FROM leads WHERE id = ? AND is_demo = 0 AND segment = 'b2c'").get(id);
   const sources = {
+    spotify: adapters.spotify?.available && adapters.spotify.artistLabelCredits &&
+      ((lead, identity, useMusicBrainz) => adapters.spotify.artistLabelCredits(lead, spend, { useMusicBrainz })),
     youtube: adapters.youtube?.available && adapters.youtube.topicCredits &&
       ((lead, identity) => adapters.youtube.topicCredits(identity.artist, spend, lead.youtube_url)),
     musicbrainz: adapters.musicbrainz?.available && adapters.musicbrainz.artistLabelCredits &&
@@ -86,7 +89,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     gemini_search: lookupArtist && (async (lead, identity) => groundedArtistPlayers(await lookupArtist(identity.artist, identity.country))),
   };
   const enabled = async (db, source) => sources[source] &&
-    (!['youtube', 'musicbrainz'].includes(source) || (await verifier.activeSources(db)).includes(source));
+    (!['spotify', 'youtube', 'musicbrainz'].includes(source) || (await verifier.activeSources(db)).includes(source));
   const plan = async (db, lead, source, fallback) => {
     const identity = identityOf(lead);
     if (!identity) return 'no_public_artist';
@@ -95,20 +98,24 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
       .get(lead.id, key, source);
     if (cached?.status === 'found' && !cached.applied) return { key, items: JSON.parse(cached.items) };
     const legacyFailure = source === 'gemini_search' && cached?.status === 'error';
-    if (cached && !legacyFailure && !['deferred', 'running'].includes(cached.status)) return 'cached';
+    const useMusicBrainz = source === 'spotify' && Boolean(linkedMusicBrainz(lead, 'artist')) &&
+      (await verifier.activeSources(db)).includes('musicbrainz');
+    const retryAmbiguous = useMusicBrainz && cached?.status === 'ambiguous_without_musicbrainz';
+    if (cached && !legacyFailure && !retryAmbiguous && !['deferred', 'running'].includes(cached.status)) return 'cached';
     if (!await enabled(db, source)) return 'disabled';
-    if (cached && !legacyFailure && (cached.next_attempt == null || Number(cached.next_attempt) > now()))
+    if (cached && !legacyFailure && !retryAmbiguous && (cached.next_attempt == null || Number(cached.next_attempt) > now()))
       return cached.status === 'running' ? 'cached' : 'deferred';
     if (source === 'gemini_search' && fallback) {
-      for (const primary of ['youtube', 'musicbrainz', 'wikidata']) {
+      for (const primary of ['spotify', 'youtube', 'musicbrainz', 'wikidata']) {
         if (await enabled(db, primary) && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
-          AND source = ? AND status IN ('found', 'not_found', 'deferred')`).get(lead.id, queryKey(identity, primary, lead), primary))
+          AND source = ? AND status IN ('found', 'not_found', 'ambiguous', 'ambiguous_without_musicbrainz', 'deferred')`)
+          .get(lead.id, queryKey(identity, primary, lead), primary))
           return 'waiting_for_primary';
       }
       const players = artistPlayers(lead, (await getVerification(db, 'lead', lead.id)).evidence);
       if (players.label && (players.role || players.producer)) return 'not_needed';
     }
-    return { identity, key };
+    return { identity, key, useMusicBrainz };
   };
   const attach = async (db, id, source, key, items) => {
     await addVerificationEvidence(db, 'lead', id, items.map(item => ({ ...item, source })), new Date().toISOString());
@@ -118,7 +125,7 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
   return {
     async retryDue() {
       const due = await read(db => db.prepare(`SELECT r.lead, r.source, r.query_key, l.artist, l.country, l.segment,
-        l.links, l.enrichment_sources, l.youtube_url FROM artist_research_runs r JOIN leads l ON l.id = r.lead
+        l.links, l.enrichment_sources, l.youtube_url, l.spotify_url FROM artist_research_runs r JOIN leads l ON l.id = r.lead
         WHERE l.is_demo = 0 AND r.status IN ('deferred', 'running') AND r.next_attempt <= ? ORDER BY r.next_attempt`).all(now()));
       for (const next of due) {
         const identity = identityOf(next);
@@ -148,16 +155,17 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
         const inserted = await db.prepare(`INSERT INTO artist_research_runs (lead, query_key, source, status, next_attempt)
           VALUES (?, ?, ?, 'running', ?) ON CONFLICT (lead, query_key, source) DO UPDATE SET status = 'running', next_attempt = excluded.next_attempt
           WHERE (artist_research_runs.status IN ('deferred', 'running') AND artist_research_runs.next_attempt <= ?)
-            OR (artist_research_runs.source = 'gemini_search' AND artist_research_runs.status = 'error') RETURNING lead`)
-          .get(id, next.key, source, lease, now());
+            OR (artist_research_runs.source = 'gemini_search' AND artist_research_runs.status = 'error')
+            OR (artist_research_runs.status = 'ambiguous_without_musicbrainz' AND ? = 1) RETURNING lead`)
+          .get(id, next.key, source, lease, now(), +next.useMusicBrainz);
         return inserted ? { ...next, lead, lease } : 'cached';
       });
       if (typeof claim === 'string') return { status: claim };
       let items, error, nextAttempt, attempted = true;
-      try { items = await sources[source](claim.lead, claim.identity); }
+      try { items = await sources[source](claim.lead, claim.identity, claim.useMusicBrainz); }
       catch (failure) {
         error = /^(?:budget|(?:Gemini )?HTTP \d{3})$/.test(failure.message) ? failure.message : 'provider';
-        nextAttempt = failure.nextAttempt;
+        nextAttempt = failure.nextAttempt ?? (error === 'budget' ? (Math.floor(now() / 86400000) + 1) * 86400000 : undefined);
         attempted = failure.attempted ?? true;
       }
       const status = await write(async db => {
@@ -166,10 +174,12 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
             .run(id, claim.key, source, claim.lease);
           return 'error';
         }
-        const outcome = nextAttempt ? 'deferred' : error ? 'failed' : items.length ? 'found' : 'not_found';
+        const outcome = nextAttempt ? 'deferred' : error ? 'failed' : items === null ? 'ambiguous' : items.length ? 'found' : 'not_found';
+        const storedOutcome = outcome === 'ambiguous' && !claim.useMusicBrainz && linkedMusicBrainz(claim.lead, 'artist')
+          ? 'ambiguous_without_musicbrainz' : outcome;
         const saved = await db.prepare(`UPDATE artist_research_runs SET status = ?, items = ?, next_attempt = ?
           WHERE lead = ? AND query_key = ? AND source = ? AND next_attempt = ? RETURNING lead`)
-          .get(outcome, items?.length ? JSON.stringify(items) : null, nextAttempt ?? null, id, claim.key, source, claim.lease);
+          .get(storedOutcome, items?.length ? JSON.stringify(items) : null, nextAttempt ?? null, id, claim.key, source, claim.lease);
         if (!saved) return 'changed';
         const current = await getLead(db, id);
         const identity = current && identityOf(current);

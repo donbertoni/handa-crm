@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { bdrCandidate, bdrExclusion, bdrIdentities, bdrPriority, bdrPriorityPicker, bdrSegment, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
+import { bdrCandidate, bdrExclusion, bdrIdentities, bdrPriority, bdrPriorityPicker, bdrSegment, duplicateBdrArtist, ingestBdr, leadDuplicate, leadIdentity } from './bdr.mjs';
 import { HttpError } from './auth.mjs';
 import { marketCode, publicUrl } from './domain.mjs';
 import { assessment, scoringResult, scoringSignal } from './icp.mjs';
@@ -205,7 +205,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const evidence = JSON.parse(row.evidence);
       if (bdrExclusion(candidate, evidence)) {
         await write(db => clearPending(db, candidate));
-      } else if (leadDuplicate(identities, candidate)) {
+      } else if (duplicateBdrArtist(identities, candidate)) {
         counts.duplicate++;
         await write(db => clearPending(db, candidate));
       } else await collect(candidate, evidence);
@@ -214,7 +214,8 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     for (const group of profiles) {
       const name = group[0].name.trim();
       if (pendingNames.has(leadIdentity({ name }).name)) continue;
-      if (leadDuplicate(identities, { name })) { counts.duplicate++; continue; }
+      if (group.some(profile => duplicateBdrArtist(identities, { name: profile.name,
+        youtube_url: profile.source === 'youtube' ? profile.url : undefined }))) { counts.duplicate++; continue; }
       const { draft, evidence } = await study(run.country, group, sources, counts);
       const countryField = draft.segment === 'b2b' ? 'company_country' : 'artist_country';
       if (!evidence.some(item => item.field === countryField && item.value === run.country) ||
