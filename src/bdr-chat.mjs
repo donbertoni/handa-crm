@@ -56,6 +56,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           const existing = leadDuplicate(rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, status: row.status })), draft);
           const reason = 'Incompatível com o ICP';
           if (existing?.status === 'pending') {
+            await addVerificationEvidence(db, 'bdr', existing.id, evidence, evaluation.at);
             await db.prepare("UPDATE bdr_candidates SET status = 'dismissed', decision_reason = ?, decided_by = ? WHERE id = ?")
               .run(reason, owner, existing.id);
           } else if (!existing) {

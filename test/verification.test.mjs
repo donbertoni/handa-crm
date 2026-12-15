@@ -1363,6 +1363,16 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   assert.deepEqual(cleared, { turns: [], candidates: [], result: null });
   assert.deepEqual((await call('bdr/chat', { cookie: admin })).result, cleared);
   assert.deepEqual(quota(), beforeClear);
+  const majorId = '00000000-0000-4000-8000-000000000002';
+  db.prepare("INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, 'BR', ?, ?, ?)")
+    .run(majorId, majorId, JSON.stringify({ name: 'Major Fixture', artist: 'Major Fixture', country: 'BR' }),
+      JSON.stringify({ reasons: [], score: 80 }), '2026-01-01');
+  const refreshedMajor = (await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Major Fixture', country: 'BR' } })).result;
+  const majorIndex = refreshedMajor.candidates.findIndex(row => row.source === 'musicbrainz');
+  const reevaluated = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [majorIndex] } })).result.result;
+  await call('bdr/chat', { cookie: admin, data: { action: 'exclude', evaluationId: reevaluated.evaluationId } });
+  await call('bdr/' + majorId + '/restore', { cookie: admin, data: {}, status: 400 });
+  assert.equal(db.prepare('SELECT status FROM bdr_candidates WHERE id = ?').get(majorId).status, 'dismissed');
   await call('bdr/chat', { cookie: admin, data: { action: 'search', name: 'Discard Fixture', country: 'BR' } });
   const evaluated = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [0] } })).result.result;
   await call('bdr/chat', { cookie: a, data: { action: 'exclude', evaluationId: evaluated.evaluationId }, status: 403 });
