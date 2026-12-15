@@ -434,15 +434,15 @@ test('a successful MusicBrainz refresh clears ended major affiliations and resco
   const url = 'https://musicbrainz.org/artist/' + id;
   db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes,
     stage, youtube_views, us_potential) VALUES ('Indie Artist', 'Indie Artist', '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 500000000, 'high')`).run(url);
-  let clock = Date.UTC(2026, 0, 1), ended = false, unavailable = false;
+  let clock = Date.UTC(2026, 0, 1), unavailable = false;
   const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' },
     now: () => clock, wait: async ms => { clock += ms; },
     request: async input => {
       if (new URL(input).pathname.endsWith('/release-group')) return Response.json({ 'release-group-count': 0 });
       if (unavailable) return new Response(null, { status: 404 });
       return Response.json({ relations: [
-        { type: 'recording contract', ended, label: { name: 'Sony Music' } },
-        { type: 'publishing', ended, label: { name: 'Universal Music Publishing Group' } },
+        { type: 'recording contract', end: '2026-01-10', ended: true, label: { name: 'Sony Music' } },
+        { type: 'publishing', end: '2026-01-09', label: { name: 'Universal Music Publishing Group' } },
       ] });
     },
   });
@@ -457,7 +457,6 @@ test('a successful MusicBrainz refresh clears ended major affiliations and resco
   assert.equal(score(), 0);
   assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'artist_major_label').value, 'Sony Music');
   unavailable = false;
-  ended = true;
   clock += 86400000;
   await agent.tick();
   assert.ok(score() >= 70);

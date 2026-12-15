@@ -16,12 +16,16 @@ const metric = (field, value, url, method = 'measured') => {
 };
 const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
   ? metric(field, Number(value), url) : [];
-const artistMajorEvidence = (artist, url, year) => (artist.relations ?? []).flatMap(row => {
-  if (row.ended || row.end || (row.begin && Number(row.begin.slice(0, 4)) > year)) return [];
+const relationshipDate = value => typeof value === 'string' && /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value) ? value : null;
+const artistMajorEvidence = (artist, url, today) => (artist.relations ?? []).flatMap(row => {
+  const end = relationshipDate(row.end), begin = relationshipDate(row.begin);
+  const ended = end ? end < today.slice(0, end.length) || end === today : row.ended;
+  if (ended || (begin && begin > today.slice(0, begin.length))) return [];
   const name = row.label?.name;
-  if (['recording contract', 'recording'].includes(row.type) && isMajor(name, 'label'))
+  const year = Number(today.slice(0, 4));
+  if (['recording contract', 'recording'].includes(row.type) && isMajor(name, 'label', year))
     return metric('artist_major_label', name, url);
-  if (['publishing', 'publishing contract', 'publisher'].includes(row.type) && isMajor(name, 'publisher'))
+  if (['publishing', 'publishing contract', 'publisher'].includes(row.type) && isMajor(name, 'publisher', year))
     return metric('artist_major_publisher', name, url);
   return [];
 });
@@ -338,7 +342,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
           ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url), ...officialWebsites(artist),
-          ...rightsEvidence(artist, identity.url, true), ...artistMajorEvidence(artist, identity.url, new Date(now()).getUTCFullYear())];
+          ...rightsEvidence(artist, identity.url, true), ...artistMajorEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10))];
       },
     },
     lastfm: {
