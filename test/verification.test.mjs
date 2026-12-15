@@ -427,6 +427,45 @@ test('MusicBrainz worker uses the saved artist MBID instead of searching the sta
   assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'musicbrainz_rights')?.url, link);
 });
 
+test('a successful MusicBrainz refresh clears ended major affiliations and rescoring uses the latest evidence', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const id = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const url = 'https://musicbrainz.org/artist/' + id;
+  db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes,
+    stage, youtube_views, us_potential) VALUES ('Indie Artist', 'Indie Artist', '', '', 'BR', '', '', '', ?, '', 1, '', 'new', 500000000, 'high')`).run(url);
+  let clock = Date.UTC(2026, 0, 1), ended = false, unavailable = false;
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture' },
+    now: () => clock, wait: async ms => { clock += ms; },
+    request: async input => {
+      if (new URL(input).pathname.endsWith('/release-group')) return Response.json({ 'release-group-count': 0 });
+      if (unavailable) return new Response(null, { status: 404 });
+      return Response.json({ relations: [
+        { type: 'recording contract', ended, label: { name: 'Sony Music' } },
+        { type: 'publishing', ended, label: { name: 'Universal Music Publishing Group' } },
+      ] });
+    },
+  });
+  const agent = createVerification({ adapters, read: fn => fn(db), write: fn => fn(db), now: () => clock,
+    currentWeights: async () => ({ weights: initialWeights, version: 0 }), afterChange() {} });
+  const score = () => db.prepare('SELECT icp_score FROM leads WHERE id = 1').get().icp_score;
+  await agent.tick();
+  assert.equal(score(), 0);
+  unavailable = true;
+  clock += 8 * 86400000;
+  await agent.tick();
+  assert.equal(score(), 0);
+  assert.equal((await getVerification(db, 'lead', 1)).evidence.find(row => row.field === 'artist_major_label').value, 'Sony Music');
+  unavailable = false;
+  ended = true;
+  clock += 86400000;
+  await agent.tick();
+  assert.ok(score() >= 70);
+  const latest = (await getVerification(db, 'lead', 1)).evidence.filter(row => row.field.startsWith('artist_major_'));
+  assert.equal(latest.length, 2);
+  assert.ok(latest.every(row => row.value === null));
+});
+
 test('publisher verification fills and refreshes the scoring field but leaves a manual work count unchanged', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());

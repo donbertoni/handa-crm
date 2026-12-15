@@ -40,9 +40,9 @@ export function excludedArtist(candidate, evidence = []) {
   if (candidate.segment === 'b2b') return null;
   if (candidate.publishing_ownership === 'major' ||
       [candidate.publishing_situation, candidate.publisher].some(value => isMajor(value, 'publisher')) ||
-      evidence.some(item => item.method === 'measured' && item.field === 'artist_major_publisher')) return 'major_publisher';
+      evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_publisher')) return 'major_publisher';
   if ([candidate.label_distributor, candidate.distributor].some(value => isMajor(value, 'label')) ||
-      evidence.some(item => item.method === 'measured' && item.field === 'artist_major_label')) return 'major_label';
+      evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_label')) return 'major_label';
   for (const [field, limit] of Object.entries(limits)) {
     if (reaches(candidate[field] ?? (field === 'youtube_views' ? candidate.youtube_total_views : null), limit) ||
         evidence.some(item => item.field === field && item.method === 'measured' && reaches(item.value, limit))) return field;
