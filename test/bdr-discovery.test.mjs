@@ -7,6 +7,37 @@ import { openDb } from '../src/db.mjs';
 import { assessment, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
 import { createVerification, getVerification } from '../src/verification.mjs';
+import { ProviderDeferred } from '../src/gemini-client.mjs';
+
+test('discovery resumes Gemini-deferred explanations when due without rediscovering profiles', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  let clock = Date.UTC(2026, 0, 1, 8), searches = 0, evaluations = 0;
+  const due = clock + 120000;
+  const lead = { name: 'Fixture Deferred Artist', country: 'BR', youtube_views: 2000000000 };
+  db.prepare(`INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
+    VALUES ('BR', ?, ?, '[]', '2026-01-01')`).run(lead.name.toLowerCase(), JSON.stringify(lead));
+  const read = work => work(db);
+  const args = { read, write: read, now: () => clock,
+    adapters: { youtube: { async discover() { searches++; return []; } } },
+    verification: { activeSources: async () => ['youtube'] }, enabledMarkets: async () => ['BR'],
+    currentWeights: () => ({ version: 0, weights: initialWeights }),
+    evaluate: async (signals, weights) => {
+      evaluations++;
+      if (clock < due) throw new ProviderDeferred('Gemini HTTP 429', due);
+      return { ...scoringResult(signals, weights), model: 'gemini-fixture' };
+    },
+  };
+  assert.equal(await createBdrDiscovery(args).tick(), true);
+  assert.equal(db.prepare('SELECT next_attempt FROM bdr_discovery_pending').get().next_attempt, due);
+  clock = due - 1;
+  assert.equal(await createBdrDiscovery(args).tick(), false);
+  clock = due;
+  assert.equal(await createBdrDiscovery(args).tick(), true);
+  assert.equal(evaluations, 2);
+  assert.equal(searches, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bdr_discovery_pending').get().count, 0);
+});
 
 test('BDR ingestion and ICP veto known superstars and major representation but not audience size', async t => {
   const db = openDb(':memory:', { demo: false });

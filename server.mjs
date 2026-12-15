@@ -12,6 +12,8 @@ import { buildPartnerPerformance, buildPerformance, buildReport } from './src/re
 import { duplicateIds, importFields, importPayload, readImport } from './src/import.mjs';
 import { importedArtistEvent } from './src/import-provenance.mjs';
 import { assessment, businessWeights, createLlm, icpFormulaVersion, initialWeights, learningSummary, legacyIcpScore, normalizeIcpWeights, scoringResult, scoringSignal } from './src/icp.mjs';
+import { createGeminiQuota, geminiOptions, ProviderDeferred } from './src/gemini-client.mjs';
+import { createWikidataArtist } from './src/wikidata-artist.mjs';
 import { activePlaybook, documentRoute, maxDocumentBytes, publicOnboarding } from './src/onboarding.mjs';
 import { bdrExclusion, bdrLeadFields, bdrPriority, bdrPriorityPicker, bdrSegment, ingestBdr, leadDuplicate, leadIdentity } from './src/bdr.mjs';
 import { leadSegment, receiptTerms, segmentFields, splitFields } from './src/segments.mjs';
@@ -802,9 +804,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         }
         let artistScoreChanged = false;
         const artistChanged = (old.artist ?? '').trim() !== (savedSignals.artist ?? '').trim() || artistProfileChanged;
-        if (artistChanged || (old.youtube_url || null) !== (savedSignals.youtube_url || null)) {
+        const youtubeChanged = (old.youtube_url || null) !== (savedSignals.youtube_url || null);
+        const artistCountryChanged = marketCode(old.country) !== marketCode(savedSignals.country);
+        if (artistChanged || youtubeChanged || artistCountryChanged) {
           const { evidence } = await getVerification(db, 'lead', id);
-          await detachArtistPlayerEvidence(db, id, artistChanged ? null : 'youtube');
+          if (artistChanged) await detachArtistPlayerEvidence(db, id);
+          else {
+            if (youtubeChanged) await detachArtistPlayerEvidence(db, id, 'youtube');
+            if (artistCountryChanged) await detachArtistPlayerEvidence(db, id, 'wikidata');
+          }
           const remaining = (await getVerification(db, 'lead', id)).evidence;
           artistScoreChanged = JSON.stringify(scoringSignal(savedSignals, undefined, evidence)) !==
             JSON.stringify(scoringSignal(savedSignals, undefined, remaining));
@@ -971,8 +979,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
 export function createApp(store, {
   trustProxy = process.env.TRUST_PROXY === '1',
   maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
-  gemini = createLlm({ gemini: { key: process.env.GEMINI_API_KEY },
-    openRouter: { key: process.env.OPENROUTER_API_KEY, model: process.env.OPENROUTER_MODEL } }),
+  gemini,
   fireflies = createFireflies(),
   firefliesKey = process.env.HANDA_FIREFLIES_ENCRYPTION_KEY,
   extractPlaybookText = extractPlaybook,
@@ -996,6 +1003,11 @@ export function createApp(store, {
   }
   const encryption = firefliesEncryption(firefliesKey);
   const write = fn => withDatabase(db => transaction(db, () => fn(db)), true);
+  if (gemini === undefined) gemini = createLlm({
+    gemini: { ...geminiOptions(), quota: createGeminiQuota(write) },
+    groq: { key: process.env.GROQ_API_KEY, model: process.env.GROQ_MODEL },
+    openRouter: { key: process.env.OPENROUTER_API_KEY, model: process.env.OPENROUTER_MODEL },
+  });
   const translations = contentTranslations(withDatabase, write, gemini?.translate);
   const cleanup = createCleanup({ write, fireflies, encryption });
   const runCleanup = () => void cleanup().catch(error => console.error('Falha interna: Fireflies cleanup:', error.code ?? error.name));
@@ -1051,7 +1063,7 @@ export function createApp(store, {
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
   const artistResearch = createArtistPlayerResearch({ read: withDatabase, write, adapters: verificationAdapters,
-    verifier: verification, lookupArtist: gemini?.lookupArtist });
+    verifier: verification, lookupArtist: gemini?.lookupArtist, wikidata: createWikidataArtist() });
   const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz, verification });
   const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
@@ -1068,6 +1080,13 @@ export function createApp(store, {
     void researchArtistAgents().catch(error => console.error('Falha interna: artist agent:', error.code ?? error.name))
       .then(() => verification.tick()).catch(error => console.error('Falha interna: verification:', error.code ?? error.name))
       .finally(() => { verifying = false; });
+  };
+  let retryingArtistResearch = false;
+  const retryArtistResearch = () => {
+    if (retryingArtistResearch) return;
+    retryingArtistResearch = true;
+    void artistResearch.retryDue().catch(error => console.error('Falha interna: artist research:', error.code ?? error.name))
+      .finally(() => { retryingArtistResearch = false; });
   };
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
@@ -1087,6 +1106,10 @@ export function createApp(store, {
   const discovery = createBdrDiscovery({ read: withDatabase, write, adapters: verificationAdapters, verification,
     currentWeights, enabledMarkets, evaluate: gemini ? evaluate : null });
   const runDiscovery = () => void discovery.tick().catch(error => console.error('Falha interna: discovery:', error.code ?? error.name));
+  const deferScore = (kind, id, error) => write(db => db.prepare(`INSERT INTO gemini_deferred_scores (kind, target, next_attempt)
+    VALUES (?, ?, ?) ON CONFLICT (kind, target) DO UPDATE SET next_attempt = excluded.next_attempt`)
+    .run(kind, String(id), error.nextAttempt));
+  const clearScoreDefer = (db, kind, id) => db.prepare('DELETE FROM gemini_deferred_scores WHERE kind = ? AND target = ?').run(kind, String(id));
   let bdrScoring = false, bdrRequested = false;
   function queueBdr() {
     if (!gemini) return;
@@ -1096,7 +1119,9 @@ export function createApp(store, {
     void (async () => {
       while (bdrRequested) {
         bdrRequested = false;
-        const rows = await withDatabase(db => db.prepare("SELECT id, payload, evaluation FROM bdr_candidates WHERE model IS NULL AND status = 'pending' ORDER BY created, id").all());
+        const rows = await withDatabase(db => db.prepare(`SELECT id, payload, evaluation FROM bdr_candidates
+          WHERE model IS NULL AND status = 'pending' AND NOT EXISTS (SELECT 1 FROM gemini_deferred_scores d
+          WHERE d.kind = 'bdr' AND d.target = bdr_candidates.id AND d.next_attempt > ?) ORDER BY created, id`).all(Date.now()));
         for (const row of rows) {
           try {
             const old = JSON.parse(row.evaluation);
@@ -1107,9 +1132,15 @@ export function createApp(store, {
             if (bdrExclusion(payload, evidence)) continue;
             const result = await evaluate(scoringSignal(payload), old.weights, instruction.instruction);
             const evaluation = JSON.stringify({ ...old, ...assessment(result) });
-            await withDatabase(db => transaction(db, () => db.prepare("UPDATE bdr_candidates SET evaluation = ?, model = ? WHERE id = ? AND status = 'pending' AND evaluation = ?")
-              .run(evaluation, result.model ?? gemini.model, row.id, row.evaluation)), true);
-          } catch (error) { console.error('Falha interna: BDR ICP:', error.code ?? error.name); }
+            await write(async db => {
+              await db.prepare("UPDATE bdr_candidates SET evaluation = ?, model = ? WHERE id = ? AND status = 'pending' AND evaluation = ?")
+                .run(evaluation, result.model ?? gemini.model, row.id, row.evaluation);
+              await clearScoreDefer(db, 'bdr', row.id);
+            });
+          } catch (error) {
+            if (error instanceof ProviderDeferred) await deferScore('bdr', row.id, error);
+            else console.error('Falha interna: BDR ICP:', error.code ?? error.name);
+          }
         }
       }
     })().catch(error => console.error('Falha interna: BDR queue:', error.code ?? error.name))
@@ -1128,6 +1159,8 @@ export function createApp(store, {
         activeScore = id;
         try {
           const data = await withDatabase(async db => {
+            if (await db.prepare("SELECT 1 FROM gemini_deferred_scores WHERE kind = 'lead' AND target = ? AND next_attempt > ?")
+              .get(String(id), Date.now())) return null;
             const lead = await db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
             return lead ? { signals: scoringSignal(viewLead(lead), undefined, (await getVerification(db, 'lead', id)).evidence),
               revision: lead.icp_pending_revision,
@@ -1142,9 +1175,13 @@ export function createApp(store, {
             WHERE id = ? AND icp_pending_revision IS NOT DISTINCT FROM ? RETURNING id`)
             .get(result.score, JSON.stringify(result.reasons), result.model ?? (data.signals.excludedArtist ? null : gemini.model), data.version, timestamp(),
                 JSON.stringify(result.evidence), icpFormulaVersion, id, data.revision);
-            if (updated) await purgeUnusedTranslations(db, freeTextReasons(previous?.icp_reasons));
+            if (updated) {
+              await clearScoreDefer(db, 'lead', id);
+              await purgeUnusedTranslations(db, freeTextReasons(previous?.icp_reasons));
+            }
           });
-        } catch {
+        } catch (error) {
+          if (error instanceof ProviderDeferred) await deferScore('lead', id, error);
           failedScores++;
         } finally { activeScore = null; }
       }
@@ -1288,7 +1325,7 @@ export function createApp(store, {
             throw new HttpError(401, 'Token do agente ausente ou inválido.');
           }
           if (path === '/api/agent/discovery') runDiscovery();
-          else { runVerification(); runSdr(); }
+          else { runVerification(); retryArtistResearch(); runSdr(); }
           return send(202, { queued: true });
         }
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
@@ -1303,7 +1340,11 @@ export function createApp(store, {
           if (contentType !== 'application/json') throw new HttpError(415, 'Envie os dados em formato JSON.');
           await body(req, 1024);
           const id = integer(Number(artistLookup[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
-          return send(200, await artistResearch.run(id, 'gemini_search'));
+          for (const source of ['youtube', 'musicbrainz', 'wikidata']) {
+            const result = await artistResearch.run(id, source);
+            if (result.status === 'error' || result.status === 'no_public_artist') return send(200, result);
+          }
+          return send(200, await artistResearch.run(id, 'gemini_search', { fallback: true }));
         }
         const backfill = method === 'POST' && path.match(/^\/api\/agent\/rights-backfill\/(preview|apply)$/);
         if (backfill) {
@@ -1517,6 +1558,20 @@ export function createApp(store, {
       .then(rows => queueScores(new Set(rows.map(row => row.id))))
       .catch(error => console.error('Falha interna: ICP formula upgrade:', error.code ?? error.name));
   });
+  if (gemini && verificationInterval > 0) {
+    const retryScores = async () => {
+      const due = await withDatabase(db => db.prepare(`SELECT d.kind, d.target FROM gemini_deferred_scores d WHERE d.next_attempt <= ?
+        AND ((d.kind = 'lead' AND EXISTS (SELECT 1 FROM leads l WHERE CAST(l.id AS TEXT) = d.target))
+          OR (d.kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates b WHERE b.id = d.target AND b.status = 'pending' AND b.model IS NULL)))`)
+        .all(Date.now()));
+      if (due.some(row => row.kind === 'bdr')) queueBdr();
+      queueScores(new Set(due.filter(row => row.kind === 'lead').map(row => Number(row.target))));
+    };
+    const retry = () => void retryScores().catch(error => console.error('Falha interna: ICP retry:', error.code ?? error.name));
+    let timer;
+    server.once('listening', () => { timer = setInterval(retry, verificationInterval); timer.unref(); retry(); });
+    server.once('close', () => clearInterval(timer));
+  }
   if (encryption) {
     let timer;
     server.once('listening', () => { timer = setInterval(runCleanup, 7000); timer.unref(); runCleanup(); });
@@ -1529,7 +1584,12 @@ export function createApp(store, {
   }
   if (verificationInterval > 0) {
     let timer;
-    server.once('listening', () => { timer = setInterval(runVerification, verificationInterval); timer.unref(); runVerification(); });
+    server.once('listening', () => {
+      timer = setInterval(() => { runVerification(); retryArtistResearch(); }, verificationInterval);
+      timer.unref();
+      runVerification();
+      retryArtistResearch();
+    });
     server.once('close', () => clearInterval(timer));
   }
   if (discoveryInterval > 0 && Object.values(verificationAdapters).some(adapter => adapter.available && adapter.discover)) {

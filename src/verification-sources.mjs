@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import pkg from '../package.json' with { type: 'json' };
 import { normalizeSearch } from './domain.mjs';
 import { isMajor } from './bdr-eligibility.mjs';
+import { retryAfter } from './gemini-client.mjs';
 
 export const verificationSources = {
   youtube: 9500, spotify: 1000, musicbrainz: 1500, lastfm: 500, bandsintown: 500, public_contacts: 40,
@@ -133,7 +134,12 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         mbLast = now();
       }
       const response = await request(url, { ...options, signal: AbortSignal.timeout(12000) });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!response.ok) {
+        const error = new Error('HTTP ' + response.status);
+        if (source === 'musicbrainz' && [429, 503].includes(response.status))
+          error.nextAttempt = now() + Math.max(300000, retryAfter(response, now()));
+        throw error;
+      }
       return response.json();
     };
     if (source !== 'musicbrainz') return run();
@@ -233,11 +239,17 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return { identity: winner.identity, metrics: winner.metrics };
       },
       async topicCredits(name, spend, youtube_url) {
-        const topics = [...new Set((await this.search(name, spend)).filter(({ name: title }) => topicSuffix.test(title) &&
-          normalized(title.replace(topicSuffix, '')) === normalized(name)).map(({ id }) => id))];
-        if (topics.length !== 1 || !/^UC[A-Za-z0-9_-]{22}$/.test(topics[0])) return [];
-        if (youtube_url && (await this.linked({ artist: name, youtube_url }, spend))?.id !== topics[0]) return [];
-        const result = await youtube('playlistItems', { part: 'snippet', playlistId: 'UU' + topics[0].slice(2), maxResults: 10 }, spend);
+        let result;
+        try {
+          const topics = [...new Set((await this.search(name, spend)).filter(({ name: title }) => topicSuffix.test(title) &&
+            normalized(title.replace(topicSuffix, '')) === normalized(name)).map(({ id }) => id))];
+          if (topics.length !== 1 || !/^UC[A-Za-z0-9_-]{22}$/.test(topics[0])) return [];
+          if (youtube_url && (await this.linked({ artist: name, youtube_url }, spend))?.id !== topics[0]) return [];
+          result = await youtube('playlistItems', { part: 'snippet', playlistId: 'UU' + topics[0].slice(2), maxResults: 10 }, spend);
+        } catch (error) {
+          if (error.message === 'HTTP 404') return [];
+          throw error;
+        }
         for (const { snippet } of result.items ?? []) {
           const description = snippet?.description;
           const id = snippet?.resourceId?.videoId;

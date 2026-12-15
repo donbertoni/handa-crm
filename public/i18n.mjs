@@ -244,6 +244,7 @@ const messages = {
   'Salvar correções de pesquisa': ['Guardar correcciones de investigación', 'Save research corrections'],
   'Pesquisar equipe e direitos': ['Investigar equipo y derechos', 'Research team and rights'],
   'Pesquisa indisponível.': ['Investigación no disponible.', 'Research unavailable.'],
+  'Pesquisa adiada. As fontes indisponíveis serão consultadas novamente.': ['Investigación aplazada. Se volverán a consultar las fuentes no disponibles.', 'Research deferred. Unavailable sources will be retried.'],
   'Nenhuma nova informação verificada.': ['No se verificó información nueva.', 'No new information verified.'],
   'Informe uma fonte pública HTTPS para cada dado.': ['Indica una fuente pública HTTPS para cada dato.', 'Provide a public HTTPS source for each item.'],
   'Erro na fonte': ['Error en la fuente', 'Source error'],

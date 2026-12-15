@@ -20,8 +20,11 @@ Render environment variables (configure only the providers you want to use):
 | `MUSICBRAINZ_USER_AGENT` | MusicBrainz application/version and operator contact, e.g. `HandaCRM/1.0 (ops@example.com)` |
 | `LASTFM_API_KEY` | Optional Last.fm listener count |
 | `BANDSINTOWN_APP_ID` | Optional upcoming U.S. shows; a proxy, not measured U.S. audience |
-| `GEMINI_API_KEY` | Primary ICP provider and required meeting-audit provider |
-| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Optional ICP fallback; choose a model that supports JSON responses |
+| `GEMINI_API_KEY`, `GEMINI_API_KEYS`, `GEMINI_API_KEY_2` | Primary key, optional comma-separated additional keys, then the optional legacy secondary key; duplicates are ignored |
+| `GEMINI_MODELS` | Comma-separated model chain (default: `gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash`) |
+| `GEMINI_REQUESTS_PER_MINUTE`, `GEMINI_REQUESTS_PER_DAY` | Persisted request caps per key/model, by UTC minute and day (defaults: 5 and 20) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Optional structured ICP fallback (default: `llama-3.3-70b-versatile`) |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Optional structured ICP fallback after Groq (default: `openrouter/free`); overrides must support JSON |
 | `HANDA_AGENT_TOKEN` | Shared secret for scheduler requests; also set as a GitHub Actions repository secret |
 
 Set the optional GitHub Actions repository variable `APP_URL` if targeting a
@@ -234,14 +237,32 @@ sugestão pendente específica. Para retomar só MusicBrainz, use `--musicbrainz
 Para pesquisar gravadoras, distribuidoras e editoras nos leads reais, rode
 `node scripts/research-artist-players.mjs --preview --primary` com `DATABASE_URL`
 e as credenciais das fontes. Após o backup, use `--apply --primary` para pesquisar
-créditos públicos no YouTube e relacionamentos no MusicBrainz, dentro da cota.
+créditos públicos no YouTube, relacionamentos no MusicBrainz e gravadora, editora
+e ocupação no Wikidata (com resolução de nomes pela Wikipedia quando necessário),
+dentro da cota. Playlist Topic ausente (404) é registrada
+sem resultados; MusicBrainz 429/503 adia o lead e o lote segue adiante.
 Créditos de uma gravação não provam contrato ativo. Admin/Gestor podem revisar os
 dados e cadastrar correções com fonte pública no detalhe do lead.
 
-Com `GEMINI_API_KEY`, rode `--preview --grounded` e depois `--apply --grounded`
-para pesquisar somente onde faltam gravadora ou função após a etapa do YouTube.
-Cada consulta de nome artístico e país é feita no máximo uma vez por lead; só
-campos com fonte da busca são armazenados. Essa etapa não dispara SDR.
+Com uma chave Gemini, rode `--preview --grounded` e depois `--apply --grounded`
+para pesquisar somente onde faltam gravadora ou função após a etapa primária.
+Resultados (inclusive sem dados) são cacheados por fonte e identidade; só campos
+com fonte pública são armazenados e correções manuais têm prioridade. As consultas
+ocorrem um lead por vez. Esta etapa não dispara SDR.
+
+Gemini tenta a cadeia de modelos para cada chave antes de rotacionar. Em caso de
+429/503, o cooldown por chave/modelo respeita `Retry-After` e `RetryInfo` (ou usa
+backoff limitado). Se nenhuma combinação estiver disponível, pesquisas e pontuações
+de fundo adiam o trabalho no banco para o próximo horário elegível. O verificador
+retoma pesquisas vencidas uma por vez; o lote também pode ser retomado preservando
+os resultados já concluídos. Chaves que compartilham o mesmo projeto Gemini ainda
+compartilham a cota do provedor.
+
+Groq e OpenRouter recebem apenas sinais estruturados de ICP ou resultados agregados
+para ajuste de pesos, sem contatos ou instruções livres da equipe. Chaves ausentes
+desabilitam o respectivo provedor. Pesquisa com Google Search, tradução, auditoria
+de reuniões e rascunhos de SDR não migram para esses provedores. A aprovação de SDR
+continua obrigatória; nenhum envio é automático.
 
 Nomes artísticos explicitamente importados de uma planilha são registrados com a grafia da fonte. Para os dois lotes legados, use o backup SQLite privado feito logo após a importação, antes de qualquer edição:
 

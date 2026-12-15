@@ -28,9 +28,10 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
   const spend = (source, units) => verification.spendDiscovery(source, units, source === 'youtube' && units > youtubeDetailUnits ? youtubeDetailUnits : 0);
   const clearPending = (db, candidate) => db.prepare('DELETE FROM bdr_discovery_pending WHERE country = ? AND identity = ?')
     .run(candidate.country, leadIdentity(candidate).name);
-  const defer = (candidate, evidence) => write(db => db.prepare(`INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created)
-    VALUES (?, ?, ?, ?, ?) ON CONFLICT (country, identity) DO UPDATE SET payload = excluded.payload, evidence = excluded.evidence`)
-    .run(candidate.country, leadIdentity(candidate).name, JSON.stringify(candidate), JSON.stringify(evidence), iso(now())));
+  const defer = (candidate, evidence, nextAttempt) => write(db => db.prepare(`INSERT INTO bdr_discovery_pending (country, identity, payload, evidence, created, next_attempt)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (country, identity) DO UPDATE SET payload = excluded.payload,
+    evidence = excluded.evidence, next_attempt = excluded.next_attempt`)
+    .run(candidate.country, leadIdentity(candidate).name, JSON.stringify(candidate), JSON.stringify(evidence), iso(now()), nextAttempt ?? null));
 
   async function publicProfiles(draft, profiles, sources, counts) {
     const channels = profiles.filter(row => row.source === 'youtube');
@@ -196,9 +197,10 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
   async function studyMarket(run, sources, { counts, profiles }, retryPending, ranked) {
     const identities = await read(bdrIdentities);
     const weights = await read(currentWeights);
-    const pending = await read(db => db.prepare('SELECT identity, payload, evidence FROM bdr_discovery_pending WHERE country = ? ORDER BY created, identity')
+    const pending = await read(db => db.prepare('SELECT identity, payload, evidence, next_attempt FROM bdr_discovery_pending WHERE country = ? ORDER BY created, identity')
       .all(run.country));
     for (const row of retryPending ? pending : []) {
+      if (Number(row.next_attempt) > now()) continue;
       const candidate = JSON.parse(row.payload);
       const evidence = JSON.parse(row.evidence);
       if (bdrExclusion(candidate, evidence)) {
@@ -253,12 +255,13 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       return total < await dailyCap(db);
     });
     if (!cap) return;
-    let explanation;
+    let explanation, nextAttempt;
     if (evaluate) {
       try {
         const instruction = await read(db => latestInstruction(db, 'icp'));
         explanation = await evaluate(signals, weights.weights, instruction.instruction);
       } catch (error) {
+        nextAttempt = error.nextAttempt;
         counts.issues++;
         const status = error?.message?.match(/^(?:Gemini|OpenRouter) HTTP \d{3}$/)?.[0];
         console.warn('Discovery ICP explanation unavailable:', status ?? 'evaluation failed');
@@ -266,7 +269,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     }
     const status = explanation?.model && explanation.reasons?.length
       ? await promote(run, candidate, evidence, weights, explanation) : 'explanation_pending';
-    if (status === 'explanation_pending') await defer(candidate, evidence);
+    if (status === 'explanation_pending') await defer(candidate, evidence, nextAttempt);
     else if (status === 'duplicate' || status === 'below_threshold') await write(db => clearPending(db, candidate));
     if (Object.hasOwn(counts, status)) counts[status]++;
     return status;
@@ -280,10 +283,11 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const day = iso(start).slice(0, 10);
       const expiry = iso(start - 7200000);
       const retryBefore = iso(start - retryBackoffMs);
-      const { enabled, sources, existing, pending, cap, stale } = await read(async db => ({
+      const { enabled, sources, existing, pending, quotaDue, cap, stale } = await read(async db => ({
         enabled: await enabledMarkets(db), sources: await verification.activeSources(db), cap: await dailyCap(db),
         existing: await db.prepare('SELECT country, status, finished, retry_count, queued FROM bdr_discovery_runs WHERE day = ?').all(day),
-        pending: await db.prepare('SELECT DISTINCT country FROM bdr_discovery_pending').all(),
+        pending: await db.prepare('SELECT DISTINCT country FROM bdr_discovery_pending WHERE next_attempt IS NULL OR next_attempt <= ?').all(start),
+        quotaDue: await db.prepare('SELECT DISTINCT country FROM bdr_discovery_pending WHERE next_attempt <= ?').all(start),
         stale: await db.prepare("SELECT 1 FROM bdr_discovery_runs WHERE status = 'running' AND started <= ? LIMIT 1").get(expiry),
       }));
       if (stale) {
@@ -293,6 +297,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       if (!cap) return false;
       const canSearch = sources.some(source => adapters[source].discover || adapters[source].discoverPublishers);
       const pendingMarkets = new Set(pending.map(row => row.country));
+      const quotaMarkets = new Set(quotaDue.map(row => row.country));
       const byCountry = new Map(existing.map(row => [row.country, row]));
       const hasRoom = existing.reduce((total, row) => total + row.queued, 0) < cap;
       const offset = enabled.length ? Math.floor(start / dayMs) % enabled.length : 0;
@@ -300,6 +305,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         const row = byCountry.get(country);
         if (!canSearch && !pendingMarkets.has(country)) return false;
         if (!row) return true;
+        if (hasRoom && quotaMarkets.has(country) && ['completed', 'error', 'deferred'].includes(row.status)) return true;
         if (row.status === 'deferred') return canSearch;
         return hasRoom && row.status === 'error' && row.retry_count < maxRoundRetries && row.finished && row.finished <= retryBefore;
       });
@@ -310,8 +316,13 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         const runs = [];
         for (const country of ordered) {
           const id = randomUUID();
+          const quotaRetry = quotaMarkets.has(country) && Boolean(byCountry.get(country));
           const retry = byCountry.get(country)?.status === 'error';
-          const claimed = retry ? await db.prepare(`UPDATE bdr_discovery_runs SET status = 'running', started = ?
+          const claimed = quotaRetry ? await db.prepare(`UPDATE bdr_discovery_runs SET status = 'running', started = ?
+            WHERE day = ? AND country = ? AND status IN ('completed', 'error', 'deferred')
+              AND (SELECT COALESCE(SUM(queued), 0) FROM bdr_discovery_runs WHERE day = ?) <
+                COALESCE((SELECT daily_cap FROM bdr_discovery_config WHERE id = 1), ?) RETURNING *`)
+            .get(iso(now()), day, country, day, maxDiscoveryCap) : retry ? await db.prepare(`UPDATE bdr_discovery_runs SET status = 'running', started = ?
             WHERE day = ? AND country = ? AND status = 'error' AND retry_count < ? AND finished <= ?
               AND (SELECT COALESCE(SUM(queued), 0) FROM bdr_discovery_runs WHERE day = ?) <
                 COALESCE((SELECT daily_cap FROM bdr_discovery_config WHERE id = 1), ?)
@@ -319,13 +330,13 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
             await db.prepare(`INSERT INTO bdr_discovery_runs (id, day, country, started, status)
             VALUES (?, ?, ?, ?, 'running') ON CONFLICT (day, country) DO UPDATE SET status = 'running', started = excluded.started
             WHERE bdr_discovery_runs.status = 'deferred' RETURNING *`).get(id, day, country, iso(now()));
-          if (claimed) runs.push({ ...claimed, resumed: claimed.id !== id, retry });
+          if (claimed) runs.push({ ...claimed, resumed: claimed.id !== id, retry: retry && !quotaRetry, quotaRetry });
         }
         return runs;
       });
       const searches = [];
       for (const run of batch) {
-        const retryPending = run.retry && pendingMarkets.has(run.country);
+        const retryPending = (run.retry || run.quotaRetry) && pendingMarkets.has(run.country);
         const result = iso(now()).slice(0, 10) !== day ? null : retryPending
           ? { counts: { ...emptyCounts(), found: run.found }, profiles: [], attempted: true, status: 'completed' }
           : await searchMarket(run, sources, leads);
@@ -343,7 +354,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         if (run.resumed) {
           for (const key of ['duplicate', 'below_threshold', 'explanation_pending', 'issues']) counts[key] += run[key];
         }
-        try { await studyMarket(run, sources, result, !run.resumed || run.retry, ranked); }
+        try { await studyMarket(run, sources, result, !run.resumed || run.retry || run.quotaRetry, ranked); }
         catch (error) {
           console.error('Falha interna: discovery market:', error.code ?? error.name);
           counts.issues++;

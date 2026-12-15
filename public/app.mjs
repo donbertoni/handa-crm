@@ -2236,6 +2236,8 @@ document.addEventListener('submit', async event => {
       await showDetail(id);
       if (status === 'cached' || status === 'not_found' || status === 'no_public_artist')
         toast(t("Nenhuma nova informação verificada."));
+      if (status === 'deferred' || status === 'waiting_for_primary')
+        toast(t("Pesquisa adiada. As fontes indisponíveis serão consultadas novamente."));
       return;
     }
     await refresh();

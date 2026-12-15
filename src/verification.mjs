@@ -22,6 +22,13 @@ const readUnverifiedLead = (db, id) => db.prepare(`SELECT leads.*, ${discoveryPa
 export const backfillRightsOptions = { publicOnly: true };
 
 export const verificationSchema = `
+CREATE TABLE IF NOT EXISTS gemini_quota (
+  bucket TEXT PRIMARY KEY, state TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gemini_deferred_scores (
+  kind TEXT NOT NULL, target TEXT NOT NULL, next_attempt BIGINT NOT NULL,
+  PRIMARY KEY (kind, target)
+);
 CREATE TABLE IF NOT EXISTS agent_sources (
   source TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, budget INTEGER NOT NULL,
   day TEXT, used INTEGER NOT NULL DEFAULT 0
@@ -74,6 +81,8 @@ export const verificationQuotaColumns = [
   ['bdr_chats', 'quota_used', 'INTEGER NOT NULL DEFAULT 0'],
   ['bdr_discovery_runs', 'explanation_pending', 'INTEGER NOT NULL DEFAULT 0'],
   ['bdr_discovery_runs', 'retry_count', 'INTEGER NOT NULL DEFAULT 0'],
+  ['artist_research_runs', 'next_attempt', 'BIGINT'],
+  ['bdr_discovery_pending', 'next_attempt', 'BIGINT'],
 ];
 
 const iso = ms => new Date(ms).toISOString();
