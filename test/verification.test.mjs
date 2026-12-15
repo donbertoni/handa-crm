@@ -11,6 +11,7 @@ import { previewRights } from '../scripts/backfill-musicbrainz-rights.mjs';
 import { originalImportedArtists, restoreImportedArtists } from '../scripts/backfill-imported-artists.mjs';
 import { reverifyLeads } from '../scripts/reverify-leads.mjs';
 import { researchPlayers } from '../scripts/research-artist-players.mjs';
+import { createWikidataArtist } from '../src/wikidata-artist.mjs';
 import { createApp } from '../server.mjs';
 import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from '../src/artist-players.mjs';
 import { hashPassword } from '../src/auth.mjs';
@@ -538,6 +539,92 @@ test('artist player research records a MusicBrainz profile 404 and continues wit
   assert.equal((await getVerification(db, 'lead', id)).evidence.find(row => row.field === 'artist_player_label')?.value, 'Mainstreet Records');
 });
 
+test('player batch records a missing Topic playlist and resumes only the MusicBrainz lead deferred by 503', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  let clock = Date.UTC(2026, 1, 1);
+  const first = '5b11f4ce-a62d-471e-81fc-a69a8278c7da', second = '46f0f4cd-8aab-4b33-b698-f459faf64190';
+  const insert = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES (?, ?, '', '', 'BR', '', '', '', ?, '', 1, '', 'prospecting')`);
+  for (const [i, id] of [first, second].entries()) insert.run('Artist ' + i, 'Artist ' + i, 'https://musicbrainz.org/artist/' + id);
+  const calls = [];
+  const adapters = createVerificationSources({ env: { MUSICBRAINZ_USER_AGENT: 'fixture', YOUTUBE_API_KEY: 'fixture' },
+    now: () => clock, wait: async () => {}, request: async input => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/search')) return Response.json({ items: [{ id: { channelId: 'UC' + 'a'.repeat(22) },
+        snippet: { title: url.searchParams.get('q') + ' - Topic' } }] });
+      if (url.pathname.endsWith('/playlistItems')) {
+        calls.push('topic');
+        return calls.filter(call => call === 'topic').length === 1 ? new Response(null, { status: 404 }) : Response.json({ items: [{
+          snippet: { resourceId: { videoId: 'abcdefghijk' }, description: '℗ 2026 Independent Records' },
+        }] });
+      }
+      const id = url.pathname.split('/').at(-1);
+      calls.push(id);
+      if (id === first && calls.filter(call => call === first).length === 1)
+        return new Response(null, { status: 503, headers: { 'Retry-After': '600' } });
+      return Response.json({ relations: [{ type: 'recording contract', label: { name: 'Mainstreet Records' } }] });
+    } });
+  const read = fn => fn(db), write = fn => fn(db);
+  const verifier = createVerification({ read, write, adapters });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, now: () => clock });
+  const options = { read, research, sources: ['youtube', 'musicbrainz'], apply: true, wait: async () => {} };
+  const batch = await researchPlayers(options);
+  assert.deepEqual(batch.results.youtube.outcomes, { not_found: 1, found: 1 });
+  assert.deepEqual(batch.results.musicbrainz.outcomes, { deferred: 1, found: 1 });
+  assert.deepEqual((await researchPlayers(options)).results.musicbrainz.plan, { deferred: 1, cached: 1 });
+  assert.equal(await research.retryDue(), undefined);
+  clock += 600000;
+  assert.equal((await research.retryDue()).status, 'found');
+  assert.deepEqual(calls, ['topic', 'topic', first, second, first]);
+});
+
+test('Wikidata uses exact market-matched artist identity and caches cited role, label and publisher', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
+    rep, notes, stage) VALUES ('Private Name', 'Example Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
+  const claim = id => [{ mainsnak: { datavalue: { value: { id } } } }];
+  let calls = 0;
+  const wikidata = createWikidataArtist({ request: async input => {
+    calls++;
+    const params = new URL(input).searchParams;
+    if (params.get('action') === 'wbsearchentities') {
+      if (params.get('search') === 'Example Alias') return Response.json({ search: [] });
+      assert.equal(params.get('search'), 'Example Artist');
+      return Response.json({ search: ['Q1', 'Q2'].map(id => ({ id, label: 'Example Artist' })) });
+    }
+    if (params.get('action') === 'query') {
+      assert.equal(new URL(input).hostname, 'pt.wikipedia.org');
+      assert.equal(params.get('titles'), 'Example Alias');
+      return Response.json({ query: { pages: { 1: { pageprops: { wikibase_item: 'Q1' } } } } });
+    }
+    if (params.get('props') === 'claims') return Response.json({ entities: {
+      Q1: { id: 'Q1', claims: { P27: claim('Q155'), P106: claim('Q183945'), P264: claim('Q3'), P123: claim('Q4') } },
+      Q2: { id: 'Q2', claims: { P27: claim('Q96'), P106: claim('Q183945'), P264: claim('Q5') } },
+    } });
+    assert.equal(params.get('ids'), 'Q3|Q4');
+    return Response.json({ entities: {
+      Q3: { labels: { pt: { value: 'Mainstreet Records' } } }, Q4: { labels: { en: { value: 'Fixture Publishing' } } },
+    } });
+  } });
+  const read = fn => fn(db), write = fn => fn(db), adapters = {};
+  const verifier = createVerification({ read, write, adapters, currentWeights: async () => ({ version: 0, weights: initialWeights }) });
+  const research = createArtistPlayerResearch({ read, write, adapters, verifier, wikidata,
+    lookupArtist: () => assert.fail('complete public evidence must not call Gemini') });
+  assert.equal((await research.run(id, 'wikidata')).status, 'found');
+  assert.equal((await research.run(id, 'wikidata')).status, 'cached');
+  assert.equal((await research.run(id, 'gemini_search', { fallback: true })).status, 'not_needed');
+  const selected = artistPlayers(db.prepare('SELECT * FROM leads WHERE id = ?').get(id), (await getVerification(db, 'lead', id)).evidence);
+  assert.equal(selected.role.value, 'producer');
+  assert.equal(selected.label.value, 'Mainstreet Records');
+  assert.equal(selected.publisher.value, 'Fixture Publishing');
+  assert.equal(selected.label.url, 'https://www.wikidata.org/wiki/Q1');
+  assert.equal(calls, 3);
+  assert.equal((await wikidata('Example Alias', 'BR')).find(item => item.field === 'artist_player_label').value, 'Mainstreet Records');
+  assert.equal(calls, 7);
+});
+
 test('reverting an artist rename restores researched player evidence without another model call', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
@@ -933,7 +1020,7 @@ test('only ICP falls back from Gemini to the configured OpenRouter model', async
       return Response.json({ choices: [{ message: { content: '{"score":90,"reasons":["streaming"]}' } }] });
     } } });
   assert.deepEqual(await llm.score(signals, initialWeights), { score: 90, reasons: ['streaming'], model: 'test/hermes' });
-  await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini HTTP 403/);
+  await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Gemini quota cooldown/);
 });
 
 test('scheduler authorization, source controls, Partner chat isolation and evidence handoff', async t => {

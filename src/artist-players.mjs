@@ -20,7 +20,7 @@ const publicSource = value => {
 
 export function artistPlayers(lead, evidence) {
   const fields = Object.fromEntries(artistPlayerFields.map(key => {
-    const row = ['manual_artist', 'musicbrainz', 'youtube', 'gemini_search'].map(source =>
+    const row = ['manual_artist', 'musicbrainz', 'youtube', 'wikidata', 'gemini_search'].map(source =>
       evidence.find(item => item.field === playerField(key) && item.source === source)).find(item => item?.value);
     return [key, row ? { value: row.value, url: row.url, source: row.source } : null];
   }));
@@ -50,7 +50,7 @@ export async function saveArtistPlayers(db, lead, input, at) {
 
 export async function detachArtistPlayerEvidence(db, id, source = null) {
   await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
-    AND source IN ('youtube', 'musicbrainz', 'gemini_search')
+    AND source IN ('youtube', 'musicbrainz', 'wikidata', 'gemini_search')
     AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))
     ${source ? 'AND source = ?' : ''}`).run(String(id), ...(source ? [source] : []));
   await db.prepare(`UPDATE artist_research_runs SET applied = 0 WHERE lead = ? AND applied = 1
@@ -74,7 +74,7 @@ export function groundedArtistPlayers(candidate) {
   });
 }
 
-export function createArtistPlayerResearch({ read, write, adapters, verifier, lookupArtist }) {
+export function createArtistPlayerResearch({ read, write, adapters, verifier, lookupArtist, wikidata, now = Date.now }) {
   const spend = (source, units) => verifier.spend(source, units);
   const getLead = (db, id) => db.prepare("SELECT * FROM leads WHERE id = ? AND is_demo = 0 AND segment = 'b2c'").get(id);
   const sources = {
@@ -82,19 +82,27 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
       ((lead, identity) => adapters.youtube.topicCredits(identity.artist, spend, lead.youtube_url)),
     musicbrainz: adapters.musicbrainz?.available && adapters.musicbrainz.artistLabelCredits &&
       (lead => adapters.musicbrainz.artistLabelCredits(lead, spend)),
+    wikidata: wikidata && ((lead, identity) => wikidata(identity.artist, identity.country)),
     gemini_search: lookupArtist && (async (lead, identity) => groundedArtistPlayers(await lookupArtist(identity.artist, identity.country))),
   };
   const plan = async (db, lead, source, fallback) => {
     const identity = identityOf(lead);
     if (!identity) return 'no_public_artist';
     const key = queryKey(identity, source, lead);
-    const cached = await db.prepare('SELECT status, items, applied FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?')
+    const cached = await db.prepare('SELECT status, items, applied, next_attempt FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?')
       .get(lead.id, key, source);
-    if (cached) return cached.status === 'found' && !cached.applied ? { key, items: JSON.parse(cached.items) } : 'cached';
+    if (cached?.status === 'found' && !cached.applied) return { key, items: JSON.parse(cached.items) };
+    const legacyFailure = source === 'gemini_search' && cached?.status === 'error';
+    if (cached && !legacyFailure && !['deferred', 'running'].includes(cached.status)) return 'cached';
     if (!sources[source]) return 'disabled';
+    if (cached && !legacyFailure && (cached.next_attempt == null || Number(cached.next_attempt) > now()))
+      return cached.status === 'running' ? 'cached' : 'deferred';
     if (source === 'gemini_search' && fallback) {
-      if (sources.youtube && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
-        AND source = 'youtube' AND status IN ('found', 'not_found')`).get(lead.id, queryKey(identity, 'youtube', lead))) return 'waiting_for_primary';
+      for (const primary of ['youtube', 'musicbrainz', 'wikidata']) {
+        if (sources[primary] && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
+          AND source = ? AND status IN ('found', 'not_found', 'deferred')`).get(lead.id, queryKey(identity, primary, lead), primary))
+          return 'waiting_for_primary';
+      }
       const players = artistPlayers(lead, (await getVerification(db, 'lead', lead.id)).evidence);
       if (players.label && (players.role || players.producer)) return 'not_needed';
     }
@@ -106,6 +114,17 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
     if (items.some(item => /^artist_(?:major_|player_role)/.test(item.field))) await verifier.rescoreArtistPlayers(db, id);
   };
   return {
+    async retryDue() {
+      const due = await read(db => db.prepare(`SELECT r.lead, r.source, r.query_key, l.artist, l.country, l.segment,
+        l.links, l.enrichment_sources, l.youtube_url FROM artist_research_runs r JOIN leads l ON l.id = r.lead
+        WHERE l.is_demo = 0 AND r.status IN ('deferred', 'running') AND r.next_attempt <= ? ORDER BY r.next_attempt`).all(now()));
+      const next = due.find(row => sources[row.source] && identityOf(row) && queryKey(identityOf(row), row.source, row) === row.query_key);
+      if (!next) return;
+      const result = await this.run(next.lead, next.source, { fallback: next.source === 'gemini_search' });
+      if (result.status === 'not_needed') await write(db => db.prepare(`DELETE FROM artist_research_runs WHERE lead = ? AND source = ?
+        AND query_key = ? AND status IN ('deferred', 'running') AND next_attempt <= ?`).run(next.lead, next.source, next.query_key, now()));
+      return result;
+    },
     async preview(db, lead, source, fallback) {
       const next = await plan(db, lead, source, fallback);
       return typeof next === 'string' ? next : 'ready';
@@ -120,31 +139,40 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
           await attach(db, id, source, next.key, next.items);
           return 'restored';
         }
-        const inserted = await db.prepare(`INSERT INTO artist_research_runs (lead, query_key, source, status)
-          VALUES (?, ?, ?, 'running') ON CONFLICT DO NOTHING RETURNING lead`).get(id, next.key, source);
-        return inserted ? { ...next, lead } : 'cached';
+        const lease = now() + 15 * 60000;
+        const inserted = await db.prepare(`INSERT INTO artist_research_runs (lead, query_key, source, status, next_attempt)
+          VALUES (?, ?, ?, 'running', ?) ON CONFLICT (lead, query_key, source) DO UPDATE SET status = 'running', next_attempt = excluded.next_attempt
+          WHERE (artist_research_runs.status IN ('deferred', 'running') AND artist_research_runs.next_attempt <= ?)
+            OR (artist_research_runs.source = 'gemini_search' AND artist_research_runs.status = 'error') RETURNING lead`)
+          .get(id, next.key, source, lease, now());
+        return inserted ? { ...next, lead, lease } : 'cached';
       });
       if (typeof claim === 'string') return { status: claim };
-      let items, error;
+      let items, error, nextAttempt, attempted = true;
       try { items = await sources[source](claim.lead, claim.identity); }
       catch (failure) {
         error = /^(?:budget|(?:Gemini )?HTTP \d{3})$/.test(failure.message) ? failure.message : 'provider';
+        nextAttempt = failure.nextAttempt;
+        attempted = failure.attempted ?? true;
       }
       const status = await write(async db => {
-        if (error && source !== 'gemini_search') {
-          await db.prepare('DELETE FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?').run(id, claim.key, source);
+        if (error && !nextAttempt && source !== 'gemini_search') {
+          await db.prepare('DELETE FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ? AND next_attempt = ?')
+            .run(id, claim.key, source, claim.lease);
           return 'error';
         }
-        const outcome = error ? 'error' : items.length ? 'found' : 'not_found';
-        await db.prepare('UPDATE artist_research_runs SET status = ?, items = ? WHERE lead = ? AND query_key = ? AND source = ?')
-          .run(outcome, items?.length ? JSON.stringify(items) : null, id, claim.key, source);
+        const outcome = nextAttempt ? 'deferred' : error ? 'failed' : items.length ? 'found' : 'not_found';
+        const saved = await db.prepare(`UPDATE artist_research_runs SET status = ?, items = ?, next_attempt = ?
+          WHERE lead = ? AND query_key = ? AND source = ? AND next_attempt = ? RETURNING lead`)
+          .get(outcome, items?.length ? JSON.stringify(items) : null, nextAttempt ?? null, id, claim.key, source, claim.lease);
+        if (!saved) return 'changed';
         const current = await getLead(db, id);
         const identity = current && identityOf(current);
         if (!identity || queryKey(identity, source, current) !== claim.key) return 'changed';
         if (items?.length) await attach(db, id, source, claim.key, items);
-        return outcome;
+        return outcome === 'failed' ? 'error' : outcome;
       });
-      return { status, ...(error && { error }), ...(source === 'gemini_search' && { calledGemini: true }) };
+      return { status, ...(error && { error }), ...(nextAttempt && { nextAttempt }), ...(source === 'gemini_search' && attempted && { calledGemini: true }) };
     },
   };
 }

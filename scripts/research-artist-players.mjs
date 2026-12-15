@@ -2,6 +2,8 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createArtistPlayerResearch } from '../src/artist-players.mjs';
 import { createGemini, initialWeights, normalizeIcpWeights } from '../src/icp.mjs';
+import { createGeminiQuota, geminiOptions } from '../src/gemini-client.mjs';
+import { createWikidataArtist } from '../src/wikidata-artist.mjs';
 import { openPostgres } from '../src/postgres.mjs';
 import { createVerification } from '../src/verification.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
@@ -25,7 +27,7 @@ export async function researchPlayers({ read, research, sources, apply, wait = d
       const { status, error, calledGemini } = await research.run(id, source, { fallback });
       result.outcomes[status] = (result.outcomes[status] ?? 0) + 1;
       if (calledGemini) result.geminiCalls = (result.geminiCalls ?? 0) + 1;
-      if (error) { result.stopped = error; break; }
+      if (error && status !== 'deferred') { result.stopped = error; break; }
       await wait(fallback ? 8000 : 1100);
     }
   }
@@ -48,8 +50,8 @@ async function main() {
     };
     const verifier = createVerification({ read, write, adapters, currentWeights });
     const research = createArtistPlayerResearch({ read, write, adapters, verifier,
-      lookupArtist: createGemini({ key: process.env.GEMINI_API_KEY })?.lookupArtist });
-    const sources = phase === '--primary' ? ['youtube', 'musicbrainz'] : ['gemini_search'];
+      wikidata: createWikidataArtist(), lookupArtist: createGemini({ ...geminiOptions(), quota: createGeminiQuota(write) })?.lookupArtist });
+    const sources = phase === '--primary' ? ['youtube', 'musicbrainz', 'wikidata'] : ['gemini_search'];
     const quotas = (await verifier.settings()).sources.filter(row => sources.includes(row.source));
     const result = await researchPlayers({ read, research, sources, apply });
     console.log(JSON.stringify({ mode, ...result, quotas }, null, 2));
