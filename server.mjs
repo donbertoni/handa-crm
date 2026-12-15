@@ -801,8 +801,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           await saveLeadVerificationOwners(db, id, owners);
         }
         let artistScoreChanged = false;
-        if ((old.artist || old.name) !== (savedSignals.artist || savedSignals.name) ||
-            artistProfileChanged || old.youtube_url !== savedSignals.youtube_url || old.segment !== savedSignals.segment) {
+        if ((old.artist ?? '').trim() !== (savedSignals.artist ?? '').trim() || artistProfileChanged) {
           const { evidence } = await getVerification(db, 'lead', id);
           await detachArtistPlayerEvidence(db, id);
           const remaining = (await getVerification(db, 'lead', id)).evidence;

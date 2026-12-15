@@ -458,7 +458,7 @@ test('YouTube gaps mode checks only unresolved artist leads and the requested BD
   assert.deepEqual(Object.keys(result.providers), ['youtube']);
 });
 
-test('renaming a lead removes the manual major-label veto and updates its stored score without a model', async t => {
+test('lead profile edits preserve staff corrections and only artist identity changes detach automatic evidence', async t => {
   const db = openDb(':memory:', { demo: false });
   const password = 'local test password';
   db.prepare("UPDATE users SET email = 'admin@example.test', password_hash = ?, active = 1, must_change = 0 WHERE id = 1")
@@ -479,15 +479,26 @@ test('renaming a lead removes the manual major-label veto and updates its stored
     return response;
   };
   cookie = (await request('login', 'POST', { email: 'admin@example.test', password })).headers.get('set-cookie').split(';')[0];
-  await request(`leads/${id}/artist-players`, 'PATCH', { label: 'Sony Music', label_url: 'https://example.com/current-deal' });
+  await request(`leads/${id}/artist-players`, 'PATCH', { label: 'Sony Music', label_url: 'https://example.com/current-deal',
+    distributor: 'ONErpm', distributor_url: 'https://example.com/distributor' });
   const score = () => db.prepare('SELECT icp_score, icp_reasons FROM leads WHERE id = ?').get(id);
   assert.equal(score().icp_score, 0);
   await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
     source: 'musicbrainz', url: profile, method: 'measured' }], new Date().toISOString());
-  await request(`leads/${id}`, 'PATCH', { country: 'MX' });
-  assert.ok((await getVerification(db, 'lead', id)).evidence.some(row => row.field === 'artist_major_label'));
+  for (const edit of [{ country: 'MX' }, { youtube_url: 'https://www.youtube.com/@artist' },
+    { links: 'https://musicbrainz.org/artist/46f0f4cd-8aab-4b33-b698-f459faf64190' }, { artist: 'Renamed Artist' }]) {
+    await request(`leads/${id}`, 'PATCH', edit);
+    const { evidence } = await getVerification(db, 'lead', id);
+    assert.equal(evidence.some(row => row.field === 'artist_major_label'), !edit.links && !edit.artist);
+    assert.equal(evidence.find(row => row.field === 'artist_player_label' && row.source === 'manual_artist')?.value, 'Sony Music');
+  }
   assert.ok(JSON.parse(score().icp_reasons).includes('out_of_icp'));
-  await request(`leads/${id}`, 'PATCH', { artist: 'Renamed Artist' });
+  await request(`leads/${id}/artist-players`, 'PATCH', { label: '' });
+  await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
+    source: 'musicbrainz', url: profile, method: 'measured' }], new Date().toISOString());
+  await request(`leads/${id}/artist-players`, 'PATCH', { distributor: 'ONErpm', distributor_url: 'https://example.com/distributor' });
+  assert.equal(score().icp_score, 0);
+  await request(`leads/${id}`, 'PATCH', { artist: 'Another Artist' });
   assert.ok(score().icp_score > 0);
   assert.ok(!JSON.parse(score().icp_reasons).includes('out_of_icp'));
   assert.ok(!(await getVerification(db, 'lead', id)).evidence.some(row => row.field === 'artist_player_label'));

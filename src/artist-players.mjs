@@ -50,6 +50,7 @@ export async function saveArtistPlayers(db, lead, input, at) {
 
 export async function detachArtistPlayerEvidence(db, id) {
   await db.prepare(`DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ?
+    AND source IN ('youtube', 'musicbrainz', 'gemini_search')
     AND (field LIKE 'artist_player_%' OR field IN ('artist_major_label', 'artist_major_publisher'))`).run(String(id));
   await db.prepare('UPDATE artist_research_runs SET applied = 0 WHERE lead = ? AND applied = 1').run(id);
 }
