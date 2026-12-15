@@ -804,9 +804,15 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         }
         let artistScoreChanged = false;
         const artistChanged = (old.artist ?? '').trim() !== (savedSignals.artist ?? '').trim() || artistProfileChanged;
-        if (artistChanged || (old.youtube_url || null) !== (savedSignals.youtube_url || null)) {
+        const youtubeChanged = (old.youtube_url || null) !== (savedSignals.youtube_url || null);
+        const artistCountryChanged = marketCode(old.country) !== marketCode(savedSignals.country);
+        if (artistChanged || youtubeChanged || artistCountryChanged) {
           const { evidence } = await getVerification(db, 'lead', id);
-          await detachArtistPlayerEvidence(db, id, artistChanged ? null : 'youtube');
+          if (artistChanged) await detachArtistPlayerEvidence(db, id);
+          else {
+            if (youtubeChanged) await detachArtistPlayerEvidence(db, id, 'youtube');
+            if (artistCountryChanged) await detachArtistPlayerEvidence(db, id, 'wikidata');
+          }
           const remaining = (await getVerification(db, 'lead', id)).evidence;
           artistScoreChanged = JSON.stringify(scoringSignal(savedSignals, undefined, evidence)) !==
             JSON.stringify(scoringSignal(savedSignals, undefined, remaining));

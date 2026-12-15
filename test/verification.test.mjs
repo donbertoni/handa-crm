@@ -489,11 +489,15 @@ test('lead profile edits preserve staff corrections and only artist identity cha
   assert.equal(score().icp_score, 0);
   await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
     source: 'musicbrainz', url: profile, method: 'measured' }, { field: 'artist_player_label', value: 'Namesake Records',
-    source: 'youtube', url: 'https://www.youtube.com/watch?v=abcdefghijk', method: 'listed' }], new Date().toISOString());
+    source: 'youtube', url: 'https://www.youtube.com/watch?v=abcdefghijk', method: 'listed' },
+    { field: 'artist_player_role', value: 'producer', source: 'wikidata', url: 'https://www.wikidata.org/wiki/Q1', method: 'listed' }],
+    new Date().toISOString());
+  assert.equal((await getVerification(db, 'lead', id)).evidence.some(row => row.source === 'wikidata'), true);
   for (const edit of [{ country: 'MX' }, { youtube_url: 'https://www.youtube.com/@artist' },
     { links: 'https://musicbrainz.org/artist/46f0f4cd-8aab-4b33-b698-f459faf64190' }, { artist: 'Renamed Artist' }]) {
     await request(`leads/${id}`, 'PATCH', edit);
     const { evidence } = await getVerification(db, 'lead', id);
+    assert.equal(evidence.some(row => row.source === 'wikidata'), false);
     assert.equal(evidence.some(row => row.field === 'artist_major_label'), !edit.links && !edit.artist);
     assert.equal(evidence.some(row => row.field === 'artist_player_label' && row.source === 'youtube'), Boolean(edit.country));
     assert.equal(evidence.find(row => row.field === 'artist_player_label' && row.source === 'manual_artist')?.value, 'Sony Music');
