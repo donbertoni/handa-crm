@@ -463,9 +463,10 @@ test('renaming a lead removes the manual major-label veto and updates its stored
   const password = 'local test password';
   db.prepare("UPDATE users SET email = 'admin@example.test', password_hash = ?, active = 1, must_change = 0 WHERE id = 1")
     .run(hashPassword(password));
+  const profile = 'https://musicbrainz.org/artist/5b11f4ce-a62d-471e-81fc-a69a8278c7da';
   const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
-    rep, notes, stage, us_listeners) VALUES ('Private Name', 'Original Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting', 10000)
-    RETURNING id`).get();
+    rep, notes, stage, us_listeners) VALUES ('Private Name', 'Original Artist', '', '', 'BR', '', '', '', ?, '', 1, '', 'prospecting', 10000)
+    RETURNING id`).get(profile);
   const server = createApp(db, { gemini: null, verificationAdapters: {}, verificationInterval: 0 }).listen(0, '127.0.0.1');
   t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
   await once(server, 'listening');
@@ -481,6 +482,11 @@ test('renaming a lead removes the manual major-label veto and updates its stored
   await request(`leads/${id}/artist-players`, 'PATCH', { label: 'Sony Music', label_url: 'https://example.com/current-deal' });
   const score = () => db.prepare('SELECT icp_score, icp_reasons FROM leads WHERE id = ?').get(id);
   assert.equal(score().icp_score, 0);
+  await addVerificationEvidence(db, 'lead', id, [{ field: 'artist_major_label', value: 'Sony Music',
+    source: 'musicbrainz', url: profile, method: 'measured' }], new Date().toISOString());
+  await request(`leads/${id}`, 'PATCH', { country: 'MX' });
+  assert.ok((await getVerification(db, 'lead', id)).evidence.some(row => row.field === 'artist_major_label'));
+  assert.ok(JSON.parse(score().icp_reasons).includes('out_of_icp'));
   await request(`leads/${id}`, 'PATCH', { artist: 'Renamed Artist' });
   assert.ok(score().icp_score > 0);
   assert.ok(!JSON.parse(score().icp_reasons).includes('out_of_icp'));

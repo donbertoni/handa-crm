@@ -788,6 +788,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         const owners = leadVerificationOwners(old);
         const savedSignals = { ...old, ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage };
         const labelChanged = linkedMusicBrainz(old, 'label') !== linkedMusicBrainz(savedSignals, 'label');
+        const artistProfileChanged = linkedMusicBrainz(old, 'artist') !== linkedMusicBrainz(savedSignals, 'artist');
         if (labelChanged && !Object.hasOwn(input, 'publisher_work_count') && owners.publisher_work_count === 'musicbrainz') {
           values[leadFields.indexOf('publisher_work_count')] = savedSignals.publisher_work_count = null;
           delete owners.publisher_work_count;
@@ -801,7 +802,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         }
         let artistScoreChanged = false;
         if ((old.artist || old.name) !== (savedSignals.artist || savedSignals.name) ||
-            old.country !== savedSignals.country || old.segment !== savedSignals.segment) {
+            artistProfileChanged || old.youtube_url !== savedSignals.youtube_url || old.segment !== savedSignals.segment) {
           const { evidence } = await getVerification(db, 'lead', id);
           await detachArtistPlayerEvidence(db, id);
           const remaining = (await getVerification(db, 'lead', id)).evidence;
@@ -813,7 +814,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         if (old.artist !== savedSignals.artist || old.segment !== savedSignals.segment ||
             (old.segment === 'b2b' && old.name !== savedSignals.name) ||
             old.business_type !== savedSignals.business_type || labelChanged ||
-            linkedMusicBrainz(old, 'artist') !== linkedMusicBrainz(savedSignals, 'artist')) {
+            artistProfileChanged) {
           await db.prepare(`DELETE FROM verification_evidence
             WHERE kind = 'lead' AND target = ? AND source = 'musicbrainz' AND field = 'musicbrainz_rights'`).run(String(id));
           if (labelChanged) await db.prepare(`DELETE FROM verification_evidence
