@@ -348,8 +348,14 @@ export function createVerification({ read, write, adapters, currentWeights, with
         }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
         if (resolved?.identity) {
           metrics = await adapter.fetch(resolved.identity, spend);
+          const channelCountry = metrics.find(item => item.field === 'artist_country')?.value;
+          if (resolved.topicFallback && subject.country && channelCountry && channelCountry !== subject.country) {
+            metrics = [];
+            status = 'ambiguous';
+          } else {
+            status = metrics.length ? 'verified' : 'unavailable';
+          }
           if (job.source === 'musicbrainz' && metrics.length) artistProfileUrl = resolved.identity.url;
-          status = metrics.length ? 'verified' : 'unavailable';
         } else if (resolved) status = resolved.status;
         if (subject && !metrics.length && (!profile || labelId) && job.source === 'musicbrainz' && adapter.rightsLookup &&
             (subject.segment === 'b2b' || job.kind === 'lead' && !subject.artist && !resolved?.identity)) {

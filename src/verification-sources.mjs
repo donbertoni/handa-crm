@@ -387,5 +387,6 @@ export async function resolveVerification(adapter, subject, spend) {
   const matches = exact.length ? exact : profiles.filter(row => row.source === 'youtube' && /\s+-\s+Topic$/i.test(row.name) &&
     normalized(row.name.replace(/\s+-\s+Topic$/i, '')) === wanted);
   const unique = [...new Map(matches.map(row => [row.id, row])).values()];
-  return unique.length === 1 ? { identity: unique[0] } : { status: unique.length ? 'ambiguous' : 'unavailable' };
+  if (unique.length === 1) return { identity: unique[0], topicFallback: exact.length === 0 };
+  return { status: unique.length ? 'ambiguous' : 'unavailable' };
 }

@@ -277,17 +277,20 @@ test('stale unavailable YouTube jobs retry one at a time and do not guess betwee
       const name = url.searchParams.get('q');
       calls.push(name);
       const titles = name === 'Ambiguous Artist' ? [name + ' - Topic', name, name] : [name + ' - Topic'];
-      return Response.json({ items: titles.map((title, i) => ({ id: { channelId: 'channel' + i }, snippet: { title } })) });
+      return Response.json({ items: titles.map((title, i) => ({
+        id: { channelId: name === 'Other Market Artist' ? 'other-market' : 'channel' + i }, snippet: { title },
+      })) });
     }
-    calls.push(url.searchParams.get('id'));
-    return Response.json({ items: [{ statistics: { viewCount: '98765' } }] });
+    const id = url.searchParams.get('id');
+    calls.push(id);
+    return Response.json({ items: [{ statistics: { viewCount: '98765' }, snippet: { country: id === 'other-market' ? 'US' : 'BR' } }] });
   } });
   const agent = createVerification({ adapters, read: fn => fn(db), write: fn => fn(db), now,
     currentWeights: async () => ({ version: 0, weights: initialWeights }), afterChange() {} });
   for (const [id, name, lastRun] of [['a', 'Topic Artist', '2026-12-09'], ['b', 'Ambiguous Artist', '2026-12-09'],
-    ['c', 'Fresh Artist', '2026-12-14T23:00:00Z']]) {
+    ['c', 'Fresh Artist', '2026-12-14T23:00:00Z'], ['d', 'Other Market Artist', '2026-12-09']]) {
     db.prepare('INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, 'batch', 'BR', JSON.stringify({ name }), '{}', lastRun);
+      .run(id, 'batch', 'BR', JSON.stringify({ name, country: 'BR' }), '{}', lastRun);
     db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status, last_run)
       VALUES ('bdr', ?, 'youtube', '2026-12-16', 'unavailable', ?)`).run(id, lastRun);
   }
@@ -299,8 +302,16 @@ test('stale unavailable YouTube jobs retry one at a time and do not guess betwee
   assert.ok(await agent.tick());
   assert.deepEqual(calls, ['Topic Artist', 'channel0', 'Ambiguous Artist']);
   assert.equal((await getVerification(db, 'bdr', 'b')).jobs[0].status, 'ambiguous');
+  assert.ok(await agent.tick());
+  assert.deepEqual(calls.slice(-2), ['Other Market Artist', 'other-market']);
+  const mismatched = await getVerification(db, 'bdr', 'd');
+  assert.equal(mismatched.jobs[0].status, 'ambiguous');
+  assert.deepEqual(mismatched.evidence, []);
+  const unchanged = db.prepare("SELECT payload, evaluation FROM bdr_candidates WHERE id = 'd'").get();
+  assert.equal(JSON.parse(unchanged.payload).youtube_views, undefined);
+  assert.deepEqual(JSON.parse(unchanged.evaluation), {});
   assert.equal(await agent.tick(), false);
-  assert.equal((await agent.settings()).sources.find(row => row.source === 'youtube').used, 201);
+  assert.equal((await agent.settings()).sources.find(row => row.source === 'youtube').used, 302);
 });
 
 test('lead re-verification previews without writes and resumes using shared quota without model callbacks', async t => {
