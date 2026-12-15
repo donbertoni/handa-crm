@@ -310,17 +310,18 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           const matches = [...new Set((data.artists?.items ?? []).filter(row => spotifyId.test(row.id) &&
             normalized(row.name) === normalized(name)).map(row => row.id))];
           if (!matches.length) return [];
-          if (matches.length !== 1) return null;
-          [id] = matches;
           const mbid = useMusicBrainz && linkedMusicBrainz(subject, 'artist');
           if (!mbid) return null;
           const profile = await musicbrainz('artist/' + mbid, { inc: 'url-rels' }, spend).catch(error => {
             if (error.message !== 'HTTP 404') throw error;
             return null;
           });
-          if (!profile || profile.id !== mbid || normalized(profile.name) !== normalized(name) ||
-              !profile.relations?.some(row => !row.ended &&
-                this.linked({ artist: name, spotify_url: row.url?.resource })?.id === id)) return null;
+          if (!profile || profile.id !== mbid || normalized(profile.name) !== normalized(name)) return null;
+          const linked = new Set((profile.relations ?? []).filter(row => !row.ended)
+            .map(row => this.linked({ artist: name, spotify_url: row.url?.resource })?.id));
+          const corroborated = matches.filter(match => linked.has(match));
+          if (corroborated.length !== 1) return null;
+          [id] = corroborated;
         }
         const url = spLink(id);
         const items = metric('artist_player_spotify', url, url, 'listed');
