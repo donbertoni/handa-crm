@@ -41,8 +41,10 @@ export function excludedArtist(candidate, evidence = []) {
   if (candidate.segment === 'b2b') return null;
   if (candidate.publishing_ownership === 'major' ||
       [candidate.publishing_situation, candidate.publisher].some(value => isMajor(value, 'publisher')) ||
+      evidence.some(item => item.source === 'manual_artist' && item.field === 'artist_player_publisher' && isMajor(item.value, 'publisher')) ||
       evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_publisher')) return 'major_publisher';
   if ([candidate.label_distributor, candidate.distributor].some(value => isMajor(value, 'label')) ||
+      evidence.some(item => item.source === 'manual_artist' && item.field === 'artist_player_label' && isMajor(item.value, 'label')) ||
       evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_label')) return 'major_label';
   return null;
 }

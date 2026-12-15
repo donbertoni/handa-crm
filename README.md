@@ -227,6 +227,22 @@ O script usa a cota compartilhada do verificador e não chama Gemini ou SDR. Se 
 acabar, aguarde a renovação diária em UTC e repita com o mesmo `since` para retomar.
 Resultados sem correspondência ou com identidade ambígua ficam explícitos, sem atribuir dados a outro artista.
 
+Para retomar apenas YouTube sem fazer outra varredura, acrescente `--youtube-gaps`
+na prévia e na aplicação. Use `--bdr=<UUID>` junto dessa opção para incluir uma
+sugestão pendente específica. Para retomar só MusicBrainz, use `--musicbrainz-only`.
+
+Para pesquisar gravadoras, distribuidoras e editoras nos leads reais, rode
+`node scripts/research-artist-players.mjs --preview --primary` com `DATABASE_URL`
+e as credenciais das fontes. Após o backup, use `--apply --primary` para pesquisar
+créditos públicos no YouTube e relacionamentos no MusicBrainz, dentro da cota.
+Créditos de uma gravação não provam contrato ativo. Admin/Gestor podem revisar os
+dados e cadastrar correções com fonte pública no detalhe do lead.
+
+Com `GEMINI_API_KEY`, rode `--preview --grounded` e depois `--apply --grounded`
+para pesquisar somente onde faltam gravadora ou função após a etapa do YouTube.
+Cada consulta de nome artístico e país é feita no máximo uma vez por lead; só
+campos com fonte da busca são armazenados. Essa etapa não dispara SDR.
+
 Nomes artísticos explicitamente importados de uma planilha são registrados com a grafia da fonte. Para os dois lotes legados, use o backup SQLite privado feito logo após a importação, antes de qualquer edição:
 
 ```sh

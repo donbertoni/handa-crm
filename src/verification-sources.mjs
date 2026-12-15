@@ -8,6 +8,9 @@ export const verificationSources = {
 };
 export const youtubeDetailUnits = 1;
 const normalized = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
+const topicSuffix = /\s+-\s+topic$/i;
+const officialSuffix = /\s+(?:[-–—]\s*)?\(?(?:official(?: (?:artist )?channel)?|(?:canal )?oficial)\)?$/i;
+const fanTitle = /(?:^|\s)(?:fa clube|fan club|fans)(?:\s|$)/;
 const musicbrainzId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const metric = (field, value, url, method = 'measured') => {
   if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
@@ -17,17 +20,17 @@ const metric = (field, value, url, method = 'measured') => {
 const numberMetric = (field, value, url) => /^\d+$/.test(String(value ?? '')) && Number.isSafeInteger(Number(value))
   ? metric(field, Number(value), url) : [];
 const relationshipDate = value => typeof value === 'string' && /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value) ? value : null;
-const artistMajorEvidence = (artist, url, today) => (artist.relations ?? []).flatMap(row => {
+const artistLabelEvidence = (artist, url, today) => (artist.relations ?? []).flatMap(row => {
   const end = relationshipDate(row.end), begin = relationshipDate(row.begin);
   const ended = end ? end < today.slice(0, end.length) || end === today : row.ended;
   if (ended || (begin && begin > today.slice(0, begin.length))) return [];
   const name = row.label?.name;
   const year = Number(today.slice(0, 4));
-  if (['recording contract', 'recording'].includes(row.type) && isMajor(name, 'label', year))
-    return metric('artist_major_label', name, url);
-  if (['publishing', 'publishing contract', 'publisher'].includes(row.type) && isMajor(name, 'publisher', year))
-    return metric('artist_major_publisher', name, url);
-  return [];
+  const type = ['recording contract', 'recording'].includes(row.type) ? 'label' :
+    ['publishing', 'publishing contract', 'publisher'].includes(row.type) ? 'publisher' : null;
+  if (!type || !name) return [];
+  return [...metric('artist_player_' + type, name, url, 'listed'),
+    ...(isMajor(name, type, year) ? metric('artist_major_' + type, name, url) : [])];
 });
 function rightsEvidence(entity, url, workLinksRequested = false) {
   const identifiers = (rows, pattern) => Array.isArray(rows)
@@ -163,6 +166,11 @@ export function createVerificationSources({ env = process.env, request = fetch, 
   const lastfm = (params, spend) => api('lastfm', 'https://ws.audioscrobbler.com/2.0/', { ...params, api_key: env.LASTFM_API_KEY, format: 'json' }, spend);
   const bands = (artist, path, params, spend) => api('bandsintown', 'https://rest.bandsintown.com/artists/' + encodeURIComponent(artist) + path,
     { ...params, app_id: env.BANDSINTOWN_APP_ID }, spend);
+  const youtubeMetrics = (identity, { statistics: stats, snippet } = {}) => !stats ? [] : [
+    ...numberMetric('youtube_views', stats.viewCount, identity.url),
+    ...(/^[A-Z]{2}$/.test(snippet?.country ?? '') ? metric('artist_country', snippet.country, identity.url) : []),
+    ...(stats.hiddenSubscriberCount ? [] : numberMetric('youtube_subscribers', stats.subscriberCount, identity.url)),
+  ];
   const adapters = {
     youtube: {
       available: Boolean(env.YOUTUBE_API_KEY),
@@ -193,6 +201,48 @@ export function createVerificationSources({ env = process.env, request = fetch, 
             numberMetric('youtube_subscribers', stats.get(profile.id)?.subscriberCount, profile.url)[0]?.value ?? null }));
         } catch { return profiles; }
       },
+      async resolve(name, spend) {
+        const wanted = normalized(name);
+        const matches = [...new Map((await this.search(name, spend)).filter(profile => {
+          const title = profile.name;
+          return !fanTitle.test(normalized(title)) && normalized(title.replace(topicSuffix, '').replace(officialSuffix, '')) === wanted;
+        }).map(profile => [profile.id, profile])).values()];
+        if (!matches.length) return { status: 'unavailable' };
+        const result = await youtube('channels', { part: 'statistics,snippet,topicDetails', id: matches.map(row => row.id).join(',') }, spend, youtubeDetailUnits);
+        const details = new Map((result.items ?? []).map(row => [row.id, row]));
+        const ranked = matches.flatMap(identity => {
+          const channel = details.get(identity.id);
+          const categories = channel?.topicDetails?.topicCategories ?? [];
+          if (!channel || channel.statistics?.videoCount === '0' ||
+              (categories.length && !categories.some(link => /[\/_]Music(?:$|[_#])/i.test(link)))) return [];
+          const metrics = youtubeMetrics(identity, channel);
+          const subscribers = metrics.find(item => item.field === 'youtube_subscribers')?.value ?? -1;
+          const views = metrics.find(item => item.field === 'youtube_views')?.value ?? -1;
+          return [{ identity, metrics, subscribers, views, topic: topicSuffix.test(identity.name) }];
+        }).sort((a, b) => Number(a.topic) - Number(b.topic) || b.subscribers - a.subscribers ||
+          Number(officialSuffix.test(b.identity.name)) - Number(officialSuffix.test(a.identity.name)) ||
+          b.views - a.views || a.identity.id.localeCompare(b.identity.id));
+        if (!ranked.length) return { status: 'unavailable' };
+        const [winner] = ranked;
+        return { identity: winner.identity, metrics: winner.metrics, topicFallback: winner.topic };
+      },
+      async topicCredits(name, spend) {
+        const topics = [...new Set((await this.search(name, spend)).filter(({ name: title }) => topicSuffix.test(title) &&
+          normalized(title.replace(topicSuffix, '')) === normalized(name)).map(({ id }) => id))];
+        if (topics.length !== 1 || !/^UC[A-Za-z0-9_-]{22}$/.test(topics[0])) return [];
+        const result = await youtube('playlistItems', { part: 'snippet', playlistId: 'UU' + topics[0].slice(2), maxResults: 10 }, spend);
+        for (const { snippet } of result.items ?? []) {
+          const description = snippet?.description;
+          const id = snippet?.resourceId?.videoId;
+          if (typeof description !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(id ?? '')) continue;
+          const distributor = description.match(/^Provided to YouTube by\s+([^\r\n]+)$/im)?.[1].trim().slice(0, 250);
+          const label = description.match(/^℗[ \t]*(?:19|20)\d{2}[ \t]+([^\r\n]+)$/im)?.[1].trim().slice(0, 250);
+          const url = 'https://www.youtube.com/watch?v=' + id;
+          if (label || distributor) return [...metric('artist_player_label', label, url, 'listed'),
+            ...metric('artist_player_distributor', distributor, url, 'listed')];
+        }
+        return [];
+      },
       async linked(subject, spend) {
         const { id, handle } = youtubeChannel(subject.youtube_url) ?? {};
         if (id) return candidate('youtube', id, subject.artist || subject.name, ytLink(id))[0];
@@ -210,12 +260,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
       },
       async fetch(identity, spend) {
         const result = await youtube('channels', { part: 'statistics,snippet', id: identity.id }, spend, youtubeDetailUnits);
-        const stats = result.items?.[0]?.statistics;
-        if (!stats) return [];
-        return [...numberMetric('youtube_views', stats.viewCount, identity.url),
-          ...(/^[A-Z]{2}$/.test(result.items[0].snippet?.country ?? '') ?
-            metric('artist_country', result.items[0].snippet.country, identity.url) : []),
-          ...(stats.hiddenSubscriberCount ? [] : numberMetric('youtube_subscribers', stats.subscriberCount, identity.url))];
+        return youtubeMetrics(identity, result.items?.[0]);
       },
     },
     spotify: {
@@ -309,6 +354,17 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           return url ? [url.href] : [];
         }) };
       },
+      async artistLabelCredits(subject, spend) {
+        const identity = await this.linked(subject) ?? await (async () => {
+          if (!subject.country || !subject.artist) return null;
+          const rows = (await this.search(subject.artist, spend)).filter(row =>
+            row.country === subject.country && normalized(row.name) === normalized(subject.artist));
+          return rows.length === 1 ? rows[0] : null;
+        })();
+        if (!identity) return [];
+        const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'label-rels' }, spend);
+        return artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
+      },
       async companyEvidence(channel, country, youtubeAdapter, spend, labelId) {
         const name = channel.name.replace(/["\\]/g, ' ');
         const found = labelId ? { labels: [{ id: labelId, name: channel.name, country }] } :
@@ -342,7 +398,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         return [...numberMetric('musicbrainz_releases', count, identity.url),
           ...(groups.length === count && years.length ? numberMetric('catalog_start_year', Math.min(...years), identity.url) : []),
           ...numberMetric('musicbrainz_songwriting_credits', credits.size, identity.url), ...officialWebsites(artist),
-          ...rightsEvidence(artist, identity.url, true), ...artistMajorEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10))];
+          ...rightsEvidence(artist, identity.url, true), ...artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10))];
       },
     },
     lastfm: {
@@ -381,12 +437,11 @@ export async function resolveVerification(adapter, subject, spend) {
   if (linked) return { identity: linked };
   const name = subject.artist || subject.name;
   if (!name) return { status: 'unavailable' };
+  if (adapter.resolve) return adapter.resolve(name, spend);
   const wanted = normalized(name);
   const profiles = await adapter.search(name, spend);
-  const exact = profiles.filter(row => normalized(row.name) === wanted);
-  const matches = exact.length ? exact : profiles.filter(row => row.source === 'youtube' && /\s+-\s+Topic$/i.test(row.name) &&
-    normalized(row.name.replace(/\s+-\s+Topic$/i, '')) === wanted);
+  const matches = profiles.filter(row => normalized(row.name) === wanted);
   const unique = [...new Map(matches.map(row => [row.id, row])).values()];
-  if (unique.length === 1) return { identity: unique[0], topicFallback: exact.length === 0 };
+  if (unique.length === 1) return { identity: unique[0] };
   return { status: unique.length ? 'ambiguous' : 'unavailable' };
 }

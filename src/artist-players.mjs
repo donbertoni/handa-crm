@@ -1,0 +1,130 @@
+import { createHash } from 'node:crypto';
+import { isMajor } from './bdr-eligibility.mjs';
+import { isProducerLead, publicUrl } from './domain.mjs';
+import { addVerificationEvidence, getVerification } from './verification.mjs';
+
+export const artistPlayerFields = ['role', 'label', 'distributor', 'publisher', 'agent'];
+const playerField = key => 'artist_player_' + key;
+const identityOf = lead => lead.segment === 'b2c' && lead.artist?.trim() && {
+  artist: lead.artist.trim(), country: lead.country,
+};
+const queryKey = identity => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+const publicSource = value => {
+  const url = publicUrl(value);
+  return url?.startsWith('https://') ? url : null;
+};
+
+export function artistPlayers(lead, evidence) {
+  const fields = Object.fromEntries(artistPlayerFields.map(key => {
+    const row = ['manual_artist', 'musicbrainz', 'youtube', 'gemini_search'].map(source =>
+      evidence.find(item => item.field === playerField(key) && item.source === source)).find(item => item?.value);
+    return [key, row ? { value: row.value, url: row.url, source: row.source } : null];
+  }));
+  const rightsHolders = ['label', 'publisher'].filter(key => fields[key]);
+  const possibleB2b = rightsHolders.length > 0 && rightsHolders.every(key => !isMajor(fields[key].value, key));
+  return { ...fields, possibleB2b, producer: isProducerLead(lead, evidence) };
+}
+
+export async function saveArtistPlayers(db, lead, input, at) {
+  const items = [];
+  for (const key of artistPlayerFields.filter(key => key !== 'agent')) {
+    const raw = input[key];
+    if (raw == null) continue;
+    if (typeof raw !== 'string' || raw.length > 250) return false;
+    const value = raw.trim();
+    const url = publicSource(input[key + '_url']);
+    if (value && (!url || (key === 'role' && !['artist', 'producer'].includes(value)))) return false;
+    if (value) items.push({ field: playerField(key), value, url, source: 'manual_artist', method: 'listed' });
+  }
+  for (const key of artistPlayerFields.filter(key => key !== 'agent' && Object.hasOwn(input, key))) {
+    await db.prepare(`DELETE FROM verification_evidence
+      WHERE kind = 'lead' AND target = ? AND source = 'manual_artist' AND field = ?`).run(String(lead.id), playerField(key));
+  }
+  await addVerificationEvidence(db, 'lead', lead.id, items, at);
+  return true;
+}
+
+export function groundedArtistPlayers(candidate) {
+  const texts = (candidate?.content?.parts ?? []).filter(part => !part.thought && typeof part.text === 'string').map(part => part.text);
+  const metadata = candidate?.groundingMetadata;
+  const supported = metadata?.groundingSupports ?? [];
+  return artistPlayerFields.flatMap(key => {
+    const line = texts.flatMap(text => text.split('\n')).find(text => text.startsWith(key + ': '));
+    const value = line?.slice(key.length + 2).trim();
+    if (!value || value.length > 250 || (key === 'role' && !['artist', 'producer'].includes(value))) return [];
+    const urls = supported.filter(row => {
+      const segment = row.segment?.text?.trim();
+      return segment && (segment.includes(line) || line.includes(segment) && (segment.includes(value) || segment.includes(key + ':')));
+    }).flatMap(row => (row.groundingChunkIndices ?? []).map(index => publicSource(metadata.groundingChunks?.[index]?.web?.uri)));
+    const url = urls.find(Boolean);
+    return url ? [{ field: playerField(key), value, url, method: 'listed' }] : [];
+  });
+}
+
+export function createArtistPlayerResearch({ read, write, adapters, verifier, lookupArtist }) {
+  const spend = (source, units) => verifier.spend(source, units);
+  const getLead = (db, id) => db.prepare("SELECT * FROM leads WHERE id = ? AND is_demo = 0 AND segment = 'b2c'").get(id);
+  const sources = {
+    youtube: adapters.youtube?.available && adapters.youtube.topicCredits &&
+      ((lead, identity) => adapters.youtube.topicCredits(identity.artist, spend)),
+    musicbrainz: adapters.musicbrainz?.available && adapters.musicbrainz.artistLabelCredits &&
+      (lead => adapters.musicbrainz.artistLabelCredits(lead, spend)),
+    gemini_search: lookupArtist && (async (lead, identity) => groundedArtistPlayers(await lookupArtist(identity.artist, identity.country))),
+  };
+  const plan = async (db, lead, source, fallback) => {
+    if (!sources[source]) return 'disabled';
+    const identity = identityOf(lead);
+    if (!identity) return 'no_public_artist';
+    const key = queryKey(identity);
+    if (await db.prepare('SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?').get(lead.id, key, source))
+      return 'cached';
+    if (source === 'gemini_search' && fallback) {
+      if (sources.youtube && !await db.prepare(`SELECT 1 FROM artist_research_runs WHERE lead = ? AND query_key = ?
+        AND source = 'youtube' AND status IN ('found', 'not_found')`).get(lead.id, key)) return 'waiting_for_primary';
+      const players = artistPlayers(lead, (await getVerification(db, 'lead', lead.id)).evidence);
+      if (players.label && (players.role || players.producer)) return 'not_needed';
+    }
+    return { identity, key };
+  };
+  return {
+    async preview(db, lead, source, fallback) {
+      const next = await plan(db, lead, source, fallback);
+      return typeof next === 'string' ? next : 'ready';
+    },
+    async run(id, source, { fallback = false } = {}) {
+      const claim = await write(async db => {
+        const lead = await getLead(db, id);
+        if (!lead) return 'not_applicable';
+        const next = await plan(db, lead, source, fallback);
+        if (typeof next === 'string') return next;
+        const inserted = await db.prepare(`INSERT INTO artist_research_runs (lead, query_key, source, status)
+          VALUES (?, ?, ?, 'running') ON CONFLICT DO NOTHING RETURNING lead`).get(id, next.key, source);
+        return inserted ? { ...next, lead } : 'cached';
+      });
+      if (typeof claim === 'string') return { status: claim };
+      let items, error;
+      try { items = await sources[source](claim.lead, claim.identity); }
+      catch (failure) {
+        error = /^(?:budget|(?:Gemini )?HTTP \d{3})$/.test(failure.message) ? failure.message : 'provider';
+      }
+      const status = await write(async db => {
+        if (error && source !== 'gemini_search') {
+          await db.prepare('DELETE FROM artist_research_runs WHERE lead = ? AND query_key = ? AND source = ?').run(id, claim.key, source);
+          return 'error';
+        }
+        const current = await getLead(db, id);
+        if (!current || queryKey(identityOf(current) ?? {}) !== claim.key) return 'changed';
+        const outcome = error ? 'error' : items.length ? 'found' : 'not_found';
+        await db.prepare('UPDATE artist_research_runs SET status = ? WHERE lead = ? AND query_key = ? AND source = ?')
+          .run(outcome, id, claim.key, source);
+        if (items?.length) {
+          const at = new Date().toISOString();
+          await addVerificationEvidence(db, 'lead', id, items.map(item => ({ ...item, source })), at);
+          if (items.some(item => /^artist_(?:major_|player_role)/.test(item.field))) await verifier.rescoreArtistPlayers(db, id);
+        }
+        return outcome;
+      });
+      return { status, ...(error && { error }), ...(source === 'gemini_search' && { calledGemini: true }) };
+    },
+  };
+}

@@ -21,6 +21,7 @@ import { strategyRoute } from './src/strategy.mjs';
 import { contentTranslations, freeTextReasons, leadTranslationTexts, purgeUnusedTranslations } from './src/content-translations.mjs';
 import { createPublicContactCollector } from './src/public-contacts.mjs';
 import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './src/artist-agent.mjs';
+import { artistPlayers, createArtistPlayerResearch, saveArtistPlayers } from './src/artist-players.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createRightsBackfill } from './src/rights-backfill.mjs';
 import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
@@ -160,6 +161,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
   const originWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/origin$/.test(path);
   const agentWrite = method === 'PATCH' && path.match(/^\/api\/leads\/([1-9]\d*)\/artist-agent$/);
+  const playersWrite = method === 'PATCH' && path.match(/^\/api\/leads\/([1-9]\d*)\/artist-players$/);
   const splitWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/split$/.test(path);
   const handaRouteWrite = method === 'PATCH' && /^\/api\/leads\/[1-9]\d*\/handa-route$/.test(path);
   const evaluatedLead = method === 'POST' && path === '/api/leads' && typeof input.evaluationId === 'string';
@@ -167,7 +169,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   if (path === '/api/strategy' || path.startsWith('/api/strategy/')) {
     return strategyRoute(db, user, method, path, input, await enabledMarkets(db));
   }
-  if (user.role === 'gestor' && method !== 'GET' && !(signingAction && ['POST', 'PATCH'].includes(method)) && !settingsWrite && !originWrite && !agentWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
+  if (user.role === 'gestor' && method !== 'GET' && !(signingAction && ['POST', 'PATCH'].includes(method)) && !settingsWrite && !originWrite && !agentWrite && !playersWrite && !splitWrite && !handaRouteWrite && !evaluatedLead && !bdrDecision && !bdr) {
     throw new HttpError(403, 'A Handa Global só pode revisar assinaturas ou ajustar a comissão.');
   }
   const getLead = async id => {
@@ -613,6 +615,17 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   }
 
   const match = path.match(/^\/api\/leads\/([1-9]\d*)(?:\/(activity))?$/);
+  if (playersWrite) {
+    if (!reviewer) forbid();
+    const id = integer(Number(playersWrite[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
+    const lead = await getLead(id);
+    if (lead.segment !== 'b2c') missing();
+    return transaction(db, async () => {
+      if (!await saveArtistPlayers(db, lead, input, new Date().toISOString())) bad('Informe uma fonte pública HTTPS para cada dado.');
+      await verificationAgent.rescoreArtistPlayers(db, id);
+      return { id };
+    });
+  }
   if (agentWrite) {
     if (!reviewer) forbid();
     const id = integer(Number(agentWrite[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
@@ -627,8 +640,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const stored = match ? await getLead(Number(match[1])) : null;
   const old = stored ? viewLead(stored) : null;
   if (old && method === 'GET') {
+    const verification = await getVerification(db, 'lead', old.id, true);
     return {
       artist_agent: artistAgent(stored),
+      ...(old.segment === 'b2c' && { artist_players: artistPlayers(stored, verification.evidence) }),
       lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.segment === 'b2b' &&
         (old.commission_rep ?? old.rep) === user.id ? { partner_commission_pct: customTerms(stored) ?
           receiptTerms(stored, await rates()).partner :
@@ -637,7 +652,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         commission_owner_name: (await db.prepare('SELECT name FROM users WHERE id = ?').get(old.commission_rep))?.name,
       } : {}) },
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
-      verification: await getVerification(db, 'lead', old.id, true),
+      verification,
       recoveries: (await getRecoveries(db, user)).filter(r => r.lead === old.id).map(row => viewRecovery(row, user)),
       can_delete: user.role !== 'gestor' && (!teamLead || old.rep === user.id) &&
         (manager || (!hasSignedContract(old.stage) && old.signing_status !== 'pending')) &&
@@ -783,6 +798,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         if (old.verification_owners) {
           for (const field of verificationFields) if (Object.hasOwn(input, field)) delete owners[field];
           await saveLeadVerificationOwners(db, id, owners);
+        }
+        if ((old.artist || old.name) !== (savedSignals.artist || savedSignals.name) ||
+            old.country !== savedSignals.country || old.segment !== savedSignals.segment) {
+          await db.prepare("DELETE FROM verification_evidence WHERE kind = 'lead' AND target = ? AND field LIKE 'artist_player_%'").run(String(id));
         }
         if (stageChanged) await log(id, (old.legacyStage ? stageName(old.stage) + ' (antes: ' + old.legacyStage + ')' : stageName(old.stage)) + ' → ' + stageName(next.stage),
           'stage', old.stage, next.stage, next.rep);
@@ -1024,6 +1043,8 @@ export function createApp(store, {
   };
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
+  const artistResearch = createArtistPlayerResearch({ read: withDatabase, write, adapters: verificationAdapters,
+    verifier: verification, lookupArtist: gemini?.lookupArtist });
   const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz, verification });
   const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
@@ -1265,6 +1286,18 @@ export function createApp(store, {
         }
         const hasBody = ['POST', 'PATCH', 'PUT'].includes(method);
         const contentType = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
+        const artistLookup = method === 'POST' && path.match(/^\/api\/leads\/([1-9]\d*)\/artist-research$/);
+        if (artistLookup) {
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (!canReview(session.user.role)) forbid();
+          if (contentType !== 'application/json') throw new HttpError(415, 'Envie os dados em formato JSON.');
+          await body(req, 1024);
+          const id = integer(Number(artistLookup[1]), Number.MAX_SAFE_INTEGER, 'Lead', 1);
+          return send(200, await artistResearch.run(id, 'gemini_search'));
+        }
         const backfill = method === 'POST' && path.match(/^\/api\/agent\/rights-backfill\/(preview|apply)$/);
         if (backfill) {
           if (!agentTokenMatches(agentToken, bearer)) {
