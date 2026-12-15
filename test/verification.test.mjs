@@ -15,7 +15,7 @@ import { artistPlayers, createArtistPlayerResearch, saveArtistPlayers } from '..
 import { hashPassword } from '../src/auth.mjs';
 import { openDb } from '../src/db.mjs';
 import { createGemini, createLlm, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
-import { createVerificationSources, musicBrainzRightsTarget } from '../src/verification-sources.mjs';
+import { createVerificationSources, musicBrainzRightsTarget, resolveVerification } from '../src/verification-sources.mjs';
 import { addVerificationEvidence, createVerification, getVerification, getVerifications, readBackfillLeads,
   verificationQuotaColumns } from '../src/verification.mjs';
 
@@ -365,6 +365,19 @@ test('lead re-verification previews without writes and resumes using shared quot
   const repeat = await reverifyLeads({ ...options, apply: true });
   assert.equal(repeat.providers.youtube.alreadyChecked, 1);
   assert.deepEqual(calls, ['youtube', 'musicbrainz']);
+});
+
+test('YouTube subscriber ranking excludes a larger foreign namesake while allowing unlisted countries', async () => {
+  const channels = [
+    ['foreign', 'US', '900000'], ['local', 'BR', '40000'], ['unlisted', undefined, '10000'],
+  ];
+  const { youtube } = createVerificationSources({ env: { YOUTUBE_API_KEY: 'fixture' }, request: async input =>
+    Response.json({ items: new URL(input).pathname.endsWith('/search') ? channels.map(([channelId]) =>
+      ({ id: { channelId }, snippet: { title: 'Shared Name' } })) : channels.map(([id, country, subscriberCount]) =>
+      ({ id, snippet: { country }, statistics: { subscriberCount } })) }) });
+  const resolve = country => resolveVerification(youtube, { artist: 'Shared Name', country }, async () => true);
+  assert.equal((await resolve('BR')).identity.id, 'local');
+  assert.equal((await resolve('MX')).identity.id, 'unlisted');
 });
 
 test('Ajaxx-style Topic credits and grounded producer research are sourced, cached, and overridden by staff', async t => {

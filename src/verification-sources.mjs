@@ -201,7 +201,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
             numberMetric('youtube_subscribers', stats.get(profile.id)?.subscriberCount, profile.url)[0]?.value ?? null }));
         } catch { return profiles; }
       },
-      async resolve(name, spend) {
+      async resolve(name, spend, subjectCountry) {
         const wanted = normalized(name);
         const matches = [...new Map((await this.search(name, spend)).filter(profile => {
           const title = profile.name;
@@ -210,21 +210,27 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         if (!matches.length) return { status: 'unavailable' };
         const result = await youtube('channels', { part: 'statistics,snippet,topicDetails', id: matches.map(row => row.id).join(',') }, spend, youtubeDetailUnits);
         const details = new Map((result.items ?? []).map(row => [row.id, row]));
+        let countryMismatch = false;
         const ranked = matches.flatMap(identity => {
           const channel = details.get(identity.id);
           const categories = channel?.topicDetails?.topicCategories ?? [];
           if (!channel || channel.statistics?.videoCount === '0' ||
               (categories.length && !categories.some(link => /[\/_]Music(?:$|[_#])/i.test(link)))) return [];
           const metrics = youtubeMetrics(identity, channel);
+          const country = metrics.find(item => item.field === 'artist_country')?.value;
+          if (subjectCountry && country && country !== subjectCountry) {
+            countryMismatch = true;
+            return [];
+          }
           const subscribers = metrics.find(item => item.field === 'youtube_subscribers')?.value ?? -1;
           const views = metrics.find(item => item.field === 'youtube_views')?.value ?? -1;
           return [{ identity, metrics, subscribers, views, topic: topicSuffix.test(identity.name) }];
         }).sort((a, b) => Number(a.topic) - Number(b.topic) || b.subscribers - a.subscribers ||
           Number(officialSuffix.test(b.identity.name)) - Number(officialSuffix.test(a.identity.name)) ||
           b.views - a.views || a.identity.id.localeCompare(b.identity.id));
-        if (!ranked.length) return { status: 'unavailable' };
+        if (!ranked.length) return { status: countryMismatch ? 'ambiguous' : 'unavailable' };
         const [winner] = ranked;
-        return { identity: winner.identity, metrics: winner.metrics, topicFallback: winner.topic };
+        return { identity: winner.identity, metrics: winner.metrics };
       },
       async topicCredits(name, spend) {
         const topics = [...new Set((await this.search(name, spend)).filter(({ name: title }) => topicSuffix.test(title) &&
@@ -437,7 +443,7 @@ export async function resolveVerification(adapter, subject, spend) {
   if (linked) return { identity: linked };
   const name = subject.artist || subject.name;
   if (!name) return { status: 'unavailable' };
-  if (adapter.resolve) return adapter.resolve(name, spend);
+  if (adapter.resolve) return adapter.resolve(name, spend, subject.country);
   const wanted = normalized(name);
   const profiles = await adapter.search(name, spend);
   const matches = profiles.filter(row => normalized(row.name) === wanted);
