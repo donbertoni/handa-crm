@@ -1255,7 +1255,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   insert.run('B', 'b@example.test', hash);
   const url = 'https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv';
   const catalogUrl = 'https://musicbrainz.org/artist/catalog';
+  const creditLookups = [];
   const verificationAdapters = {
+    wikidataArtist: async (name, country) => { creditLookups.push({ name, country }); return []; },
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
@@ -1486,6 +1488,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const topicIndex = topicSearch.candidates.findIndex(row => row.id === 'topic');
   const topic = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [topicIndex] } })).result.result;
   assert.equal(topic.draft.artist, 'Topic Fixture - Topic');
+  assert.deepEqual(creditLookups.at(-1), { name: 'Topic Fixture', country: 'BR' });
   const namesakeId = '00000000-0000-4000-8000-000000000003';
   db.prepare("INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, 'BR', ?, ?, ?)")
     .run(namesakeId, namesakeId, JSON.stringify({ name: 'Topic Fixture', artist: 'Topic Fixture', country: 'BR', youtube_url: url }),

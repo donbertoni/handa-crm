@@ -10,6 +10,7 @@ import { youtubeDetailUnits } from './verification-sources.mjs';
 
 const bad = key => { throw new HttpError(400, key); };
 const profileLinkFields = ['youtube_url', 'spotify_url'];
+const chatArtistName = ({ artist, youtube_url }) => youtube_url ? artist.replace(/\s+-\s+topic$/i, '') : artist;
 export function chatProfileMatches(profile, field) {
   if (!profile || profileLinkFields.some(key => field(key) !== publicUrl(profile[key]))) return false;
   const savedSources = new Set((field('enrichment_sources') ?? '').split('\n'));
@@ -53,7 +54,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           const result = state.result;
           if (!result || result.created || result.evaluationId !== input.evaluationId) bad('Selecione um perfil do artista.');
           const { draft: evaluated, evidence, evaluation } = result;
-          const artist = evaluated.youtube_url ? evaluated.artist.replace(/\s+-\s+topic$/i, '') : evaluated.artist;
+          const artist = chatArtistName(evaluated);
           const draft = { ...evaluated, name: artist, artist };
           const rows = await db.prepare("SELECT id, payload, status FROM bdr_candidates WHERE status IN ('pending', 'dismissed')").all();
           const existing = duplicateBdrArtist(rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, status: row.status })), draft);
@@ -143,7 +144,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
         .map(profile => publicUrl(profile.url)).filter(Boolean))];
       if (sourceUrls.length) draft.enrichment_sources = sourceUrls.join('\n');
       const credits = bdrExclusion(draft, evidence) ? { evidence: [], failed: [] } :
-        await bdrArtistCredits(draft, { adapters, sources, spend, at, checkMusicBrainz: !catalog });
+        await bdrArtistCredits({ ...draft, artist: chatArtistName(draft) }, { adapters, sources, spend, at, checkMusicBrainz: !catalog });
       evidence.push(...credits.evidence);
       const signals = scoringSignal(draft, undefined, evidence);
       const fallback = scoringResult(signals, scoring.weights);
