@@ -1226,6 +1226,20 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
   assert.equal((await getVerification(db, 'lead', 1, true)).evidence.length, 1);
 });
 
+test('MusicBrainz preserves a confirmed major publisher when only the artist request fits the budget', async () => {
+  const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const url = 'https://musicbrainz.org/artist/' + artist;
+  const { musicbrainz } = createVerificationSources({ request: async request => {
+    assert.equal(new URL(request).pathname, '/ws/2/artist/' + artist);
+    return Response.json({ relations: [{ type: 'publishing contract', label: { name: 'BMG Rights Management' } }] });
+  } });
+  let attempts = 0;
+  const evidence = await musicbrainz.artistLabelCredits({ artist: 'Fixture', musicbrainz_artist_source_url: url },
+    async () => ++attempts === 1, { releaseCredits: true });
+  assert.ok(evidence.some(item => item.field === 'artist_major_publisher' && item.value === 'BMG Rights Management'));
+  assert.equal(attempts, 1);
+});
+
 test('only ICP falls back from Gemini to the configured OpenRouter model', async () => {
   const signals = scoringSignal({ youtube_views: 10000, notes: 'private detail' });
   const llm = createLlm({ gemini: { key: 'test', wait: async () => {}, request: async () => new Response(null, { status: 403 }) },

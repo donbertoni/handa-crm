@@ -462,7 +462,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: channel ? 'label-rels url-rels' : 'label-rels' }, spend);
           if (channel && !(artist.relations ?? []).some(row => !row.ended && youtubeChannel(row.url?.resource)?.href === channel.href)) return [];
           const evidence = artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
-          if (!releaseCredits || evidence.some(item => item.field === 'artist_major_label')) return evidence;
+          if (!releaseCredits || evidence.some(item => ['artist_major_label', 'artist_major_publisher'].includes(item.field))) return evidence;
           const { releases } = await musicbrainz('release', { artist: identity.id, inc: 'labels artist-credits', limit: 5 }, spend);
           const major = (releases ?? []).filter(row => musicbrainzId.test(row.id) &&
             row['artist-credit']?.[0]?.artist?.id === identity.id).flatMap(row =>
