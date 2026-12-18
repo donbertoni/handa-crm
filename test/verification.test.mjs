@@ -791,6 +791,31 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
   assert.equal(calls, 7);
 });
 
+test('concurrent Wikidata holders are retained and a major still excludes after evidence is saved', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const claims = (...ids) => ids.map(id => ({ mainsnak: { datavalue: { value: { id } } } }));
+  const wikidata = createWikidataArtist({ request: async input => {
+    const params = new URL(input).searchParams;
+    if (params.get('action') === 'wbsearchentities') return Response.json({ search: [{ id: 'Q1', label: 'Fixture' }] });
+    if (params.get('props') === 'claims') return Response.json({ entities: { Q1: { id: 'Q1', claims: {
+      P27: claims('Q155'), P106: claims('Q639669'), P264: claims('Q2', 'Q3'), P123: claims('Q4', 'Q5'),
+    } } } });
+    return Response.json({ entities: Object.fromEntries(Object.entries({
+      Q2: 'WM Brazil', Q3: 'Indie Records', Q4: 'First Publishing', Q5: 'Second Publishing',
+    }).map(([id, value]) => [id, { labels: { en: { value } } }])) });
+  } });
+  const candidate = { artist: 'Fixture', country: 'BR' };
+  const evidence = await wikidata(candidate.artist, candidate.country);
+  await addVerificationEvidence(db, 'bdr', 'fixture', evidence.map(item => ({ ...item, source: 'wikidata' })), '2026-01-01');
+  const history = (await getVerification(db, 'bdr', 'fixture', true)).evidence;
+  assert.deepEqual(history.filter(row => row.field === 'artist_player_label').map(row => row.value).sort(), ['Indie Records', 'WM Brazil']);
+  assert.deepEqual(history.filter(row => row.field === 'artist_player_publisher').map(row => row.value).sort(), ['First Publishing', 'Second Publishing']);
+  const latest = (await getVerification(db, 'bdr', 'fixture')).evidence;
+  assert.equal(latest.find(row => row.field === 'artist_major_label')?.value, 'WM Brazil');
+  assert.equal(scoringSignal(candidate, undefined, latest).excludedArtist, true);
+});
+
 test('artist research skips administratively disabled sources before checking Gemini eligibility', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());

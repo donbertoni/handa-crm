@@ -1,5 +1,6 @@
 import { normalizeSearch, marketCode } from './domain.mjs';
 import { ProviderDeferred, retryAfter } from './gemini-client.mjs';
+import { isMajor } from './bdr-eligibility.mjs';
 
 const countryIds = { AR: 'Q414', BO: 'Q750', BR: 'Q155', CL: 'Q298', CO: 'Q739', CR: 'Q800',
   CU: 'Q241', DO: 'Q786', EC: 'Q736', GT: 'Q774', HT: 'Q790', HN: 'Q783', MX: 'Q96', NI: 'Q811',
@@ -66,13 +67,15 @@ export function createWikidataArtist({ request = fetch, now = Date.now } = {}) {
     const today = new Date(now()).toISOString().slice(0, 10);
     const holders = ['label', 'publisher'].flatMap((field, i) => {
       const values = [...new Set(ids(entity, i ? 'P123' : 'P264', today))];
-      return values.length === 1 ? [[field, values[0]]] : [];
+      return values.map(id => [field, id]);
     });
     const labels = holders.length ? (await api({ action: 'wbgetentities', ids: holders.map(([, id]) => id).join('|'),
       props: 'labels', languages: language + '|en' })).entities : {};
     return [...(roles.length === 1 ? [item('role', roles[0])] : []), ...holders.flatMap(([field, id]) => {
       const value = labels?.[id]?.labels?.[language]?.value ?? labels?.[id]?.labels?.en?.value;
-      return typeof value === 'string' && value.trim() && value.length <= 250 ? [item(field, value.trim())] : [];
+      if (typeof value !== 'string' || !value.trim() || value.length > 250) return [];
+      return [item(field, value.trim()), ...(isMajor(value, field, Number(today.slice(0, 4)))
+        ? [{ field: 'artist_major_' + field, value: value.trim(), url, method: 'measured' }] : [])];
     })];
   };
 }
