@@ -8,7 +8,19 @@ const artists = new Set(['Q639669', 'Q177220', 'Q36834', 'Q753110', 'Q2252262'])
 const producers = new Set(['Q183945']);
 const entityId = /^Q[1-9]\d*$/;
 const normalize = value => normalizeSearch(value ?? '').replace(/[\p{P}\s]+/gu, ' ').trim();
-const ids = (entity, field) => (entity.claims?.[field] ?? []).filter(row => row.rank !== 'deprecated' && !row.qualifiers?.P582?.length)
+function currentClaim(row, today) {
+  const qualifies = (field, compare) => (row.qualifiers?.[field] ?? []).every(snak => {
+    const time = snak.datavalue?.value?.time;
+    const date = typeof time === 'string' && time.match(/^\+(\d{4})-(\d{2})-(\d{2})T/);
+    if (!date) return false;
+    const [, year, month, day] = date;
+    const boundary = month === '00' ? year : day === '00' ? year + '-' + month : date[0].slice(1, -1);
+    return compare(boundary, today.slice(0, boundary.length));
+  });
+  return qualifies('P580', (start, current) => start <= current) && qualifies('P582', (end, current) => end > current);
+}
+const ids = (entity, field, today) => (entity.claims?.[field] ?? []).filter(row => row.rank !== 'deprecated' &&
+  (today ? currentClaim(row, today) : !row.qualifiers?.P582?.length))
   .map(row => row.mainsnak?.datavalue?.value?.id).filter(id => entityId.test(id ?? ''));
 
 export function createWikidataArtist({ request = fetch, now = Date.now } = {}) {
@@ -51,8 +63,9 @@ export function createWikidataArtist({ request = fetch, now = Date.now } = {}) {
     const roles = [occupations.some(id => producers.has(id)) && 'producer', occupations.some(id => artists.has(id)) && 'artist'].filter(Boolean);
     const url = 'https://www.wikidata.org/wiki/' + entity.id;
     const item = (field, value) => ({ field: 'artist_player_' + field, value, url, method: 'listed' });
+    const today = new Date(now()).toISOString().slice(0, 10);
     const holders = ['label', 'publisher'].flatMap((field, i) => {
-      const values = [...new Set(ids(entity, i ? 'P123' : 'P264'))];
+      const values = [...new Set(ids(entity, i ? 'P123' : 'P264', today))];
       return values.length === 1 ? [[field, values[0]]] : [];
     });
     const labels = holders.length ? (await api({ action: 'wbgetentities', ids: holders.map(([, id]) => id).join('|'),

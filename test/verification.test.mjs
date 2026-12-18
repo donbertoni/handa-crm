@@ -747,8 +747,10 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
   const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
     rep, notes, stage) VALUES ('Private Name', 'Example Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
   const claim = id => [{ mainsnak: { datavalue: { value: { id } } } }];
+  const datedClaim = (id, dates) => ({ ...claim(id)[0], qualifiers: Object.fromEntries(Object.entries(dates)
+    .map(([field, day]) => [field, [{ datavalue: { value: { time: '+' + day + 'T00:00:00Z' } } }]])) });
   let calls = 0;
-  const wikidata = createWikidataArtist({ request: async input => {
+  const wikidata = createWikidataArtist({ now: () => Date.UTC(2026, 5, 1), request: async input => {
     calls++;
     const params = new URL(input).searchParams;
     if (params.get('action') === 'wbsearchentities') {
@@ -762,7 +764,9 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
       return Response.json({ query: { pages: { 1: { pageprops: { wikibase_item: 'Q1' } } } } });
     }
     if (params.get('props') === 'claims') return Response.json({ entities: {
-      Q1: { id: 'Q1', claims: { P27: claim('Q155'), P106: claim('Q183945'), P264: claim('Q3'), P123: claim('Q4') } },
+      Q1: { id: 'Q1', claims: { P27: claim('Q155'), P106: claim('Q183945'),
+        P264: [datedClaim('Q3', { P580: '2026-06-01', P582: '2026-06-02' }), datedClaim('Q5', { P580: '2026-06-02' })],
+        P123: [...claim('Q4'), datedClaim('Q6', { P582: '2026-06-01' }), datedClaim('Q7', { P582: '2026-05-31' })] } },
       Q2: { id: 'Q2', claims: { P27: claim('Q96'), P106: claim('Q183945'), P264: claim('Q5') } },
     } });
     assert.equal(params.get('ids'), 'Q3|Q4');
