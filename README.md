@@ -60,8 +60,9 @@ still approve each suggestion.
 See the [BDR context](context.md) and [BDR playbook](skills/bdr/SKILL.md) for
 the mandatory mainstream and major-label/publisher exclusions.
 For release cleanup, run `DATABASE_URL=… node scripts/discard-bdr-outsiders.mjs`
-to preview matching pending suggestions. Only after backing up production, pass
-`--apply` to dismiss those suggestions (not leads).
+to preview matching pending suggestions and flag existing leads using saved evidence only.
+Only after backing up production, pass `--apply` to move the matching suggestions
+to **Descartados** without deleting them or changing leads.
 
 Discovery searches MusicBrainz's public publisher listings by country as well.
 A publisher must have a corroborating website or YouTube link; the listing

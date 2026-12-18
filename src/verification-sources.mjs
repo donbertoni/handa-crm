@@ -299,30 +299,52 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         const id = url?.pathname.match(/\/(?:intl-[a-z]+\/)?artist\/([A-Za-z0-9]{22})(?:\/|$)/)?.[1];
         return id && candidate('spotify', id, subject.artist || subject.name, spLink(id))[0];
       },
+      async resolveSubject(subject, spend, { useMusicBrainz = false } = {}) {
+        const identity = this.linked(subject);
+        if (identity) return { identity };
+        const market = marketCode(subject.country);
+        const name = (subject.artist || subject.name)?.trim();
+        if (!market || !name) return { status: 'unavailable' };
+        const data = await spotify('search', { q: name, type: 'artist', market, limit: 10 }, spend);
+        const matches = new Map((data.artists?.items ?? []).filter(row => spotifyId.test(row.id) &&
+          normalized(row.name) === normalized(name)).map(row => [row.id, row]));
+        if (!matches.size) return { status: 'unavailable' };
+        const ambiguous = { status: 'ambiguous' };
+        if (!useMusicBrainz) return ambiguous;
+        let mbid = linkedMusicBrainz(subject, 'artist');
+        const channel = youtubeChannel(subject.youtube_url);
+        const linkedCatalog = Boolean(mbid);
+        if (!mbid && channel) {
+          const { artists } = await musicbrainz('artist', { query: 'artist:"' + name.replace(/["\\]/g, ' ') + '" AND country:' + market, limit: 6 }, spend);
+          const catalogs = (artists ?? []).filter(row => row.country === market && normalized(row.name) === normalized(name) && musicbrainzId.test(row.id));
+          if (catalogs.length === 1) mbid = catalogs[0].id;
+        }
+        if (!mbid) return ambiguous;
+        const profile = await musicbrainz('artist/' + mbid, { inc: 'url-rels' }, spend).catch(error => {
+          if (error.message !== 'HTTP 404') throw error;
+          return null;
+        });
+        if (!profile || profile.id !== mbid || normalized(profile.name) !== normalized(name) ||
+            profile.country && profile.country !== market) return ambiguous;
+        const links = (profile.relations ?? []).filter(row => !row.ended).map(row => row.url?.resource);
+        if (!linkedCatalog && !links.some(url => youtubeChannel(url)?.href === channel.href)) return ambiguous;
+        const corroborated = [...new Set(links.map(url => this.linked({ artist: name, spotify_url: url })?.id))]
+          .map(id => matches.get(id)).filter(Boolean);
+        const audience = row => Number.isSafeInteger(row.followers?.total) ? row.followers.total : null;
+        corroborated.sort((a, b) => (audience(b) ?? -1) - (audience(a) ?? -1));
+        const [first, second] = corroborated;
+        const dominant = second && corroborated.every(row => audience(row) !== null) &&
+          audience(first) > 0 && audience(first) >= 10 * audience(second);
+        if (!first || (second && !dominant)) return ambiguous;
+        return { identity: candidate('spotify', first.id, first.name, spLink(first.id))[0] };
+      },
       async artistLabelCredits(subject, spend, { useMusicBrainz = false } = {}) {
         const market = marketCode(subject.country);
         if (!market) return [];
-        const name = subject.artist.trim();
         const linkedId = this.linked(subject)?.id;
-        let id = linkedId;
-        if (!id) {
-          const data = await spotify('search', { q: name, type: 'artist', market, limit: 10 }, spend);
-          const matches = [...new Set((data.artists?.items ?? []).filter(row => spotifyId.test(row.id) &&
-            normalized(row.name) === normalized(name)).map(row => row.id))];
-          if (!matches.length) return [];
-          const mbid = useMusicBrainz && linkedMusicBrainz(subject, 'artist');
-          if (!mbid) return null;
-          const profile = await musicbrainz('artist/' + mbid, { inc: 'url-rels' }, spend).catch(error => {
-            if (error.message !== 'HTTP 404') throw error;
-            return null;
-          });
-          if (!profile || profile.id !== mbid || normalized(profile.name) !== normalized(name)) return null;
-          const linked = new Set((profile.relations ?? []).filter(row => !row.ended)
-            .map(row => this.linked({ artist: name, spotify_url: row.url?.resource })?.id));
-          const corroborated = matches.filter(match => linked.has(match));
-          if (corroborated.length !== 1) return null;
-          [id] = corroborated;
-        }
+        const { identity, status } = await this.resolveSubject(subject, spend, { useMusicBrainz });
+        if (!identity) return status === 'ambiguous' ? null : [];
+        const { id } = identity;
         const url = spLink(id);
         const items = metric('artist_player_spotify', url, url, 'listed');
         const matchesArtist = album => album.artists?.some(artist => artist.id === id);
@@ -426,8 +448,9 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           return url ? [url.href] : [];
         }) };
       },
-      async artistLabelCredits(subject, spend) {
-        const identity = await this.linked(subject) ?? await (async () => {
+      async artistLabelCredits(subject, spend, { releaseCredits = false } = {}) {
+        const linked = await this.linked(subject);
+        const identity = linked ?? await (async () => {
           if (!subject.country || !subject.artist) return null;
           const rows = (await this.search(subject.artist, spend)).filter(row =>
             row.country === subject.country && normalized(row.name) === normalized(subject.artist));
@@ -435,8 +458,17 @@ export function createVerificationSources({ env = process.env, request = fetch, 
         })();
         if (!identity) return [];
         try {
-          const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: 'label-rels' }, spend);
-          return artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
+          const channel = !linked && releaseCredits && youtubeChannel(subject.youtube_url);
+          const artist = await musicbrainz('artist/' + encodeURIComponent(identity.id), { inc: channel ? 'label-rels url-rels' : 'label-rels' }, spend);
+          if (channel && !(artist.relations ?? []).some(row => !row.ended && youtubeChannel(row.url?.resource)?.href === channel.href)) return [];
+          const evidence = artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
+          if (!releaseCredits || evidence.some(item => item.field === 'artist_major_label')) return evidence;
+          const { releases } = await musicbrainz('release', { artist: identity.id, inc: 'labels artist-credits', limit: 5 }, spend);
+          const major = (releases ?? []).filter(row => musicbrainzId.test(row.id) &&
+            row['artist-credit']?.[0]?.artist?.id === identity.id).flatMap(row =>
+            (row['label-info'] ?? []).map(info => ({ value: info.label?.name, url: 'https://musicbrainz.org/release/' + row.id })))
+            .find(info => isMajor(info.value, 'label'));
+          return [...evidence, ...(major ? metric('artist_player_release_label', major.value, major.url, 'listed') : [])];
         } catch (error) {
           if (error.message === 'HTTP 404') return [];
           throw error;
@@ -509,7 +541,8 @@ export function createVerificationSources({ env = process.env, request = fetch, 
   return adapters;
 }
 
-export async function resolveVerification(adapter, subject, spend) {
+export async function resolveVerification(adapter, subject, spend, options) {
+  if (adapter.resolveSubject) return adapter.resolveSubject(subject, spend, options);
   const linked = await adapter.linked?.(subject, spend);
   if (linked) return { identity: linked };
   const name = subject.artist || subject.name;

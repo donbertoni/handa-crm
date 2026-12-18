@@ -238,7 +238,8 @@ export function createVerification({ read, write, adapters, currentWeights, with
     if (artistProfileUrl) {
       metrics = [...metrics, ...majorAffiliationFields.flatMap(field => {
         const prior = previous.find(row => row.source === 'musicbrainz' && row.field === field);
-        return prior && prior.value !== 'null' && !metrics.some(item => item.field === field)
+        const listed = previous.find(row => row.source === 'musicbrainz' && row.field === field.replace('major_', 'player_'));
+        return (prior ? prior.value !== 'null' : listed && listed.value !== 'null') && !metrics.some(item => item.field === field)
           ? [{ field, value: null, url: artistProfileUrl, method: 'measured' }] : [];
       })];
     }
@@ -323,7 +324,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
             VALUES (?, ?, ?, 'running', ?, ?) ON CONFLICT (kind, target, source)
             DO UPDATE SET status = excluded.status, next_at = excluded.next_at, claim = excluded.claim`)
             .run(kind, job.target, source, iso(time + hour), job.claim);
-          return { job, subject, profile: await discoveryPayload(db, job) };
+          return { job, subject, profile: await discoveryPayload(db, job), useMusicBrainz: sources.includes('musicbrainz') };
         }
         for (const source of sources) {
           await db.prepare(`INSERT INTO verification_jobs (kind, target, source, next_at, status)
@@ -341,11 +342,12 @@ export function createVerification({ read, write, adapters, currentWeights, with
         const claim = randomUUID();
         await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
           WHERE kind = ? AND target = ? AND source = ?`).run(iso(now() + hour), claim, job.kind, job.target, job.source);
-        return { job: { ...job, claim }, subject: await findTarget(db, job), profile: await discoveryPayload(db, job) };
+        return { job: { ...job, claim }, subject: await findTarget(db, job), profile: await discoveryPayload(db, job),
+          useMusicBrainz: sources.includes('musicbrainz') };
       });
       if (!claimed) return false;
       if (!claimed.job) return claimed;
-      const { job, subject, profile } = claimed;
+      const { job, subject, profile, useMusicBrainz } = claimed;
       const producer = job.kind === 'lead' && job.source === 'youtube' && isProducerLead(subject,
         (await read(db => getVerification(db, job.kind, job.target))).evidence);
       let status = producer ? 'not_applicable' : 'unavailable', error = null, metrics = [], artistProfileUrl;
@@ -364,7 +366,7 @@ export function createVerification({ read, write, adapters, currentWeights, with
         const resolved = !subject || producer || subject.segment === 'b2b' ? null : profile ? { status: 'unavailable', identity: await adapter.linked?.({ ...subject,
           musicbrainz_artist_source_url: job.source === 'musicbrainz' && profile.musicbrainz_artist_source_url &&
             await sameYouTubeChannel(subject, profile) ? profile.musicbrainz_artist_source_url : null,
-        }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend);
+        }, spend) } : await resolveVerification(adapter, job.kind === 'lead' ? { ...subject, name: '' } : subject, spend, { useMusicBrainz });
         if (resolved?.identity) {
           metrics = resolved.metrics ?? await adapter.fetch(resolved.identity, spend);
           status = metrics.length ? 'verified' : 'unavailable';

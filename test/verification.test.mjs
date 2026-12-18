@@ -668,6 +668,58 @@ test('Spotify market-matched release credits defer on Retry-After, cache the tok
   assert.equal(matched.spotify.url, 'https://open.spotify.com/artist/' + artist);
 });
 
+test('Spotify resolves exact namesakes through a market-matched YouTube and MusicBrainz link, never reach alone', async () => {
+  const id = 'a'.repeat(22), other = 'b'.repeat(22), third = 'c'.repeat(22);
+  const mbid = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const youtube = 'https://www.youtube.com/channel/UC' + 'a'.repeat(22);
+  const subject = { artist: 'Same Name', country: 'BR', youtube_url: youtube };
+  let profileCountry = 'BR', link = true, followers = 500, multipleLinks = false;
+  const { spotify } = createVerificationSources({ env: { SPOTIFY_CLIENT_ID: 'fixture', SPOTIFY_CLIENT_SECRET: 'fixture',
+    MUSICBRAINZ_USER_AGENT: 'fixture' }, wait: async () => {}, request: async raw => {
+    const url = new URL(raw);
+    if (url.pathname === '/api/token') return Response.json({ access_token: 'fixture', expires_in: 3600 });
+    if (url.pathname === '/v1/search') {
+      assert.equal(url.searchParams.get('market'), 'BR');
+      return Response.json({ artists: { items: [[id, followers], [other, 50], [third, 2_000_000]]
+        .map(([id, total]) => ({ id, name: subject.artist, followers: total === null ? null : { total } })) } });
+    }
+    if (url.pathname === '/ws/2/artist') {
+      assert.match(url.searchParams.get('query'), /country:BR$/);
+      return Response.json({ artists: [{ id: mbid, name: subject.artist, country: 'BR' }] });
+    }
+    assert.equal(url.pathname, '/ws/2/artist/' + mbid);
+    const urls = ['https://open.spotify.com/artist/' + id];
+    if (multipleLinks) urls.push('https://open.spotify.com/artist/' + other);
+    if (link) urls.push(youtube);
+    return Response.json({ id: mbid, name: subject.artist, country: profileCountry, relations: urls.map(resource => ({ url: { resource } })) });
+  } });
+  const resolve = () => resolveVerification(spotify, subject, async () => true, { useMusicBrainz: true });
+  assert.equal((await resolve()).identity.id, id);
+  multipleLinks = true;
+  assert.equal((await resolve()).identity.id, id);
+  followers = null;
+  assert.deepEqual(await resolve(), { status: 'ambiguous' });
+  multipleLinks = false;
+  profileCountry = 'MX';
+  assert.deepEqual(await resolve(), { status: 'ambiguous' });
+  profileCountry = 'BR';
+  link = false;
+  assert.deepEqual(await resolve(), { status: 'ambiguous' });
+  assert.deepEqual(await resolveVerification(spotify, subject, async () => true), { status: 'ambiguous' });
+});
+
+test('BDR independent-label flag rejects regional majors without treating a Spotify release as a current deal', () => {
+  const lead = { id: 1, artist: 'Fixture Artist' };
+  const label = { field: 'artist_player_label', source: 'spotify', method: 'listed' };
+  for (const value of ['Universal Music Ltda.', 'Universal Music Ltda. (S&D)', 'WM Brazil Ltda.',
+    'Warner Music Brasil', 'Sony Music Entertainment Brasil', 'Som Livre', 'BMG Rights Management (Brazil) Ltda.']) {
+    const item = { ...label, value };
+    assert.equal(artistPlayers(lead, [item]).possibleB2b, false, value);
+    assert.equal(scoringSignal(lead, undefined, [item]).excludedArtist, undefined, value);
+  }
+  assert.equal(artistPlayers(lead, [{ ...label, value: 'Independent Music' }]).possibleB2b, true);
+});
+
 test('Topic daily budget failures persist and resume only at the next UTC window', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());

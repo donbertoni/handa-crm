@@ -6,6 +6,7 @@ import { assessment, scoringResult, scoringSignal } from './icp.mjs';
 import { latestInstruction } from './meetings.mjs';
 import { addVerificationEvidence, evidenceOwners, verificationFields } from './verification.mjs';
 import { resolveVerification, youtubeDetailUnits } from './verification-sources.mjs';
+import { bdrArtistCredits } from './bdr-artist-credits.mjs';
 
 export const maxDiscoveryCap = 20;
 const iso = ms => new Date(ms).toISOString();
@@ -111,7 +112,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const adapter = adapters[source];
       try {
         const identity = ['youtube', 'musicbrainz'].includes(source) ? identities[source] :
-          (await resolveVerification(adapter, draft, spend)).identity;
+          (await resolveVerification(adapter, draft, spend, { useMusicBrainz: sources.includes('musicbrainz') })).identity;
         if (!identity || !publicUrl(identity.url)) continue;
         const metrics = (source === 'youtube' ? identities.youtubeMetrics : undefined) ??
           await adapter.fetch(identity, spend, source === 'musicbrainz' ? identities.catalogProfile : undefined);
@@ -133,6 +134,11 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         counts.issues++;
       }
     }
+    if (!bdrExclusion(draft, evidence)) {
+      const result = await bdrArtistCredits(draft, { adapters, sources, spend, at: iso(now()) });
+      evidence.push(...result.evidence);
+      counts.issues += result.failed.length;
+    }
     return { draft, evidence };
   }
 
@@ -147,7 +153,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const current = await currentWeights(db);
       if (current.version !== weights.version) return 'explanation_pending';
       if (bdrExclusion(candidate, evidence) ||
-          assessment(scoringResult(scoringSignal(candidate), current.weights)).verdict !== 'high') return 'below_threshold';
+          assessment(scoringResult(scoringSignal(candidate, undefined, evidence), current.weights)).verdict !== 'high') return 'below_threshold';
       const { items: [item] } = await ingestBdr(db, { items: [candidate] }, enabled, current, run.id, evidence);
       if (item.status !== 'queued') return item.status === 'duplicate' ? 'duplicate' : 'issues';
       const row = await db.prepare('SELECT evaluation FROM bdr_candidates WHERE id = ?').get(item.id);
@@ -239,7 +245,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         await write(db => clearPending(db, candidate));
         return;
       }
-      const signals = scoringSignal(candidate);
+      const signals = scoringSignal(candidate, undefined, evidence);
       const { score, verdict } = assessment(scoringResult(signals, weights.weights));
       if (verdict !== 'high') {
         counts.below_threshold++;

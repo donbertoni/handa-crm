@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBdrDiscovery } from '../src/bdr-discovery.mjs';
-import { isMajor } from '../src/bdr-eligibility.mjs';
+import { excludedArtist, isMajor } from '../src/bdr-eligibility.mjs';
+import { bdrArtistCredits } from '../src/bdr-artist-credits.mjs';
 import { bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { assessment, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
@@ -48,11 +49,14 @@ test('BDR ingestion and ICP veto known superstars and major representation but n
     { name: 'Don Omar - Topic' }, { name: 'ShakiraVEVO' }, { name: 'Anitta (Official Artist Channel)' },
     { name: 'Karol G' }, { name: 'Anitta' },
     { name: 'Rubén Blades' }, { name: 'El Gran Combo de Puerto Rico' }, { name: 'Silvio Rodríguez' },
+    { name: 'Caetano Veloso - Topic' }, { name: 'Caetano Emanuel Viana Teles Veloso' }, { name: 'Gilberto Gil' },
     { name: 'Shakira', segment: 'b2b', business_type: 'label' },
     { name: 'Signed Artist', label_distributor: 'Signed with Sony Music Latin' },
     { name: 'Major Legal Name', label_distributor: 'Universal Music Group (UMG)' },
     { name: 'Major Renamed', label_distributor: 'Sony Music (formerly Sony BMG)' },
     { name: 'Major Acronym', label_distributor: 'Universal Music Brasil Ltda. (UMG)' },
+    { name: 'Universal Regional', label_distributor: 'Universal Music Ltda. (S&D)' },
+    { name: 'Warner Regional', label_distributor: 'WM Brazil' },
     { name: 'Major Publishing', publishing_situation: 'Warner/Chappell' },
     { name: 'Major Publishing Legal Name', publishing_situation: 'Universal Music Publishing Group (UMPG)' },
     { name: 'Declared Publishing', publishing_ownership: 'major' },
@@ -65,6 +69,8 @@ test('BDR ingestion and ICP veto known superstars and major representation but n
       { score: 0, verdict: 'low', reasons: ['out_of_icp'], evidence: null }, row.name);
   }
   assert.equal(assessment(scoringResult(scoringSignal(independent))).verdict, 'high');
+  for (const name of ['1Kilo', 'Hungria', 'Fernandinho'])
+    assert.equal(assessment(scoringResult(scoringSignal({ ...independent, name, catalog_start_year: 1985 }))).verdict, 'high');
   assert.equal(isMajor('Sony Music (until 2029)', 'label', 2026), true);
   assert.equal(isMajor('Sony Music (until 2026)', 'label', 2026), true);
   assert.equal(isMajor('Sony Music (until 2025)', 'label', 2026), false);
@@ -79,6 +85,66 @@ test('BDR ingestion and ICP veto known superstars and major representation but n
   const { items } = await ingestBdr(db, { items: [...rejected, independent] }, ['BR'], { version: 0, weights: initialWeights });
   assert.deepEqual(items.map(item => item.status), [...rejected.map(() => 'invalid'), 'queued']);
   assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), [independent.name]);
+});
+
+test('MusicBrainz and Wikidata can veto a high-scoring prospect despite ambiguous Spotify', async () => {
+  const artist = { name: 'Caetano Veloso - Topic', artist: 'Caetano Veloso', country: 'BR', youtube_views: 2_000_000_000 };
+  const unlistedAlias = { ...artist, name: 'Fixture Stage Alias', artist: 'Fixture Stage Alias' };
+  const at = '2026-12-01T00:00:00.000Z';
+  const lookup = async (majorSource, type, value) => bdrArtistCredits(unlistedAlias, {
+    at, spend: async () => {}, sources: ['spotify', 'musicbrainz'],
+    adapters: {
+      spotify: { artistLabelCredits: async () => null },
+      musicbrainz: { artistLabelCredits: async () => majorSource === 'musicbrainz' ? [
+        { field: 'artist_major_' + type, value, method: 'measured', url: 'https://musicbrainz.org/artist/example' },
+      ] : [] },
+      wikidataArtist: async () => majorSource === 'wikidata' ? [
+        { field: 'artist_player_' + type, value, method: 'listed', url: 'https://www.wikidata.org/wiki/Q1' },
+      ] : [],
+    },
+  });
+  const { evidence: ambiguous } = await lookup(null);
+  assert.equal(excludedArtist(artist, ambiguous), 'mainstream_artist');
+  for (const [source, type, holder] of [
+    ['musicbrainz', 'label', 'PolyGram'], ['wikidata', 'label', 'Universal Music Ltda.'], ['wikidata', 'publisher', 'BMG Rights Management (Brazil) Ltda.'],
+  ]) {
+    const { evidence } = await lookup(source, type, holder);
+    assert.equal(excludedArtist(unlistedAlias, evidence), 'major_' + type);
+    assert.equal(scoringResult(scoringSignal(unlistedAlias, undefined, evidence)).score, 0);
+  }
+  for (const source of ['spotify', 'youtube']) {
+    const release = { field: 'artist_player_label', value: 'WM Brazil', method: 'listed', source };
+    assert.equal(excludedArtist(unlistedAlias, [release]), null);
+  }
+  assert.equal(excludedArtist(unlistedAlias, [
+    { field: 'artist_major_label', value: null, method: 'measured', source: 'musicbrainz' },
+    { field: 'artist_player_label', value: 'WM Brazil', method: 'listed', source: 'musicbrainz' },
+  ]), null);
+});
+
+test('discovery filters Caetano and a Wikidata major-label artist while retaining a large independent act', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const names = ['Caetano Veloso - Topic', 'Fixture Major', '1Kilo'];
+  const adapters = {
+    youtube: {
+      available: true,
+      discover: async () => names.map((name, i) => ({ name, id: String(i), source: 'youtube', url: 'https://www.youtube.com/@fixture' + i })),
+      fetch: async profile => [{ field: 'youtube_views', value: 8_000_000_000, method: 'measured', url: profile.url },
+        { field: 'artist_country', value: 'BR', method: 'measured', url: profile.url }],
+    },
+    spotify: { available: true, resolveSubject: async () => ({ status: 'ambiguous' }), artistLabelCredits: async () => null },
+    wikidataArtist: async name => name === names[1] ? [{ field: 'artist_player_label',
+      value: 'WM Brazil', url: 'https://www.wikidata.org/wiki/Q1', method: 'listed' }] : [],
+  };
+  const read = work => work(db);
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now });
+  const evaluate = async (signals, weights) => ({ ...scoringResult(signals, weights, ['streaming']), model: 'gemini-fixture' });
+  const discovery = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, now, evaluate, enabledMarkets: async () => ['BR'] });
+  assert.equal(await discovery.tick(), true);
+  assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), ['1Kilo']);
 });
 
 test('B2B scores use independently evidenced factors and leave unknown values unscored', () => {

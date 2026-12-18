@@ -826,7 +826,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           if (artistChanged) await detachArtistPlayerEvidence(db, id);
           else {
             if (youtubeChanged) await detachArtistPlayerEvidence(db, id, 'youtube');
-            if (spotifyChanged || artistCountryChanged) await detachArtistPlayerEvidence(db, id, 'spotify');
+            if (spotifyChanged || artistCountryChanged || youtubeChanged && !old.spotify_url && !linkedMusicBrainz(old, 'artist'))
+              await detachArtistPlayerEvidence(db, id, 'spotify');
             if (artistCountryChanged) await detachArtistPlayerEvidence(db, id, 'wikidata');
           }
           const remaining = (await getVerification(db, 'lead', id)).evidence;
@@ -851,9 +852,16 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       } else {
         let seeded = false;
         if (evaluation) {
-          if (!profileChanged && next.segment !== 'b2b') seeded = await seedIcpFromSnapshot(db, id, evaluation.snapshot);
-          await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
           const { signals, verification } = snapshot;
+          const saved = scoringSignal({ ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage },
+            undefined, profileChanged ? [] : verification);
+          if (!profileChanged && next.segment !== 'b2b') {
+            const result = saved.excludedArtist && !signals?.excludedArtist
+              ? JSON.stringify({ ...snapshot, ...assessment(scoringResult(saved)), signals: saved, model: null })
+              : evaluation.snapshot;
+            seeded = await seedIcpFromSnapshot(db, id, result);
+          }
+          await db.prepare('DELETE FROM prospect_evaluations WHERE id = ?').run(input.evaluationId);
           if (verification) {
             if (profileChanged) await verificationAgent.enqueueLead(db, id);
             else {
@@ -863,10 +871,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
             await markChatLeadCreated(db, user.id, input.evaluationId);
           }
           if (seeded) {
-            const saved = scoringSignal({ ...Object.fromEntries(leadFields.map((field, i) => [field, values[i]])), stage: next.stage },
-              undefined, verification);
-            if (signals ? JSON.stringify(saved) !== JSON.stringify({ ...signals, stage: signals.stage ?? 'prospecting' })
-              : saved.stage !== 'prospecting') await invalidateScore(id);
+            if (!saved.excludedArtist && (signals ? JSON.stringify(saved) !== JSON.stringify({ ...signals, stage: signals.stage ?? 'prospecting' })
+              : saved.stage !== 'prospecting')) await invalidateScore(id);
           }
         }
         await log(id, 'Lead cadastrado · ' + stageName(next.stage),
@@ -999,7 +1005,7 @@ export function createApp(store, {
   fireflies = createFireflies(),
   firefliesKey = process.env.HANDA_FIREFLIES_ENCRYPTION_KEY,
   extractPlaybookText = extractPlaybook,
-  verificationAdapters = createVerificationSources(),
+  verificationAdapters = { ...createVerificationSources(), wikidataArtist: createWikidataArtist() },
   agentToken = process.env.HANDA_AGENT_TOKEN,
   verificationInterval = 15000,
   discoveryInterval = 300000,
@@ -1079,7 +1085,7 @@ export function createApp(store, {
   const verification = createVerification({ read: withDatabase, write, adapters: verificationAdapters, currentWeights,
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
   const artistResearch = createArtistPlayerResearch({ read: withDatabase, write, adapters: verificationAdapters,
-    verifier: verification, lookupArtist: gemini?.lookupArtist, wikidata: createWikidataArtist() });
+    verifier: verification, lookupArtist: gemini?.lookupArtist, wikidata: verificationAdapters.wikidataArtist ?? createWikidataArtist() });
   const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz, verification });
   const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
@@ -1146,7 +1152,7 @@ export function createApp(store, {
               evidence: (await getVerification(db, 'bdr', row.id)).evidence, instruction: await latestInstruction(db, 'icp'),
             }));
             if (bdrExclusion(payload, evidence)) continue;
-            const result = await evaluate(scoringSignal(payload), old.weights, instruction.instruction);
+            const result = await evaluate(scoringSignal(payload, undefined, evidence), old.weights, instruction.instruction);
             const evaluation = JSON.stringify({ ...old, ...assessment(result) });
             await write(async db => {
               await db.prepare("UPDATE bdr_candidates SET evaluation = ?, model = ? WHERE id = ? AND status = 'pending' AND evaluation = ?")
