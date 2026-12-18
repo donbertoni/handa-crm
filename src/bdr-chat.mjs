@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth.mjs';
-import { bdrCandidate, duplicateBdrArtist, ingestBdr } from './bdr.mjs';
+import { bdrCandidate, bdrExclusion, duplicateBdrArtist, ingestBdr } from './bdr.mjs';
+import { bdrArtistCredits } from './bdr-artist-credits.mjs';
 import { canReview, marketCode, publicUrl } from './domain.mjs';
 import { assessment, icpFormulaVersion, scoringResult, scoringSignal } from './icp.mjs';
 import { latestInstruction } from './meetings.mjs';
@@ -9,6 +10,7 @@ import { youtubeDetailUnits } from './verification-sources.mjs';
 
 const bad = key => { throw new HttpError(400, key); };
 const profileLinkFields = ['youtube_url', 'spotify_url'];
+const chatArtistName = ({ artist, youtube_url }) => youtube_url ? artist.replace(/\s+-\s+topic$/i, '') : artist;
 export function chatProfileMatches(profile, field) {
   if (!profile || profileLinkFields.some(key => field(key) !== publicUrl(profile[key]))) return false;
   const savedSources = new Set((field('enrichment_sources') ?? '').split('\n'));
@@ -52,7 +54,7 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
           const result = state.result;
           if (!result || result.created || result.evaluationId !== input.evaluationId) bad('Selecione um perfil do artista.');
           const { draft: evaluated, evidence, evaluation } = result;
-          const artist = evaluated.youtube_url ? evaluated.artist.replace(/\s+-\s+topic$/i, '') : evaluated.artist;
+          const artist = chatArtistName(evaluated);
           const draft = { ...evaluated, name: artist, artist };
           const rows = await db.prepare("SELECT id, payload, status FROM bdr_candidates WHERE status IN ('pending', 'dismissed')").all();
           const existing = duplicateBdrArtist(rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, status: row.status })), draft);
@@ -136,9 +138,14 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
       const draft = { name: profiles[0].name, artist: profiles[0].name, country: query.country,
         ...Object.fromEntries(evidence.filter(item => verificationFields.includes(item.field)).map(item => [item.field, item.value])) };
       for (const profile of profiles) if (['youtube', 'spotify'].includes(profile.source)) draft[profile.source + '_url'] = profile.url;
+      const catalog = profiles.find(profile => profile.source === 'musicbrainz');
+      if (catalog) draft.musicbrainz_artist_source_url = catalog.url;
       const sourceUrls = [...new Set(profiles.filter(profile => !profileLinkFields.includes(profile.source + '_url'))
         .map(profile => publicUrl(profile.url)).filter(Boolean))];
       if (sourceUrls.length) draft.enrichment_sources = sourceUrls.join('\n');
+      const credits = bdrExclusion(draft, evidence) ? { evidence: [], failed: [] } :
+        await bdrArtistCredits({ ...draft, artist: chatArtistName(draft) }, { adapters, sources, spend, at, checkMusicBrainz: !catalog });
+      evidence.push(...credits.evidence);
       const signals = scoringSignal(draft, undefined, evidence);
       const fallback = scoringResult(signals, scoring.weights);
       const review = fallback.score == null || signals.excludedArtist || !model
@@ -147,7 +154,8 @@ export function createBdrChat({ read, write, adapters, verification, currentWeig
       const evaluation = { ...assessment(review ?? fallback), version: scoring.version, formulaVersion: icpFormulaVersion,
         at, country: query.country, instructionVersion: instruction.version, model: review?.model ?? (review ? model : null), signals,
         verification: evidence, profile: { artist: draft.artist, youtube_url: draft.youtube_url ?? null, spotify_url: draft.spotify_url ?? null, sourceUrls } };
-      const failedSources = [...new Set([...state.failedSources ?? [], ...profiles.filter((_, i) => fetched[i].status === 'rejected').map(profile => profile.source)])];
+      const failedSources = [...new Set([...state.failedSources ?? [], ...profiles.filter((_, i) => fetched[i].status === 'rejected').map(profile => profile.source),
+        ...credits.failed])];
       const next = { ...state, failedSources, result: { evaluationId, draft, evidence, evaluation } };
       await write(async db => {
         if (state.result) await db.prepare('DELETE FROM prospect_evaluations WHERE id = ? AND owner = ?').run(state.result.evaluationId, owner);

@@ -748,7 +748,7 @@ const growthOptions = () => [['', t("Não definido")], ['declining', t("Em queda
 const icpLabels = { usAudience: 'Público nos EUA', streaming: 'Audiência nas plataformas', catalog: 'Catálogo musical',
   roster: 'Artistas no catálogo', distribution: 'Mercados de distribuição', latam: 'Mercado na América Latina',
   ownership: 'Titularidade editorial', growth: 'Crescimento recente', tier: 'Tier', insufficient: 'Dados insuficientes',
-  out_of_icp: 'Fora do ICP: superestrela global ou vínculo ativo com major' };
+  out_of_icp: 'Fora do ICP: nome na lista de bloqueio ou vínculo ativo com major' };
 const icpReasonLabel = reason => Object.hasOwn(icpLabels, reason) ? t(icpLabels[reason]) : reason;
 const icpReasonText = lead => (lead.localized?.locale === locale ? lead.localized.icp_reasons ?? icpReasons(lead) : icpReasons(lead))
   .map(icpReasonLabel).join(' · ');
@@ -779,7 +779,7 @@ function icpBadge(lead) {
 }
 
 const prospectNumbers = ['youtube_views', 'spotify_monthly_listeners', 'us_listeners', 'us_share_bps', 'tracks', 'catalog_start_year'];
-const verificationSources = { youtube: 'YouTube', spotify: 'Spotify', musicbrainz: 'MusicBrainz', lastfm: 'Last.fm', bandsintown: 'Bandsintown', public_contacts: 'Contatos profissionais públicos' };
+const verificationSources = { youtube: 'YouTube', spotify: 'Spotify', musicbrainz: 'MusicBrainz', wikidata: 'Wikidata', lastfm: 'Last.fm', bandsintown: 'Bandsintown', public_contacts: 'Contatos profissionais públicos' };
 const verificationFields = { artist_country: 'País do artista', youtube_views: 'Visualizações no YouTube', youtube_subscribers: 'Inscritos no YouTube',
   spotify_followers: 'Seguidores no Spotify', spotify_popularity: 'Popularidade no Spotify', spotify_genres: 'Gêneros no Spotify',
   musicbrainz_releases: 'Lançamentos no MusicBrainz', musicbrainz_songwriting_credits: 'Créditos de composição no MusicBrainz',

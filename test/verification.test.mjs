@@ -668,6 +668,58 @@ test('Spotify market-matched release credits defer on Retry-After, cache the tok
   assert.equal(matched.spotify.url, 'https://open.spotify.com/artist/' + artist);
 });
 
+test('Spotify resolves exact namesakes through a market-matched YouTube and MusicBrainz link, never reach alone', async () => {
+  const id = 'a'.repeat(22), other = 'b'.repeat(22), third = 'c'.repeat(22);
+  const mbid = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const youtube = 'https://www.youtube.com/channel/UC' + 'a'.repeat(22);
+  const subject = { artist: 'Same Name', country: 'BR', youtube_url: youtube };
+  let profileCountry = 'BR', link = true, followers = 500, multipleLinks = false;
+  const { spotify } = createVerificationSources({ env: { SPOTIFY_CLIENT_ID: 'fixture', SPOTIFY_CLIENT_SECRET: 'fixture',
+    MUSICBRAINZ_USER_AGENT: 'fixture' }, wait: async () => {}, request: async raw => {
+    const url = new URL(raw);
+    if (url.pathname === '/api/token') return Response.json({ access_token: 'fixture', expires_in: 3600 });
+    if (url.pathname === '/v1/search') {
+      assert.equal(url.searchParams.get('market'), 'BR');
+      return Response.json({ artists: { items: [[id, followers], [other, 50], [third, 2_000_000]]
+        .map(([id, total]) => ({ id, name: subject.artist, followers: total === null ? null : { total } })) } });
+    }
+    if (url.pathname === '/ws/2/artist') {
+      assert.match(url.searchParams.get('query'), /country:BR$/);
+      return Response.json({ artists: [{ id: mbid, name: subject.artist, country: 'BR' }] });
+    }
+    assert.equal(url.pathname, '/ws/2/artist/' + mbid);
+    const urls = ['https://open.spotify.com/artist/' + id];
+    if (multipleLinks) urls.push('https://open.spotify.com/artist/' + other);
+    if (link) urls.push(youtube);
+    return Response.json({ id: mbid, name: subject.artist, country: profileCountry, relations: urls.map(resource => ({ url: { resource } })) });
+  } });
+  const resolve = () => resolveVerification(spotify, subject, async () => true, { useMusicBrainz: true });
+  assert.equal((await resolve()).identity.id, id);
+  multipleLinks = true;
+  assert.equal((await resolve()).identity.id, id);
+  followers = null;
+  assert.deepEqual(await resolve(), { status: 'ambiguous' });
+  multipleLinks = false;
+  profileCountry = 'MX';
+  assert.deepEqual(await resolve(), { status: 'ambiguous' });
+  profileCountry = 'BR';
+  link = false;
+  assert.deepEqual(await resolve(), { status: 'ambiguous' });
+  assert.deepEqual(await resolveVerification(spotify, subject, async () => true), { status: 'ambiguous' });
+});
+
+test('BDR independent-label flag rejects regional majors without treating a Spotify release as a current deal', () => {
+  const lead = { id: 1, artist: 'Fixture Artist' };
+  const label = { field: 'artist_player_label', source: 'spotify', method: 'listed' };
+  for (const value of ['Universal Music Ltda.', 'Universal Music Ltda. (S&D)', 'WM Brazil Ltda.',
+    'Warner Music Brasil', 'Sony Music Entertainment Brasil', 'Som Livre', 'BMG Rights Management (Brazil) Ltda.']) {
+    const item = { ...label, value };
+    assert.equal(artistPlayers(lead, [item]).possibleB2b, false, value);
+    assert.equal(scoringSignal(lead, undefined, [item]).excludedArtist, undefined, value);
+  }
+  assert.equal(artistPlayers(lead, [{ ...label, value: 'Independent Music' }]).possibleB2b, true);
+});
+
 test('Topic daily budget failures persist and resume only at the next UTC window', async t => {
   const db = openDb(':memory:', { demo: false });
   t.after(() => db.close());
@@ -695,8 +747,10 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
   const { id } = db.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source,
     rep, notes, stage) VALUES ('Private Name', 'Example Artist', '', '', 'BR', '', '', '', '', '', 1, '', 'prospecting') RETURNING id`).get();
   const claim = id => [{ mainsnak: { datavalue: { value: { id } } } }];
+  const datedClaim = (id, dates) => ({ ...claim(id)[0], qualifiers: Object.fromEntries(Object.entries(dates)
+    .map(([field, day]) => [field, [{ datavalue: { value: { time: '+' + day + 'T00:00:00Z' } } }]])) });
   let calls = 0;
-  const wikidata = createWikidataArtist({ request: async input => {
+  const wikidata = createWikidataArtist({ now: () => Date.UTC(2026, 5, 1), request: async input => {
     calls++;
     const params = new URL(input).searchParams;
     if (params.get('action') === 'wbsearchentities') {
@@ -710,7 +764,9 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
       return Response.json({ query: { pages: { 1: { pageprops: { wikibase_item: 'Q1' } } } } });
     }
     if (params.get('props') === 'claims') return Response.json({ entities: {
-      Q1: { id: 'Q1', claims: { P27: claim('Q155'), P106: claim('Q183945'), P264: claim('Q3'), P123: claim('Q4') } },
+      Q1: { id: 'Q1', claims: { P27: claim('Q155'), P106: claim('Q183945'),
+        P264: [datedClaim('Q3', { P580: '2026-06-01', P582: '2026-06-02' }), datedClaim('Q5', { P580: '2026-06-02' })],
+        P123: [...claim('Q4'), datedClaim('Q6', { P582: '2026-06-01' }), datedClaim('Q7', { P582: '2026-05-31' })] } },
       Q2: { id: 'Q2', claims: { P27: claim('Q96'), P106: claim('Q183945'), P264: claim('Q5') } },
     } });
     assert.equal(params.get('ids'), 'Q3|Q4');
@@ -733,6 +789,31 @@ test('Wikidata uses exact market-matched artist identity and caches cited role, 
   assert.equal(calls, 3);
   assert.equal((await wikidata('Example Alias', 'BR')).find(item => item.field === 'artist_player_label').value, 'Mainstreet Records');
   assert.equal(calls, 7);
+});
+
+test('concurrent Wikidata holders are retained and a major still excludes after evidence is saved', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const claims = (...ids) => ids.map(id => ({ mainsnak: { datavalue: { value: { id } } } }));
+  const wikidata = createWikidataArtist({ request: async input => {
+    const params = new URL(input).searchParams;
+    if (params.get('action') === 'wbsearchentities') return Response.json({ search: [{ id: 'Q1', label: 'Fixture' }] });
+    if (params.get('props') === 'claims') return Response.json({ entities: { Q1: { id: 'Q1', claims: {
+      P27: claims('Q155'), P106: claims('Q639669'), P264: claims('Q2', 'Q3'), P123: claims('Q4', 'Q5'),
+    } } } });
+    return Response.json({ entities: Object.fromEntries(Object.entries({
+      Q2: 'WM Brazil', Q3: 'Indie Records', Q4: 'First Publishing', Q5: 'Second Publishing',
+    }).map(([id, value]) => [id, { labels: { en: { value } } }])) });
+  } });
+  const candidate = { artist: 'Fixture', country: 'BR' };
+  const evidence = await wikidata(candidate.artist, candidate.country);
+  await addVerificationEvidence(db, 'bdr', 'fixture', evidence.map(item => ({ ...item, source: 'wikidata' })), '2026-01-01');
+  const history = (await getVerification(db, 'bdr', 'fixture', true)).evidence;
+  assert.deepEqual(history.filter(row => row.field === 'artist_player_label').map(row => row.value).sort(), ['Indie Records', 'WM Brazil']);
+  assert.deepEqual(history.filter(row => row.field === 'artist_player_publisher').map(row => row.value).sort(), ['First Publishing', 'Second Publishing']);
+  const latest = (await getVerification(db, 'bdr', 'fixture')).evidence;
+  assert.equal(latest.find(row => row.field === 'artist_major_label')?.value, 'WM Brazil');
+  assert.equal(scoringSignal(candidate, undefined, latest).excludedArtist, true);
 });
 
 test('artist research skips administratively disabled sources before checking Gemini eligibility', async t => {
@@ -1170,6 +1251,20 @@ test('MusicBrainz artist work relations and label profiles provide budgeted righ
   assert.equal((await getVerification(db, 'lead', 1, true)).evidence.length, 1);
 });
 
+test('MusicBrainz preserves a confirmed major publisher when only the artist request fits the budget', async () => {
+  const artist = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+  const url = 'https://musicbrainz.org/artist/' + artist;
+  const { musicbrainz } = createVerificationSources({ request: async request => {
+    assert.equal(new URL(request).pathname, '/ws/2/artist/' + artist);
+    return Response.json({ relations: [{ type: 'publishing contract', label: { name: 'BMG Rights Management' } }] });
+  } });
+  let attempts = 0;
+  const evidence = await musicbrainz.artistLabelCredits({ artist: 'Fixture', musicbrainz_artist_source_url: url },
+    async () => ++attempts === 1, { releaseCredits: true });
+  assert.ok(evidence.some(item => item.field === 'artist_major_publisher' && item.value === 'BMG Rights Management'));
+  assert.equal(attempts, 1);
+});
+
 test('only ICP falls back from Gemini to the configured OpenRouter model', async () => {
   const signals = scoringSignal({ youtube_views: 10000, notes: 'private detail' });
   const llm = createLlm({ gemini: { key: 'test', wait: async () => {}, request: async () => new Response(null, { status: 403 }) },
@@ -1203,7 +1298,9 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   insert.run('B', 'b@example.test', hash);
   const url = 'https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv';
   const catalogUrl = 'https://musicbrainz.org/artist/catalog';
+  const creditLookups = [];
   const verificationAdapters = {
+    wikidataArtist: async (name, country) => { creditLookups.push({ name, country }); return []; },
     youtube: { available: true,
       async search(name, spend) {
         if (!await spend('youtube', 100)) throw new Error('budget');
@@ -1434,6 +1531,7 @@ test('scheduler authorization, source controls, Partner chat isolation and evide
   const topicIndex = topicSearch.candidates.findIndex(row => row.id === 'topic');
   const topic = (await call('bdr/chat', { cookie: admin, data: { action: 'select', indices: [topicIndex] } })).result.result;
   assert.equal(topic.draft.artist, 'Topic Fixture - Topic');
+  assert.deepEqual(creditLookups.at(-1), { name: 'Topic Fixture', country: 'BR' });
   const namesakeId = '00000000-0000-4000-8000-000000000003';
   db.prepare("INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, 'BR', ?, ?, ?)")
     .run(namesakeId, namesakeId, JSON.stringify({ name: 'Topic Fixture', artist: 'Topic Fixture', country: 'BR', youtube_url: url }),

@@ -163,7 +163,8 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
       continue;
     }
     const id = randomUUID(), at = new Date().toISOString();
-    const evaluation = { ...assessment(scoringResult(scoringSignal(candidate), weights)), version, formulaVersion: icpFormulaVersion, weights, at };
+    const evaluation = { ...assessment(scoringResult(scoringSignal(candidate, undefined, evidence), weights)),
+      version, formulaVersion: icpFormulaVersion, weights, at };
     await db.prepare('INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, runId, candidate.country, JSON.stringify(candidate), JSON.stringify(evaluation), at);
     identities.push(bdrIdentity({ ...candidate, id }));

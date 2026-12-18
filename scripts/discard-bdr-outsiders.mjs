@@ -14,7 +14,7 @@ try {
   await client.query("SET LOCAL statement_timeout = '10s'");
   const { rows } = await client.query(`SELECT id, country, payload FROM handa.bdr_candidates
     WHERE status = 'pending' AND lead IS NULL ORDER BY created, id` + (apply ? ' FOR UPDATE' : ''));
-  const { rows: evidence } = await client.query(`SELECT DISTINCT ON (target, source, field) target, field, value, method
+  const { rows: evidence } = await client.query(`SELECT DISTINCT ON (target, source, field) target, source, field, value, method
     FROM handa.verification_evidence WHERE kind = 'bdr' AND target = ANY($1::text[])
     ORDER BY target, source, field, verified_at DESC, id DESC`, [rows.map(row => row.id)]);
   const byId = Map.groupBy(evidence, row => row.target);
@@ -30,8 +30,21 @@ try {
     }
     candidates.push({ id: row.id, name: payload.artist || payload.name, country: row.country, reason });
   }
+  const { rows: leads } = await client.query(`SELECT id, name, artist, country, segment, distributor, publisher, publishing_ownership
+    FROM handa.leads WHERE is_demo = 0 ORDER BY id`);
+  const { rows: leadEvidence } = await client.query(`SELECT DISTINCT ON (target, source, field) target, source, field, value, method
+    FROM handa.verification_evidence WHERE kind = 'lead' AND target = ANY($1::text[])
+      AND field IN ('artist_player_label', 'artist_player_publisher', 'artist_major_label', 'artist_major_publisher')
+    ORDER BY target, source, field, verified_at DESC, id DESC`, [leads.map(lead => String(lead.id))]);
+  const byLead = Map.groupBy(leadEvidence, row => row.target);
+  const flaggedLeads = leads.flatMap(lead => {
+    const signals = (byLead.get(String(lead.id)) ?? []).map(item => ({ ...item, value: JSON.parse(item.value) }));
+    const reason = excludedPublisher(lead) ? 'excluded_publisher' : excludedArtist(lead, signals);
+    return reason ? [{ id: lead.id, name: lead.artist || lead.name, country: lead.country, reason }] : [];
+  });
   await client.query('COMMIT');
-  console.log(JSON.stringify({ mode: apply ? 'apply' : 'dry-run', scanned: rows.length, candidates }, null, 2));
+  console.log(JSON.stringify({ mode: apply ? 'apply' : 'dry-run', scanned: rows.length, candidates,
+    leadsScanned: leads.length, flaggedLeads }, null, 2));
 } catch (error) {
   console.error('BDR discard failed:', error.code ?? error.name);
   process.exitCode = 1;

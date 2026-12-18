@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isMajor } from './bdr-eligibility.mjs';
+import { excludedArtist, isMajor } from './bdr-eligibility.mjs';
 import { isProducerLead, publicUrl } from './domain.mjs';
 import { addVerificationEvidence, getVerification } from './verification.mjs';
 import { linkedMusicBrainz } from './verification-sources.mjs';
@@ -11,7 +11,8 @@ const identityOf = lead => lead.segment === 'b2c' && lead.artist?.trim() && {
 };
 const queryKey = (identity, source, lead) => {
   const profile = source === 'musicbrainz' ? linkedMusicBrainz(lead, 'artist') :
-    source === 'youtube' ? lead.youtube_url : source === 'spotify' ? [lead.spotify_url, linkedMusicBrainz(lead, 'artist')] : null;
+    source === 'youtube' ? lead.youtube_url : source === 'spotify' ? [lead.spotify_url, linkedMusicBrainz(lead, 'artist'),
+      ...(!lead.spotify_url && !linkedMusicBrainz(lead, 'artist') && lead.youtube_url ? [lead.youtube_url] : [])] : null;
   return createHash('sha256').update(JSON.stringify(profile ? { ...identity, profile } : identity)).digest('hex');
 };
 const publicSource = value => {
@@ -26,7 +27,10 @@ export function artistPlayers(lead, evidence) {
     return [key, row ? { value: row.value, url: row.url, source: row.source } : null];
   }));
   const rightsHolders = ['label', 'publisher'].filter(key => fields[key]);
-  const possibleB2b = rightsHolders.length > 0 && rightsHolders.every(key => !isMajor(fields[key].value, key));
+  const possibleB2b = rightsHolders.length > 0 && !excludedArtist(lead, evidence) &&
+    rightsHolders.every(key => !isMajor(fields[key].value, 'label') && !isMajor(fields[key].value, 'publisher')) &&
+    !isMajor(fields.distributor?.value, 'label') &&
+    !evidence.some(item => item.field === 'artist_player_release_label' && isMajor(item.value, 'label'));
   return { ...fields, possibleB2b, producer: isProducerLead(lead, evidence) };
 }
 
@@ -98,7 +102,8 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
       .get(lead.id, key, source);
     if (cached?.status === 'found' && !cached.applied) return { key, items: JSON.parse(cached.items) };
     const legacyFailure = source === 'gemini_search' && cached?.status === 'error';
-    const useMusicBrainz = source === 'spotify' && Boolean(linkedMusicBrainz(lead, 'artist')) &&
+    const spotifyCanUseMusicBrainz = source === 'spotify' && Boolean(linkedMusicBrainz(lead, 'artist') || lead.youtube_url);
+    const useMusicBrainz = spotifyCanUseMusicBrainz &&
       (await verifier.activeSources(db)).includes('musicbrainz');
     const retryAmbiguous = useMusicBrainz && cached?.status === 'ambiguous_without_musicbrainz';
     if (cached && !legacyFailure && !retryAmbiguous && !['deferred', 'running'].includes(cached.status)) return 'cached';
@@ -120,7 +125,9 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
   const attach = async (db, id, source, key, items) => {
     await addVerificationEvidence(db, 'lead', id, items.map(item => ({ ...item, source })), new Date().toISOString());
     await db.prepare('UPDATE artist_research_runs SET applied = 1 WHERE lead = ? AND query_key = ? AND source = ?').run(id, key, source);
-    if (items.some(item => /^artist_(?:major_|player_role)/.test(item.field))) await verifier.rescoreArtistPlayers(db, id);
+    const affectsScore = items.some(item => /^artist_(?:major_|player_role)/.test(item.field) ||
+      source === 'wikidata' && ['label', 'publisher'].some(type => item.field === playerField(type) && isMajor(item.value, type)));
+    if (affectsScore) await verifier.rescoreArtistPlayers(db, id);
   };
   return {
     async retryDue() {
@@ -175,7 +182,8 @@ export function createArtistPlayerResearch({ read, write, adapters, verifier, lo
           return 'error';
         }
         const outcome = nextAttempt ? 'deferred' : error ? 'failed' : items === null ? 'ambiguous' : items.length ? 'found' : 'not_found';
-        const storedOutcome = outcome === 'ambiguous' && !claim.useMusicBrainz && linkedMusicBrainz(claim.lead, 'artist')
+        const storedOutcome = source === 'spotify' && outcome === 'ambiguous' && !claim.useMusicBrainz &&
+          (linkedMusicBrainz(claim.lead, 'artist') || claim.lead.youtube_url)
           ? 'ambiguous_without_musicbrainz' : outcome;
         const saved = await db.prepare(`UPDATE artist_research_runs SET status = ?, items = ?, next_attempt = ?
           WHERE lead = ? AND query_key = ? AND source = ? AND next_attempt = ? RETURNING lead`)

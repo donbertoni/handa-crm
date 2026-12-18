@@ -9,14 +9,27 @@ const mainstream = new Set([
   'Shakira', 'Shakira Isabel Mebarak Ripoll', 'Don Omar', 'William Omar Landrón Rivera',
   'Bad Bunny', 'Benito Antonio Martínez Ocasio', 'Karol G', 'Carolina Giraldo Navarro', 'Anitta', 'Larissa de Macedo Machado',
   'J Balvin', 'Chayanne', 'Juanes', 'Vicente Fernández', 'Ricky Martin', 'Rubén Blades', 'El Gran Combo de Puerto Rico', 'Silvio Rodríguez',
+  'Caetano Veloso', 'Caetano Emanuel Viana Teles Veloso', 'Gilberto Gil', 'Gilberto Passos Gil Moreira',
+  'Chico Buarque', 'Chico Buarque de Hollanda', 'Francisco Buarque de Hollanda', 'Milton Nascimento',
+  'Roberto Carlos', 'Roberto Carlos Braga', 'Ivete Sangalo', 'Ivete Maria Dias de Sangalo', 'Marisa Monte',
+  'Maria Bethânia', 'Maria Bethânia Viana Teles Veloso', 'Gal Costa', 'Maria da Graça Costa Penna Burgos',
+  'Djavan', 'Djavan Caetano Viana', 'Jorge Ben', 'Jorge Ben Jor', 'Jorge Duilio Lima Menezes',
+  'Rita Lee', 'Rita Lee Jones', 'Rita Lee Jones de Carvalho', 'Seu Jorge', 'Jorge Mário da Silva',
+  'Alcione', 'Alcione Nazareth', 'Zeca Pagodinho', 'Jessé Gomes da Silva Filho', 'Ney Matogrosso', 'Nei de Souza Pereira',
+  'Juan Gabriel', 'Alberto Aguilera Valadez', 'Luis Miguel', 'Luis Miguel Gallego Basteri', 'Mercedes Sosa', 'Gustavo Cerati',
 ].map(normalize));
 export const majorPublishers = ['Sony Music Publishing', 'Sony ATV', 'Sony/ATV Music Publishing', 'EMI Music Publishing',
   'Universal Music Publishing', 'Universal Music Publishing Group', 'UMPG', 'Warner Chappell', 'Warner/Chappell Music', 'WCM',
-  'Chappell & Co', 'BMG Rights Management', 'RCA Music Publishing', 'Famous Music', 'PolyGram Music Publishing'];
+  'Chappell & Co', 'BMG Rights Management', 'BMG', 'RCA Music Publishing', 'Famous Music', 'PolyGram Music Publishing'];
 const majorLabels = ['Sony Music', 'Sony Music Entertainment', 'Sony Music Latin', 'Universal Music', 'Universal Music Group', 'UMG',
   'Universal Music Latino', 'Universal Music Latin Entertainment', 'Warner Music', 'Warner Music Group', 'Warner Music Latina', 'WMG',
   'Atlantic Records', 'Columbia Records', 'RCA Records', 'Epic Records', 'Island Records', 'Republic Records', 'Interscope Records',
-  'Def Jam Recordings', 'Capitol Records', 'Virgin Records', 'EMI Records', 'Som Livre'];
+  'Def Jam Recordings', 'Capitol Records', 'Virgin Records', 'EMI Records', 'Som Livre',
+  'Universal Music Ltda', 'Universal Music Brasil', 'WM Brazil', 'WM Brasil', 'Warner Music Brasil', 'Sony Music Entertainment Brasil', 'Sony BMG',
+  'Sony', 'Warner', 'Interscope', 'Republic', 'Columbia', 'RCA', 'Atlantic', 'Def Jam', 'Capitol', 'EMI',
+  'PolyGram', 'PolyGram Records', 'Philips', 'Philips Records', 'Phonogram', 'Phonogram Records'];
+const legalSuffix = /(?: (?:ltda|limitada|inc|llc|s a|sa))+$/;
+const regionalSuffix = / (?:brasil|brazil|latam|latin america)$/;
 const representation = /^(?:signed (?:to|with)|represented by|exclusive deal with|contrato com|assinou com|representad[oa] por|firmad[oa] con|firmo con|contrato con) /;
 const formerDeal = /^(?:(?:former|previous|ex|antig[oa]|anterior) (?:label|publisher|deal|gravadora|editora|sello|editorial|contrato)|(?:formerly|previously|anteriormente|antes) (?:signed|represented|assinou|representad[oa]|firmad[oa]|firmo))(?: |$)/;
 const formerStatus = /^(?:former|previous|ex|antig[oa]|anterior)$/;
@@ -27,7 +40,11 @@ const nameSets = {
 };
 export function isMajor(value, type, year = new Date().getUTCFullYear()) {
   if (typeof value !== 'string') return false;
-  const matches = name => nameSets[type].has(normalize(name).replace(representation, ''));
+  const matches = name => {
+    const key = normalize(name).replace(representation, '');
+    const brand = key.replace(legalSuffix, '');
+    return [key, brand, brand.replace(regionalSuffix, '')].some(alias => nameSets[type].has(alias));
+  };
   const qualified = value.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);
   const name = normalize(qualified ? qualified[1] : value);
   const qualifiers = qualified ? qualified[2].split(/[,;]/).map(normalize) : [];
@@ -36,17 +53,23 @@ export function isMajor(value, type, year = new Date().getUTCFullYear()) {
   if ([name, ...qualifiers].some(part => endYear(part) < year)) return false;
   return matches(name.replace(dealEndYear, '').trim()) || qualifiers.some(matches);
 }
+function majorAffiliation(evidence, type) {
+  const explicit = evidence.filter(item => item.field === 'artist_major_' + type && item.method === 'measured');
+  return explicit.some(item => item.value != null) || evidence.some(item =>
+    item.field === 'artist_player_' + type && isMajor(item.value, type) &&
+    (item.source === 'manual_artist' || item.method === 'listed' &&
+      ['musicbrainz', 'wikidata'].includes(item.source) && !explicit.some(row => row.source === item.source)));
+}
+
 export function excludedArtist(candidate, evidence = []) {
   if ([candidate.name, candidate.artist].flatMap(artistNames).some(name => mainstream.has(name))) return 'mainstream_artist';
   if (candidate.segment === 'b2b') return null;
   if (candidate.publishing_ownership === 'major' ||
       [candidate.publishing_situation, candidate.publisher].some(value => isMajor(value, 'publisher')) ||
-      evidence.some(item => item.source === 'manual_artist' && item.field === 'artist_player_publisher' && isMajor(item.value, 'publisher')) ||
-      evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_publisher')) return 'major_publisher';
+      majorAffiliation(evidence, 'publisher')) return 'major_publisher';
   if ([candidate.label_distributor, candidate.distributor].some(value => isMajor(value, 'label')) ||
-      evidence.some(item => item.source === 'manual_artist' && item.field === 'artist_player_label' && isMajor(item.value, 'label')) ||
-      evidence.some(item => item.value != null && item.method === 'measured' && item.field === 'artist_major_label')) return 'major_label';
+      majorAffiliation(evidence, 'label')) return 'major_label';
   return null;
 }
 
-export const artistExclusionMessage = 'Artista fora do ICP: superestrela global ou vínculo ativo com gravadora/editora major.';
+export const artistExclusionMessage = 'Artista fora do ICP: nome na lista de bloqueio ou vínculo ativo com gravadora/editora major.';
