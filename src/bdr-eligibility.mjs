@@ -38,8 +38,7 @@ const nameSets = {
   label: new Set(majorLabels.map(normalize)),
   publisher: new Set(majorPublishers.map(normalize)),
 };
-export function isMajor(value, type, year = new Date().getUTCFullYear()) {
-  if (typeof value !== 'string') return false;
+function matchesMajorAffiliation(value, type, year) {
   const matches = name => {
     const key = normalize(name).replace(representation, '');
     const brand = key.replace(legalSuffix, '');
@@ -53,6 +52,16 @@ export function isMajor(value, type, year = new Date().getUTCFullYear()) {
   if ([name, ...qualifiers].some(part => endYear(part) < year)) return false;
   return matches(name.replace(dealEndYear, '').trim()) || qualifiers.some(matches);
 }
+
+export function isMajor(value, type, year = new Date().getUTCFullYear()) {
+  if (typeof value !== 'string') return false;
+  const matches = part => matchesMajorAffiliation(part, type, year);
+  if (matches(value)) return true;
+  return value.split(/[,;|·•](?![^()]*\))/u).some(group => matches(group) ||
+    group.split(/(?:\s+\/\s*|\s*\/\s+)(?![^()]*\))/u).some(part =>
+      matches(part) || part.split(/\/(?![^()]*\))/u).some(matches)));
+}
+
 function majorAffiliation(evidence, type) {
   const explicit = evidence.filter(item => item.field === 'artist_major_' + type && item.method === 'measured');
   return explicit.some(item => item.value != null) || evidence.some(item =>
@@ -67,7 +76,7 @@ export function excludedArtist(candidate, evidence = []) {
   if (candidate.publishing_ownership === 'major' ||
       [candidate.publishing_situation, candidate.publisher].some(value => isMajor(value, 'publisher')) ||
       majorAffiliation(evidence, 'publisher')) return 'major_publisher';
-  if ([candidate.label_distributor, candidate.distributor].some(value => isMajor(value, 'label')) ||
+  if ([candidate.label_distributor, candidate.label, candidate.distributor].some(value => isMajor(value, 'label')) ||
       majorAffiliation(evidence, 'label')) return 'major_label';
   return null;
 }

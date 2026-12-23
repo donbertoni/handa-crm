@@ -845,6 +845,7 @@ function royaltySignals(subject, verification) {
 function bdrChat() {
   const chat = state.bdrChat ?? { turns: [], candidates: [] };
   const result = chat.result;
+  const outOfIcp = result?.evaluation.reasons?.includes('out_of_icp');
   return `<section class="panel document-section verification-chat"><h2>${t("Chat com o agente BDR")}</h2>
     <p>${t("Digite o nome artístico público para verificar sinais e avaliar o potencial. Não informe dados pessoais.")}</p>
     <ol aria-live="polite">${chat.turns.map(turn => `<li><strong>${e(turn.name)}</strong> · ${e(countryName(turn.country))}
@@ -871,8 +872,8 @@ function bdrChat() {
         ? royaltySignals(result.draft, { evidence: result.evidence }) :
           `<h4>${t("Sinais de recuperação de royalties")}</h4><p>${t("Sem evidências verificadas")}</p>`}
       <div class="detail-actions">${result.created ? `<p>${t("Lead salvo.")}</p>` :
-        `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
-      ${result.evaluation.reasons?.includes('out_of_icp') ? '' : result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
+        outOfIcp ? '' : `<button class="primary" data-action="bdr-chat-create">${t("Adicionar ao pipeline")}</button>`}
+      ${outOfIcp ? '' : result.suggested ? `<p>${t("Sugestão enviada para revisão.")}</p>` :
         `<button class="secondary" data-action="bdr-chat-suggest">${t("Enviar para Sugestões BDR")}</button>`}
       ${isManager() && !result.created ? `<button class="secondary" data-action="bdr-chat-exclude">${t("Excluir")}</button>` : ''}</div></article>` : ''}
     <form data-form="bdr-chat-search"><div class="form-grid">

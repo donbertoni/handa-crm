@@ -20,7 +20,7 @@ const choices = {
   publishing_ownership: ['self', 'independent', 'major'],
   audience_growth: ['declining', 'stable', 'growing'],
 };
-const textFields = ['name', 'artist', 'genre', 'label_distributor', 'publishing_situation', 'city', 'state',
+const textFields = ['name', 'artist', 'genre', 'label_distributor', 'label', 'distributor', 'publishing_situation', 'publisher', 'city', 'state',
   'booking_phone', 'public_email', 'business_email', 'us_audience_signal', 'international_audience_signal',
   'audience_growth_detail', 'verification_notes'];
 const urls = ['spotify_url', 'youtube_url', 'instagram_url', 'website_url'];
@@ -45,7 +45,7 @@ export function bdrCandidate(raw, markets) {
   const result = { country, ...leadSegment(raw) };
   for (const key of textFields) {
     if (raw[key] == null || raw[key] === '') continue;
-    const max = ['genre', 'booking_phone', 'name', 'artist', 'label_distributor', 'publishing_situation'].includes(key) ? 250 : 5000;
+    const max = ['genre', 'booking_phone', 'name', 'artist', 'label_distributor', 'label', 'distributor', 'publishing_situation', 'publisher'].includes(key) ? 250 : 5000;
     if (typeof raw[key] !== 'string' || raw[key].length > max) invalid('Sugestão BDR inválida.');
     result[key] = raw[key].trim();
   }
@@ -179,7 +179,8 @@ export const bdrLeadFields = candidate => ({
   ...Object.fromEntries(Object.keys(choices).map(key => [key, candidate[key]])),
   ...Object.fromEntries(urls.map(key => [key, candidate[key]])),
   name: candidate.name, artist: candidate.artist ?? candidate.name, country: candidate.country, genre: candidate.genre,
-  distributor: candidate.label_distributor, publisher: candidate.publishing_situation, phone: candidate.booking_phone,
+  distributor: candidate.label_distributor ?? candidate.distributor ?? candidate.label,
+  publisher: candidate.publishing_situation ?? candidate.publisher, phone: candidate.booking_phone,
   email: candidate.business_email ?? candidate.public_email, source: 'BDR',
   notes: candidate.verification_notes?.slice(0, 5000),
   enrichment_sources: [...new Set(Object.entries(candidate).flatMap(([key, value]) => key.endsWith('_url') ? [value] : []))].join('\n'),
