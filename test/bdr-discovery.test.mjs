@@ -112,6 +112,19 @@ test('BDR checks compound affiliations and preserves label, distributor and publ
   assert.equal(bdrLeadFields(stored).publisher, independentFields.publisher);
 });
 
+test('compound affiliations preserve shared former status and slash-containing major names', () => {
+  for (const value of [
+    'former Sony Music / Universal Music',
+    'Former labels: Sony Music, Universal Music',
+    'Sony Music / Universal Music (former)',
+    'Sony Music / Universal Music (until 2025)',
+  ]) assert.equal(isMajor(value, 'label', 2026), false, value);
+  assert.equal(isMajor('Sony Music (former), Universal Music', 'label', 2026), true);
+  assert.equal(isMajor('Indie Publisher/Warner/Chappell', 'publisher', 2026), true);
+  assert.equal(isMajor('Sony/ATV Music Publishing/Indie Publisher', 'publisher', 2026), true);
+  assert.equal(isMajor('Indie Publisher/Warner/Chappell (former)', 'publisher', 2026), false);
+});
+
 test('MusicBrainz and Wikidata can veto a high-scoring prospect despite ambiguous Spotify', async () => {
   const artist = { name: 'Caetano Veloso - Topic', artist: 'Caetano Veloso', country: 'BR', youtube_views: 2_000_000_000 };
   const unlistedAlias = { ...artist, name: 'Fixture Stage Alias', artist: 'Fixture Stage Alias' };

@@ -31,14 +31,13 @@ const majorLabels = ['Sony Music', 'Sony Music Entertainment', 'Sony Music Latin
 const legalSuffix = /(?: (?:ltda|limitada|inc|llc|s a|sa))+$/;
 const regionalSuffix = / (?:brasil|brazil|latam|latin america)$/;
 const representation = /^(?:signed (?:to|with)|represented by|exclusive deal with|contrato com|assinou com|representad[oa] por|firmad[oa] con|firmo con|contrato con) /;
-const formerDeal = /^(?:(?:former|previous|ex|antig[oa]|anterior) (?:label|publisher|deal|gravadora|editora|sello|editorial|contrato)|(?:formerly|previously|anteriormente|antes) (?:signed|represented|assinou|representad[oa]|firmad[oa]|firmo))(?: |$)/;
-const formerStatus = /^(?:former|previous|ex|antig[oa]|anterior)$/;
+const formerDeal = /^(?:former|previous|ex|antig[oa]|anterior|(?:formerly|previously|anteriormente|antes) (?:signed|represented|assinou|representad[oa]|firmad[oa]|firmo))(?: |$)/;
 const dealEndYear = /(?:^| )(?:until|through|ate|hasta) ((?:19|20)\d{2})$/;
 const nameSets = {
   label: new Set(majorLabels.map(normalize)),
   publisher: new Set(majorPublishers.map(normalize)),
 };
-function matchesMajorAffiliation(value, type, year) {
+function majorAffiliationStatus(value, type, year) {
   const matches = name => {
     const key = normalize(name).replace(representation, '');
     const brand = key.replace(legalSuffix, '');
@@ -47,19 +46,27 @@ function matchesMajorAffiliation(value, type, year) {
   const qualified = value.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);
   const name = normalize(qualified ? qualified[1] : value);
   const qualifiers = qualified ? qualified[2].split(/[,;]/).map(normalize) : [];
-  if (formerDeal.test(name) || qualifiers.some(part => formerStatus.test(part) || formerDeal.test(part))) return false;
+  if (formerDeal.test(name) || qualifiers.some(part => formerDeal.test(part))) return 'former';
   const endYear = part => Number(part.match(dealEndYear)?.[1] ?? Infinity);
-  if ([name, ...qualifiers].some(part => endYear(part) < year)) return false;
-  return matches(name.replace(dealEndYear, '').trim()) || qualifiers.some(matches);
+  if ([name, ...qualifiers].some(part => endYear(part) < year)) return 'former';
+  return matches(name.replace(dealEndYear, '').trim()) || qualifiers.some(matches) ? 'major' : 'unmatched';
 }
 
 export function isMajor(value, type, year = new Date().getUTCFullYear()) {
   if (typeof value !== 'string') return false;
-  const matches = part => matchesMajorAffiliation(part, type, year);
-  if (matches(value)) return true;
-  return value.split(/[,;|·•](?![^()]*\))/u).some(group => matches(group) ||
-    group.split(/(?:\s+\/\s*|\s*\/\s+)(?![^()]*\))/u).some(part =>
-      matches(part) || part.split(/\/(?![^()]*\))/u).some(matches)));
+  const status = part => majorAffiliationStatus(part, type, year);
+  const whole = status(value);
+  if (whole !== 'unmatched') return whole === 'major';
+  return value.split(/[,;|·•](?![^()]*\))/u).some(group => {
+    const grouped = status(group);
+    if (grouped !== 'unmatched') return grouped === 'major';
+    return group.split(/(?:\s+\/\s*|\s*\/\s+)(?![^()]*\))/u).some(part => {
+      const spaced = status(part);
+      if (spaced !== 'unmatched') return spaced === 'major';
+      return part.split(/\/(?![^()]*\))/u).some((piece, index, pieces) => status(piece) === 'major' ||
+        (index > 0 && status(pieces[index - 1] + '/' + piece) === 'major'));
+    });
+  });
 }
 
 function majorAffiliation(evidence, type) {
