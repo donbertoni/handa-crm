@@ -32,6 +32,7 @@ const legalSuffix = /(?: (?:ltda|limitada|inc|llc|s a|sa))+$/;
 const regionalSuffix = / (?:brasil|brazil|latam|latin america)$/;
 const representation = /^(?:signed (?:to|with)|represented by|exclusive deal with|contrato com|assinou com|representad[oa] por|firmad[oa] con|firmo con|contrato con) /;
 const formerDeal = /^(?:former|previous|ex|antig[oa]|anterior|(?:formerly|previously|anteriormente|antes) (?:signed|represented|assinou|representad[oa]|firmad[oa]|firmo))(?: |$)/;
+const formerListHeading = /^\s*(?:former|previous) (?:labels|publishers|deals)\s*:/i;
 const dealEndYear = /(?:^| )(?:until|through|ate|hasta) ((?:19|20)\d{2})$/;
 const nameSets = {
   label: new Set(majorLabels.map(normalize)),
@@ -53,10 +54,8 @@ function majorAffiliationStatus(value, type, year) {
 }
 
 export function isMajor(value, type, year = new Date().getUTCFullYear()) {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || formerListHeading.test(value)) return false;
   const status = part => majorAffiliationStatus(part, type, year);
-  const whole = status(value);
-  if (whole !== 'unmatched') return whole === 'major';
   return value.split(/[,;|·•](?![^()]*\))/u).some(group => {
     const grouped = status(group);
     if (grouped !== 'unmatched') return grouped === 'major';

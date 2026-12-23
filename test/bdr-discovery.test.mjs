@@ -120,6 +120,9 @@ test('compound affiliations preserve shared former status and slash-containing m
     'Sony Music / Universal Music (until 2025)',
   ]) assert.equal(isMajor(value, 'label', 2026), false, value);
   assert.equal(isMajor('Sony Music (former), Universal Music', 'label', 2026), true);
+  assert.equal(isMajor('Sony Music, Universal Music (former)', 'label', 2026), true);
+  assert.equal(isMajor('Former Sony Music, Universal Music', 'label', 2026), true);
+  assert.equal(isMajor('Sony Music (former; RCA) / Epic Records (until 2022)', 'label', 2026), false);
   assert.equal(isMajor('Indie Publisher/Warner/Chappell', 'publisher', 2026), true);
   assert.equal(isMajor('Sony/ATV Music Publishing/Indie Publisher', 'publisher', 2026), true);
   assert.equal(isMajor('Indie Publisher/Warner/Chappell (former)', 'publisher', 2026), false);
