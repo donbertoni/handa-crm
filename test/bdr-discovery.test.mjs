@@ -225,6 +225,46 @@ test('discovery skips high-scoring artists if Wikidata or MusicBrainz affiliatio
   assert.equal(evaluations, 1);
 });
 
+test('discovery retains active affiliation evidence when the optional MusicBrainz release request hits quota', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const read = work => work(db);
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const mbid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const profileUrl = 'https://musicbrainz.org/artist/' + mbid;
+  const requests = [];
+  const { musicbrainz } = createVerificationSources({ now, wait: async () => {}, request: async raw => {
+    requests.push(new URL(raw).pathname);
+    return Response.json({ relations: [{ type: 'recording contract', label: { name: 'Independent Records' } }] });
+  } });
+  const adapters = {
+    youtube: {
+      available: true,
+      discover: async () => [{ name: 'Independent Fixture', id: 'fixture', url: 'https://www.youtube.com/@fixture' }],
+      fetch: async ({ url }) => [{ field: 'youtube_views', value: 8_000_000_000, method: 'measured', url },
+        { field: 'artist_country', value: 'BR', method: 'measured', url }],
+    },
+    musicbrainz: {
+      available: true,
+      search: async () => [],
+      artistLabelCredits: (subject, spend, options) =>
+        musicbrainz.artistLabelCredits({ ...subject, musicbrainz_artist_source_url: profileUrl }, spend, options),
+    },
+  };
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now });
+  await verification.configure('musicbrainz', true, 4);
+  const discovery = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, now,
+    evaluate: async (signals, weights) => ({ ...scoringResult(signals, weights, ['streaming']), model: 'gemini-fixture' }),
+    enabledMarkets: async () => ['BR'] });
+  assert.equal(await discovery.tick(), true);
+  assert.deepEqual(requests, ['/ws/2/artist/' + mbid]);
+  assert.deepEqual({ ...db.prepare('SELECT issues, queued FROM bdr_discovery_runs').get() }, { issues: 1, queued: 1 });
+  const candidate = db.prepare('SELECT id FROM bdr_candidates').get();
+  const { evidence } = await getVerification(db, 'bdr', candidate.id);
+  assert.equal(evidence.find(item => item.field === 'artist_player_label')?.value, 'Independent Records');
+});
+
 test('B2B scores use independently evidenced factors and leave unknown values unscored', () => {
   const assess = lead => scoringResult(scoringSignal({ segment: 'b2b', country: 'BR', ...lead }));
   assert.equal(assess({ youtube_views: 2000000000 }).score, null);

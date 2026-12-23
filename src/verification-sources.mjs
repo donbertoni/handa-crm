@@ -448,7 +448,7 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           return url ? [url.href] : [];
         }) };
       },
-      async artistLabelCredits(subject, spend, { releaseCredits = false } = {}) {
+      async artistLabelCredits(subject, spend, { releaseCredits = false, onReleaseError } = {}) {
         const linked = await this.linked(subject);
         const identity = linked ?? await (async () => {
           if (!subject.country || !subject.artist) return null;
@@ -463,7 +463,11 @@ export function createVerificationSources({ env = process.env, request = fetch, 
           if (channel && !(artist.relations ?? []).some(row => !row.ended && youtubeChannel(row.url?.resource)?.href === channel.href)) return [];
           const evidence = artistLabelEvidence(artist, identity.url, new Date(now()).toISOString().slice(0, 10));
           if (!releaseCredits || evidence.some(item => ['artist_major_label', 'artist_major_publisher'].includes(item.field))) return evidence;
-          const { releases } = await musicbrainz('release', { artist: identity.id, inc: 'labels artist-credits', limit: 5 }, spend);
+          const { releases } = await musicbrainz('release', { artist: identity.id, inc: 'labels artist-credits', limit: 5 }, spend)
+            .catch(error => {
+              if (error.message !== 'HTTP 404') onReleaseError?.(error);
+              return {};
+            });
           const major = (releases ?? []).filter(row => musicbrainzId.test(row.id) &&
             row['artist-credit']?.[0]?.artist?.id === identity.id).flatMap(row =>
             (row['label-info'] ?? []).map(info => ({ value: info.label?.name, url: 'https://musicbrainz.org/release/' + row.id })))

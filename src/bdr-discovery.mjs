@@ -138,7 +138,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const result = await bdrArtistCredits(draft, { adapters, sources, spend, at: iso(now()) });
       evidence.push(...result.evidence);
       counts.issues += result.failed.length;
-      if (result.failed.some(source => source === 'musicbrainz' || source === 'wikidata')) {
+      if (result.affiliationLookupFailed) {
         return { draft, evidence, affiliationLookupFailed: true };
       }
     }

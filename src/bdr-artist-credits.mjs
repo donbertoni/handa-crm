@@ -2,10 +2,13 @@ import { bdrExclusion } from './bdr.mjs';
 
 export async function bdrArtistCredits(artist, { adapters, sources, spend, at, checkMusicBrainz = true }) {
   const evidence = [], failed = [];
+  let affiliationLookupFailed = false;
   const useMusicBrainz = sources.includes('musicbrainz');
   const checks = [
     ['musicbrainz', useMusicBrainz && checkMusicBrainz && adapters.musicbrainz.artistLabelCredits &&
-      (() => adapters.musicbrainz.artistLabelCredits(artist, spend, { releaseCredits: true }))],
+      (() => adapters.musicbrainz.artistLabelCredits(artist, spend, {
+        releaseCredits: true, onReleaseError: () => failed.push('musicbrainz'),
+      }))],
     ['wikidata', adapters.wikidataArtist && (() => adapters.wikidataArtist(artist.artist, artist.country))],
     ['spotify', sources.includes('spotify') && adapters.spotify.artistLabelCredits &&
       (() => adapters.spotify.artistLabelCredits(artist, spend, { useMusicBrainz }))],
@@ -17,8 +20,9 @@ export async function bdrArtistCredits(artist, { adapters, sources, spend, at, c
       evidence.push(...(items ?? []).map(item => ({ ...item, source, verified_at: at })));
     } catch {
       failed.push(source);
+      if (source === 'musicbrainz' || source === 'wikidata') affiliationLookupFailed = true;
     }
     if (bdrExclusion(artist, evidence)) break;
   }
-  return { evidence, failed };
+  return { evidence, failed, affiliationLookupFailed };
 }
