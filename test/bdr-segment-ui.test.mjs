@@ -12,6 +12,7 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   const bootstrap = { user, leads: [], recoveries: [], managers: [], markets: ['BR'],
     reps: [{ id: 1, name: 'Active Partner', active: 1 }, { id: 2, name: 'Inactive Partner', active: 0 }] };
   const chatActions = [];
+  let outOfIcp = false;
   const profile = { source: 'youtube', name: 'Channel Fixture', url: 'https://www.youtube.com/channel/fixture',
     thumbnail: 'https://yt3.ggpht.com/channel', subscribers: 25 };
   let chat = { turns: [{ name: 'Old Search Fixture', country: 'BR', count: 1 }], candidates: [profile] };
@@ -47,7 +48,8 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
           if (input.action === 'dismiss') chat = { turns: [], candidates: [], dismissed: true };
           if (['clear', 'exclude'].includes(input.action)) chat = { turns: [], candidates: [] };
           if (input.action === 'select') chat = { ...chat, result: { evaluationId: 'evaluation-fixture', draft: { artist: profile.name },
-            evaluation: { score: 65, verdict: 'medium', reasons: ['streaming'] }, evidence: [] } };
+            evaluation: outOfIcp ? { score: 0, verdict: 'low', reasons: ['out_of_icp'] } :
+              { score: 65, verdict: 'medium', reasons: ['streaming'] }, evidence: [] } };
         }
         return Response.json(chat);
       }
@@ -129,6 +131,8 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.match(html(), /class="bdr-chat-result"/);
   assert.match(html(), /65\/100/);
   assert.match(html(), /Royalty recovery signals/i);
+  assert.match(html(), /data-action="bdr-chat-create"/);
+  assert.match(html(), /data-action="bdr-chat-suggest"/);
   assert.doesNotMatch(html(), /This is the artist/);
   assert.match(html(), /Clear chat/);
   await submit('bdr-chat-clear', {});
@@ -136,8 +140,10 @@ test('BDR Suggestions requests all, artist, and business rows from the API', asy
   assert.deepEqual(chatActions.map(row => row.action), ['search', 'dismiss', 'search', 'select', 'clear']);
   assert.ok(chatActions.filter(row => row.action === 'search').every(row => row.fresh));
   assert.deepEqual(chatActions.find(row => row.action === 'select').indices, [0]);
+  outOfIcp = true;
   await search();
   await submit('bdr-chat-select', {}, '0');
+  assert.doesNotMatch(html(), /data-action="bdr-chat-(?:create|suggest)"/);
   assert.match(html(), /data-action="bdr-chat-exclude">Exclude/);
   await click({ action: 'bdr-chat-exclude' });
   assert.deepEqual(chatActions.at(-1), { action: 'exclude', evaluationId: 'evaluation-fixture' });

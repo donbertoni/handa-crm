@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createBdrDiscovery } from '../src/bdr-discovery.mjs';
 import { excludedArtist, isMajor } from '../src/bdr-eligibility.mjs';
 import { bdrArtistCredits } from '../src/bdr-artist-credits.mjs';
-import { bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr } from '../src/bdr.mjs';
+import { bdrLeadFields, bdrPriority, compareBdrPriority, excludedPublisher, ingestBdr } from '../src/bdr.mjs';
 import { openDb } from '../src/db.mjs';
 import { assessment, initialWeights, scoringResult, scoringSignal } from '../src/icp.mjs';
 import { createVerificationSources } from '../src/verification-sources.mjs';
@@ -87,6 +87,47 @@ test('BDR ingestion and ICP veto known superstars and major representation but n
   assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), [independent.name]);
 });
 
+test('BDR checks compound affiliations and preserves label, distributor and publisher on ingest', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  for (const separator of [' / ', ',', ';', '|', '·', '•']) {
+    assert.equal(isMajor(['Sony Music', 'Epic Records'].join(separator), 'label'), true);
+  }
+  assert.equal(isMajor('Independent / Warner/Chappell; Other', 'publisher'), true);
+  const independentFields = { label: 'Indie Label', distributor: 'Indie Distributor', publisher: 'Indie Publisher' };
+  const records = [
+    { name: 'Compound Label', label_distributor: 'Sony Music / Epic Records' },
+    { name: 'Major Label', label: 'Sony Music' },
+    { name: 'Major Distributor', distributor: 'Sony Music' },
+    { name: 'Major Publisher', publisher: 'Indie Publisher • Warner/Chappell' },
+    { name: 'Independent', ...independentFields },
+    { name: 'Former Deals', label: 'Sony Music (former; RCA) / Epic Records (until 2022)' },
+    { name: 'No Credits', distributor: '', publisher: null },
+  ].map(row => ({ ...row, country: 'BR' }));
+  const { items } = await ingestBdr(db, { items: records }, ['BR'], { version: 0, weights: initialWeights });
+  assert.deepEqual(items.map(item => item.status), ['invalid', 'invalid', 'invalid', 'invalid', 'queued', 'queued', 'queued']);
+  const stored = JSON.parse(db.prepare('SELECT payload FROM bdr_candidates WHERE id = ?').get(items[4].id).payload);
+  for (const [field, value] of Object.entries(independentFields)) assert.equal(stored[field], value);
+  assert.equal(bdrLeadFields(stored).distributor, independentFields.distributor);
+  assert.equal(bdrLeadFields(stored).publisher, independentFields.publisher);
+});
+
+test('compound affiliations preserve shared former status and slash-containing major names', () => {
+  for (const value of [
+    'former Sony Music / Universal Music',
+    'Former labels: Sony Music, Universal Music',
+    'Sony Music / Universal Music (former)',
+    'Sony Music / Universal Music (until 2025)',
+  ]) assert.equal(isMajor(value, 'label', 2026), false, value);
+  assert.equal(isMajor('Sony Music (former), Universal Music', 'label', 2026), true);
+  assert.equal(isMajor('Sony Music, Universal Music (former)', 'label', 2026), true);
+  assert.equal(isMajor('Former Sony Music, Universal Music', 'label', 2026), true);
+  assert.equal(isMajor('Sony Music (former; RCA) / Epic Records (until 2022)', 'label', 2026), false);
+  assert.equal(isMajor('Indie Publisher/Warner/Chappell', 'publisher', 2026), true);
+  assert.equal(isMajor('Sony/ATV Music Publishing/Indie Publisher', 'publisher', 2026), true);
+  assert.equal(isMajor('Indie Publisher/Warner/Chappell (former)', 'publisher', 2026), false);
+});
+
 test('MusicBrainz and Wikidata can veto a high-scoring prospect despite ambiguous Spotify', async () => {
   const artist = { name: 'Caetano Veloso - Topic', artist: 'Caetano Veloso', country: 'BR', youtube_views: 2_000_000_000 };
   const unlistedAlias = { ...artist, name: 'Fixture Stage Alias', artist: 'Fixture Stage Alias' };
@@ -145,6 +186,86 @@ test('discovery filters Caetano and a Wikidata major-label artist while retainin
   const discovery = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, now, evaluate, enabledMarkets: async () => ['BR'] });
   assert.equal(await discovery.tick(), true);
   assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), ['1Kilo']);
+});
+
+test('discovery skips high-scoring artists if Wikidata or MusicBrainz affiliation lookup fails', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const names = ['Wikidata Unavailable', 'MusicBrainz Unavailable', 'Healthy Independent'];
+  const adapters = {
+    youtube: {
+      available: true,
+      discover: async () => names.map((name, i) => ({ name, id: String(i), url: 'https://www.youtube.com/@fixture' + i })),
+      fetch: async ({ url }) => [{ field: 'youtube_views', value: 8_000_000_000, method: 'measured', url },
+        { field: 'artist_country', value: 'BR', method: 'measured', url }],
+    },
+    musicbrainz: {
+      available: true,
+      search: async () => [],
+      artistLabelCredits: async ({ artist }) => {
+        if (artist === names[1]) throw new Error('HTTP 503');
+        return [];
+      },
+    },
+    wikidataArtist: async artist => {
+      if (artist === names[0]) throw new ProviderDeferred('HTTP 503', Date.UTC(2026, 0, 2), true);
+      return [];
+    },
+  };
+  const read = work => work(db);
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now });
+  let evaluations = 0;
+  const evaluate = async (signals, weights) => {
+    evaluations++;
+    return { ...scoringResult(signals, weights, ['streaming']), model: 'gemini-fixture' };
+  };
+  const discovery = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, now, evaluate, enabledMarkets: async () => ['BR'] });
+  assert.equal(await discovery.tick(), true);
+  assert.deepEqual(db.prepare('SELECT payload FROM bdr_candidates').all().map(row => JSON.parse(row.payload).name), [names[2]]);
+  assert.deepEqual({ ...db.prepare('SELECT issues, queued FROM bdr_discovery_runs').get() }, { issues: 2, queued: 1 });
+  assert.equal(evaluations, 1);
+});
+
+test('discovery retains active affiliation evidence when the optional MusicBrainz release request hits quota', async t => {
+  const db = openDb(':memory:', { demo: false });
+  t.after(() => db.close());
+  const read = work => work(db);
+  const now = () => Date.UTC(2026, 0, 1);
+  const currentWeights = () => ({ version: 0, weights: initialWeights });
+  const mbid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const profileUrl = 'https://musicbrainz.org/artist/' + mbid;
+  const requests = [];
+  const { musicbrainz } = createVerificationSources({ now, wait: async () => {}, request: async raw => {
+    requests.push(new URL(raw).pathname);
+    return Response.json({ relations: [{ type: 'recording contract', label: { name: 'Independent Records' } }] });
+  } });
+  const adapters = {
+    youtube: {
+      available: true,
+      discover: async () => [{ name: 'Independent Fixture', id: 'fixture', url: 'https://www.youtube.com/@fixture' }],
+      fetch: async ({ url }) => [{ field: 'youtube_views', value: 8_000_000_000, method: 'measured', url },
+        { field: 'artist_country', value: 'BR', method: 'measured', url }],
+    },
+    musicbrainz: {
+      available: true,
+      search: async () => [],
+      artistLabelCredits: (subject, spend, options) =>
+        musicbrainz.artistLabelCredits({ ...subject, musicbrainz_artist_source_url: profileUrl }, spend, options),
+    },
+  };
+  const verification = createVerification({ read, write: read, adapters, currentWeights, now });
+  await verification.configure('musicbrainz', true, 4);
+  const discovery = createBdrDiscovery({ read, write: read, adapters, verification, currentWeights, now,
+    evaluate: async (signals, weights) => ({ ...scoringResult(signals, weights, ['streaming']), model: 'gemini-fixture' }),
+    enabledMarkets: async () => ['BR'] });
+  assert.equal(await discovery.tick(), true);
+  assert.deepEqual(requests, ['/ws/2/artist/' + mbid]);
+  assert.deepEqual({ ...db.prepare('SELECT issues, queued FROM bdr_discovery_runs').get() }, { issues: 1, queued: 1 });
+  const candidate = db.prepare('SELECT id FROM bdr_candidates').get();
+  const { evidence } = await getVerification(db, 'bdr', candidate.id);
+  assert.equal(evidence.find(item => item.field === 'artist_player_label')?.value, 'Independent Records');
 });
 
 test('B2B scores use independently evidenced factors and leave unknown values unscored', () => {

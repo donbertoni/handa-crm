@@ -138,6 +138,9 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       const result = await bdrArtistCredits(draft, { adapters, sources, spend, at: iso(now()) });
       evidence.push(...result.evidence);
       counts.issues += result.failed.length;
+      if (result.affiliationLookupFailed) {
+        return { draft, evidence, affiliationLookupFailed: true };
+      }
     }
     return { draft, evidence };
   }
@@ -222,7 +225,8 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
       if (pendingNames.has(leadIdentity({ name }).name)) continue;
       if (group.some(profile => duplicateBdrArtist(identities, { name: profile.name,
         youtube_url: profile.source === 'youtube' ? profile.url : undefined }))) { counts.duplicate++; continue; }
-      const { draft, evidence } = await study(run.country, group, sources, counts);
+      const { draft, evidence, affiliationLookupFailed } = await study(run.country, group, sources, counts);
+      if (affiliationLookupFailed) continue;
       const countryField = draft.segment === 'b2b' ? 'company_country' : 'artist_country';
       if (!evidence.some(item => item.field === countryField && item.value === run.country) ||
           !evidence.some(item => item.field !== countryField && item.method === 'measured' && item.value != null)) {
