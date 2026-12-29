@@ -50,7 +50,7 @@ test('Gemini sees only allowlisted ICP signals, never identifiable data', async 
 
 test('Gemini ICP uses the fallback during a per-model daily quota cooldown and records the actual model', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-  const primary = 'gemini-2.5-flash', fallback = 'gemini-2.5-flash-lite';
+  const primary = 'gemini-3.5-flash-lite', fallback = 'gemini-3.1-flash-lite';
   const requests = [];
   const llm = createLlm({ gemini: { key: 'fixture', wait: async ms => t.mock.timers.tick(ms), request: async url => {
     const model = url.split('/').at(-1).split(':')[0];
@@ -67,15 +67,15 @@ test('Gemini ICP uses the fallback during a per-model daily quota cooldown and r
   assert.deepEqual(await llm.score(signals, initialWeights), expected);
   assert.deepEqual(requests, [primary, fallback, fallback]);
   await assert.rejects(llm.audit('redacted meeting', 'playbook'), /Invalid Gemini audit/);
-  assert.deepEqual(requests, [primary, fallback, fallback, fallback, 'gemini-2.0-flash']);
+  assert.deepEqual(requests, [primary, fallback, fallback, fallback, 'gemini-3.5-flash']);
   t.mock.timers.tick(48234000);
   assert.deepEqual(await llm.score(signals, initialWeights), { ...expected, model: primary });
-  assert.deepEqual(requests, [primary, fallback, fallback, fallback, 'gemini-2.0-flash', primary]);
+  assert.deepEqual(requests, [primary, fallback, fallback, fallback, 'gemini-3.5-flash', primary]);
 });
 
 test('Gemini ICP falls back on transient errors without suppressing audits or weight proposals', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-  const primary = 'gemini-2.5-flash', fallback = 'gemini-2.5-flash-lite';
+  const primary = 'gemini-3.5-flash-lite', fallback = 'gemini-3.1-flash-lite';
   const requests = [];
   const localized = { 'pt-BR': 'Resumo', es: 'Resumen', en: 'Summary' };
   const llm = createLlm({ gemini: { key: 'fixture', wait: async ms => t.mock.timers.tick(ms), request: async (url, options) => {
@@ -155,7 +155,7 @@ test('Groq only receives structured ICP after Gemini exhaustion; grounded lookup
   });
   await assert.rejects(llm.lookupArtist('Artist', 'BR'), error => error instanceof ProviderDeferred && error.nextAttempt === 126000);
   assert.equal(groqCalls, 0);
-  assert.equal((await llm.score(scoringSignal({ youtube_views: 10000 }), initialWeights, 'private guidance')).model, 'llama-3.3-70b-versatile');
+  assert.equal((await llm.score(scoringSignal({ youtube_views: 10000 }), initialWeights, 'private guidance')).model, 'openai/gpt-oss-20b');
   assert.equal(groqCalls, 1);
 });
 
@@ -193,7 +193,7 @@ test('structured ICP falls back after Gemini times out or returns an invalid sco
         return Response.json({ choices: [{ message: { content: '{"score":72,"reasons":["streaming"]}' } }] });
       } } });
     assert.equal((await llm.score(scoringSignal({ youtube_views: 10000 }), initialWeights, 'private guidance')).model,
-      'llama-3.3-70b-versatile');
+      'openai/gpt-oss-20b');
     assert.equal(calls, 1);
   }
 });

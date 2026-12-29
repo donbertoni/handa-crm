@@ -276,7 +276,7 @@ function createIcpProvider(model, call) {
 function createStructuredProvider(provider, { key, model, request = fetch } = {}) {
   if (!key) return null;
   const router = provider === 'OpenRouter';
-  model ||= router ? 'openrouter/free' : 'llama-3.3-70b-versatile';
+  model ||= router ? 'openrouter/free' : 'openai/gpt-oss-20b';
   const schema = value => Object.fromEntries(Object.entries(value).map(([key, child]) => [key,
     key === 'type' ? child.toLowerCase() : key === 'items' ? schema(child) :
       key === 'properties' ? Object.fromEntries(Object.entries(child).map(([field, definition]) => [field, schema(definition)])) : child]));
