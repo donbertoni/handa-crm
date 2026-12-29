@@ -21,10 +21,10 @@ Render environment variables (configure only the providers you want to use):
 | `LASTFM_API_KEY` | Optional Last.fm listener count |
 | `BANDSINTOWN_APP_ID` | Optional upcoming U.S. shows; a proxy, not measured U.S. audience |
 | `GEMINI_API_KEY`, `GEMINI_API_KEYS`, `GEMINI_API_KEY_2` | Primary key, optional comma-separated additional keys, then the optional legacy secondary key; duplicates are ignored |
-| `GEMINI_MODELS` | Comma-separated model chain (default: `gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash`) |
-| `GEMINI_GROUNDED_MODELS` | Optional model chain for Google Search; when neither model chain is configured, grounded research uses `gemini-3.5-flash,gemini-2.5-flash,gemini-2.5-flash-lite` |
+| `GEMINI_MODELS` | Comma-separated model chain (default: `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash`) |
+| `GEMINI_GROUNDED_MODELS` | Optional model chain for Google Search; when neither model chain is configured, grounded research uses `gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite` |
 | `GEMINI_REQUESTS_PER_MINUTE`, `GEMINI_REQUESTS_PER_DAY` | Persisted request caps per key/model, by UTC minute and day (defaults: 5 and 20) |
-| `GROQ_API_KEY`, `GROQ_MODEL` | Optional structured ICP fallback (default: `llama-3.3-70b-versatile`) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Optional structured ICP fallback (default: `openai/gpt-oss-20b`) |
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Optional structured ICP fallback after Groq (default: `openrouter/free`); overrides must support JSON |
 | `HANDA_AGENT_TOKEN` | Shared secret for scheduler requests; also set as a GitHub Actions repository secret |
 
