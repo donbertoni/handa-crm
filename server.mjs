@@ -220,7 +220,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     await db.prepare('UPDATE leads SET origin = ?, updated = ? WHERE id = ?').run(origin, timestamp(), lead.id);
     return { ...lead, origin };
   };
-  const saveHandaRoute = async (lead, data) => {
+  const handaRouteOwner = async (lead, data) => {
     if (lead.origin !== 'handa' || !['direct', 'handoff'].includes(data.route)) bad('Canal Handa inválido.');
     const handoff = data.route === 'handoff';
     const rep = handoff ? await db.prepare("SELECT id, role, market FROM users WHERE id = ? AND active = 1 AND role IN ('partner', 'team_lead')").get(
@@ -234,27 +234,71 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (handoff && lead.signing_status === 'pending' && rep.id !== lead.rep) {
       throw new HttpError(409, 'Resolva a assinatura pendente antes de trocar o responsável.');
     }
-    const owner = rep?.id ?? lead.rep;
+    return rep?.id ?? lead.rep;
+  };
+  const saveHandaRoute = async (lead, data) => {
+    const owner = await handaRouteOwner(lead, data);
     await db.prepare('UPDATE leads SET handa_route = ?, rep = ?, updated = ? WHERE id = ?')
       .run(data.route, owner, timestamp(), lead.id);
-    await log(lead.id, handoff ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.');
+    await log(lead.id, data.route === 'handoff' ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.');
     return { ...lead, handa_route: data.route, rep: owner };
   };
-  const saveDealSplit = async (lead, data) => {
+  const validateDealSplit = async (lead, data) => {
     if (lead.segment !== 'b2b') bad('A divisão personalizada exige um lead B2B.');
     const percentage = field => !Object.hasOwn(data, field) ? lead[field] :
       data[field] == null ? null : integer(data[field], 10000, 'Percentual');
     const proposed = { ...lead, deal_fee_pct: percentage('deal_fee_pct'), deal_partner_pct: percentage('deal_partner_pct') };
     const { fee } = receiptTerms(proposed, await rates());
     if (proposed.deal_partner_pct > fee) bad('A comissão não pode ultrapassar a taxa da Handa.');
+    return proposed;
+  };
+  const saveDealSplit = async (lead, data) => {
+    const proposed = await validateDealSplit(lead, data);
     await db.prepare('UPDATE leads SET deal_fee_pct = ?, deal_partner_pct = ?, split_approved_by = ?, split_approved_at = ?, updated = ? WHERE id = ?')
       .run(proposed.deal_fee_pct, proposed.deal_partner_pct, user.id, timestamp(), timestamp(), lead.id);
     await log(lead.id, 'Divisão comercial aprovada.');
   };
   const signingTermWriters = { 'handa-route': saveHandaRoute, origin: saveOrigin, split: saveDealSplit };
-  const saveSigningTerms = async (lead, terms) => {
+  const validateSigningTerms = terms => {
     if (!terms || typeof terms !== 'object' || Array.isArray(terms) || Object.entries(terms).some(([key, value]) =>
       !Object.hasOwn(signingTermWriters, key) || !value || typeof value !== 'object' || Array.isArray(value))) bad('Operação inválida.');
+  };
+  const approveD1Signing = async (stored, terms = {}) => {
+    validateSigningTerms(terms);
+    const at = timestamp();
+    let next = { ...stored };
+    const origin = terms.origin ? validateOrigin(terms.origin.origin) : stored.origin;
+    if (origin === 'handa') next.origin = origin;
+    if (terms['handa-route']) {
+      next.rep = await handaRouteOwner(next, terms['handa-route']);
+      next.handa_route = terms['handa-route'].route;
+    }
+    next.origin = origin;
+    if (terms.split) next = await validateDealSplit(next, terms.split);
+    const revision = randomUUID();
+    const update = db.prepare(`UPDATE leads SET origin = ?, handa_route = ?, rep = ?, deal_fee_pct = ?, deal_partner_pct = ?,
+      split_approved_by = ?, split_approved_at = ?, stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
+      signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, commission_role = ?, updated = ?, icp_pending_revision = ?
+      WHERE id = ? AND signing_status = 'pending' AND workflow_stage = 'splits_confirmed' AND signing_requested_at IS NOT DISTINCT FROM ?`);
+    const activity = db.prepare(`INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at)
+      SELECT id, ?, ?, ?, ?, ?, ?, ? FROM leads WHERE id = ? AND icp_pending_revision = ?`);
+    const audit = (body, event = null, from = null, to = null, partner = null, requested = null) =>
+      activity.raw(user.id, body, event, from, to, partner, requested, stored.id, revision);
+    const [result] = await db.batch([
+      update.raw(next.origin, next.handa_route, next.rep, next.deal_fee_pct, next.deal_partner_pct,
+        terms.split ? user.id : next.split_approved_by, terms.split ? at : next.split_approved_at,
+        at, user.id, next.rep, await commissionRole(next.rep), at, revision, stored.id, stored.signing_requested_at),
+      ...(terms['handa-route'] ? [audit(next.handa_route === 'handoff' ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.')] : []),
+      ...(terms.split ? [audit('Divisão comercial aprovada.')] : []),
+      audit('Assinatura aprovada.', 'signing_approved', 'splits_confirmed', 'signed', next.rep, stored.signing_requested_at),
+    ]);
+    if (result.meta.changes !== 1) throw new HttpError(409, 'Não há assinatura pendente para este lead.');
+    scoreIds.add(stored.id);
+  };
+  const saveSigningTerms = async (lead, terms) => {
+    validateSigningTerms(terms);
+    if (terms.origin) validateOrigin(terms.origin.origin);
+    if (terms.split) await validateDealSplit(lead, terms.split);
     if (terms.origin?.origin === 'handa') lead = await saveOrigin(lead, terms.origin);
     if (terms['handa-route']) lead = await saveHandaRoute(lead, terms['handa-route']);
     if (terms.origin && terms.origin.origin !== 'handa') lead = await saveOrigin(lead, terms.origin);
@@ -591,6 +635,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           throw new HttpError(409, 'Não há assinatura pendente para este lead.');
         }
         if (input.decision === 'approve') {
+          if (db.dialect === 'd1') {
+            await approveD1Signing(stored, input.terms);
+            if (lead.signing_reason) await purgeUnusedTranslations(db, [lead.signing_reason]);
+            return { id: lead.id };
+          }
           if (Object.hasOwn(input, 'terms')) lead = viewLead(await saveSigningTerms(stored, input.terms));
           await db.prepare(`UPDATE leads SET stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
             signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, commission_role = ?, updated = ? WHERE id = ?`)
@@ -968,11 +1017,19 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           terms = { fee: 2000, partner: split.find(row => row.user === commission_rep)?.rate ?? 0 };
         }
       }
-      const id = existing ? existing.id : (await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created, latam_split) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
-        .get(lead.id, commission_rep, amount, recovered, due, input.status,
-          terms.partner, terms.fee, ...payment, timestamp(), split ? JSON.stringify(split) : null)).id;
-      if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
-        .run(amount, recovered, due, input.status, ...payment, id);
+      let id = existing?.id;
+      try {
+        if (existing) await db.prepare('UPDATE recoveries SET amount = ?, recovered = ?, due = ?, status = ?, paid_on = ?, payment_reference = ? WHERE id = ?')
+          .run(amount, recovered, due, input.status, ...payment, id);
+        else ({ id } = await db.prepare('INSERT INTO recoveries (lead, rep, amount, recovered, due, status, rate, fee_pct, paid_on, payment_reference, created, latam_split) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+          .get(lead.id, commission_rep, amount, recovered, due, input.status,
+            terms.partner, terms.fee, ...payment, timestamp(), split ? JSON.stringify(split) : null));
+      } catch (error) {
+        if (payment[1] && /UNIQUE constraint failed: recoveries\.payment_reference/i.test(error.message)) {
+          throw new HttpError(409, 'Esta referência de transação já pertence a outro recebimento.');
+        }
+        throw error;
+      }
       await log(lead.id, existing ? 'Recebimento atualizado.' : 'Recebimento registrado.');
       const rank = value => stages.findIndex(([key]) => key === value);
       let next = stage;
@@ -1095,7 +1152,8 @@ function createApplication(store, {
     withModel: Boolean(gemini), afterChange: job => job.kind === 'lead' ? queueScores(new Set([Number(job.target)])) : queueBdr() });
   const artistResearch = createArtistPlayerResearch({ read: withDatabase, write, adapters: verificationAdapters,
     verifier: verification, lookupArtist: gemini?.lookupArtist, wikidata: verificationAdapters.wikidataArtist ?? createWikidataArtist() });
-  const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz, verification });
+  const rightsBackfill = createRightsBackfill({ read: withDatabase, musicbrainz: verificationAdapters.musicbrainz,
+    verification, persistent: store.dialect === 'd1' });
   const sdr = createSdr({ read: withDatabase, write, generate: gemini?.draft, spendPersonal: verification.spendPersonal,
     collect: links => collectPublicContacts(links, () => verification.spend('public_contacts', 1)) });
   const researchArtistAgents = createArtistAgentResearch({ read: withDatabase, write, collect: collectPublicContacts,
@@ -1600,7 +1658,9 @@ function createApplication(store, {
           OR (d.kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates b WHERE b.id = d.target AND b.status = 'pending' AND b.model IS NULL)))
         ${bounded ? 'ORDER BY d.next_attempt LIMIT 1' : ''}`)
         .all(Date.now()));
-      if (due.some(row => row.kind === 'bdr')) queueBdr();
+      if (due.some(row => row.kind === 'bdr') || bounded && await withDatabase(db => db.prepare(`SELECT 1 FROM bdr_candidates b
+        WHERE b.status = 'pending' AND b.model IS NULL AND NOT EXISTS (SELECT 1 FROM gemini_deferred_scores d
+        WHERE d.kind = 'bdr' AND d.target = b.id AND d.next_attempt > ?) LIMIT 1`).get(Date.now()))) queueBdr();
       queueScores(new Set(due.filter(row => row.kind === 'lead').map(row => Number(row.target))));
   };
   const retry = () => defer(retryScores().catch(error => console.error('Falha interna: ICP retry:', error.code ?? error.name)));

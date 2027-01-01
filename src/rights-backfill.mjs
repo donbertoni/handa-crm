@@ -40,12 +40,12 @@ function rightsReport(scope, completed) {
   return { ...summary, top10 };
 }
 
-async function createPreview(read, musicbrainz, now, chargeRequests) {
-  const day = utcDay(now());
-  const { eligible, ...scope } = await backfillScope(read);
+async function createPreview(read, musicbrainz, now, chargeRequests, saved) {
+  const day = saved?.day ?? utcDay(now());
+  const { eligible, ...scope } = saved ? { eligible: saved.eligible, ...saved.scope } : await backfillScope(read);
   const reserve = chargeRequests ? 0 : estimatedRequests(eligible);
-  let requests = 0;
-  const completed = [];
+  let requests = saved?.requests ?? 0;
+  const completed = saved?.completed ?? [];
   const quota = async needed => {
     if (utcDay(now()) !== day) throw new Error(dayError);
     const row = await read(db => db.prepare("SELECT enabled, budget, day, used FROM agent_sources WHERE source = 'musicbrainz'").get());
@@ -65,6 +65,7 @@ async function createPreview(read, musicbrainz, now, chargeRequests) {
   };
   return {
     day, scope, completed, eligible: eligible.length,
+    snapshot: () => ({ day, scope, eligible, completed, requests }),
     async advance(limit) {
       const remaining = eligible.slice(completed.length);
       await quota(chargeRequests ? estimatedRequests(remaining) : requests + reserve);
@@ -92,7 +93,7 @@ const stopReason = error => {
   return null;
 };
 
-export function createRightsBackfill({ read, musicbrainz, verification, now = Date.now }) {
+export function createRightsBackfill({ read, musicbrainz, verification, persistent = false, now = Date.now }) {
   const batchSize = 2;
   let run, busy = false;
   const response = (status, data) => ({ status, data });
@@ -108,7 +109,20 @@ export function createRightsBackfill({ read, musicbrainz, verification, now = Da
     if (!musicbrainz?.available || !musicbrainz.rightsLookup) return response(503, { error: 'musicbrainz_unavailable' });
     if (busy) return conflict('backfill_busy');
     busy = true;
+    let lease, locked = false;
     try {
+      if (persistent) {
+        lease = randomUUID();
+        const time = now();
+        const result = await read(db => db.prepare(`INSERT INTO rights_backfill_runs (slot, lease, expires)
+          VALUES (1, ?, ?) ON CONFLICT (slot) DO UPDATE SET lease = excluded.lease, expires = excluded.expires
+          WHERE rights_backfill_runs.lease IS NULL OR rights_backfill_runs.expires <= ?
+          RETURNING state`).get(lease, time + 300000, time));
+        if (!result) return conflict('backfill_busy');
+        locked = true;
+        const saved = JSON.parse(result.state);
+        run = saved && { ...saved, preview: await createPreview(read, musicbrainz, now, verification.chargeBackfillRequests, saved.preview) };
+      }
       if (input.runId == null && mode === 'preview') {
         if (run?.preview.day === utcDay(now())) return conflict('backfill_already_started');
         const preview = await createPreview(read, musicbrainz, now, verification.chargeBackfillRequests);
@@ -135,7 +149,10 @@ export function createRightsBackfill({ read, musicbrainz, verification, now = Da
       }
       return response(200, applyProgress());
     } finally {
-      busy = false;
+      try {
+        if (locked) await read(db => db.prepare('UPDATE rights_backfill_runs SET state = ?, lease = NULL WHERE slot = 1 AND lease = ?')
+          .run(run ? JSON.stringify({ ...run, preview: run.preview.snapshot() }) : null, lease));
+      } finally { busy = false; }
     }
   };
 }

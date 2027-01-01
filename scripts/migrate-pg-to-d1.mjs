@@ -45,8 +45,18 @@ function orderedRows(table, rows) {
   return [...ordered];
 }
 
-export function generateD1Sql(snapshotData, sequences = {}) {
+export function generateD1Sql(snapshotData, sequences = {}, { cleanTarget = true } = {}) {
   const sql = [];
+  if (cleanTarget) {
+    const dirty = [
+      "EXISTS (SELECT 1 FROM users WHERE id <> 1 OR active <> 0 OR email IS NOT NULL OR password_hash IS NOT NULL)",
+      "EXISTS (SELECT 1 FROM settings WHERE id <> 1 OR rate <> 1000 OR latam_rates IS NOT NULL OR enabled_markets IS NOT NULL OR handa_fee_pct <> 2000 OR handa_supplied_pct <> 800 OR sdr_followup_days <> 4)",
+      ...[...Object.keys(dependentTables), 'leads', 'artist_research_runs', 'gemini_quota', 'gemini_deferred_scores',
+        'imports', 'sessions', 'document_chunks', 'document_audit', 'rights_backfill_runs'].map(table => `EXISTS (SELECT 1 FROM ${quote(table)})`),
+    ].join(' OR ');
+    sql.push('CREATE TABLE IF NOT EXISTS d1_import_guard (id INTEGER PRIMARY KEY, clean_target INTEGER NOT NULL CONSTRAINT clean_target_required CHECK (clean_target = 1));');
+    sql.push(`INSERT INTO d1_import_guard (id, clean_target) SELECT 1, CASE WHEN ${dirty} THEN 0 ELSE 1 END;`);
+  }
   const chunks = new Set();
   const staged = new Set();
   const sqlValue = value => {

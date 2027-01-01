@@ -10,9 +10,11 @@ import { generateD1Sql } from '../scripts/migrate-pg-to-d1.mjs';
 import { readDocumentValue } from '../src/document-chunks.mjs';
 import { getVerifications } from '../src/verification.mjs';
 import { contentTranslations } from '../src/content-translations.mjs';
+import { createRightsBackfill } from '../src/rights-backfill.mjs';
 
 const schema = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
 const auditSchema = readFileSync(new URL('../migrations/0002_document_audit.sql', import.meta.url), 'utf8');
+const atomicSchema = readFileSync(new URL('../migrations/0003_atomic_workflows.sql', import.meta.url), 'utf8');
 const password = 'synthetic fixture password';
 
 function fixture(t) {
@@ -20,6 +22,7 @@ function fixture(t) {
   t.after(() => sqlite.close());
   sqlite.exec(schema);
   sqlite.exec(auditSchema);
+  sqlite.exec(atomicSchema);
   const queries = [];
   const DB = {
     prepare(sql) {
@@ -114,6 +117,21 @@ test('D1 schema, adapter and Worker preserve routing and isolate external partne
   assert.equal(recoveries[0].commission, 1000);
   for (const key of ['amount', 'rate', 'split', 'fee_pct', 'rep']) assert.equal(Object.hasOwn(recoveries[0], key), false);
   assert.equal((await request('/api/bootstrap', { cookie: admin })).body.latam_rates.crm_partner, 600);
+  sqlite.prepare("INSERT INTO users (name, role, email, password_hash, active, must_change, market) VALUES ('Team', 'team_lead', ?, ?, 1, 0, 'BR')")
+    .run('team@example.test', hashPassword(password));
+  const { cookie: team } = await request('/api/login', { method: 'POST', data: { email: 'team@example.test', password } });
+  const teamBootstrap = (await request('/api/bootstrap', { cookie: team })).body;
+  for (const field of ['rate', 'partner_sourced_pct', 'handa_fee_pct', 'handa_supplied_pct', 'latam_rates']) {
+    assert.equal(Object.hasOwn(teamBootstrap, field), false);
+  }
+  sqlite.prepare("UPDATE leads SET segment = 'b2b', origin = 'handa', workflow_stage = 'splits_confirmed', signing_status = 'pending', signing_requested_at = '2026-01-01' WHERE id = ?").run(own);
+  const signing = '/api/leads/' + own + '/signing';
+  await request(signing, { method: 'POST', cookie: admin, status: 400,
+    data: { decision: 'approve', terms: { origin: { origin: 'partner' }, split: { deal_fee_pct: 200, deal_partner_pct: 300 } } } });
+  assert.deepEqual({ ...sqlite.prepare('SELECT origin, signing_status FROM leads WHERE id = ?').get(own) },
+    { origin: 'handa', signing_status: 'pending' });
+  await request(signing, { method: 'POST', cookie: admin, status: 201, data: { decision: 'approve' } });
+  assert.equal(sqlite.prepare("SELECT author FROM activity WHERE lead = ? AND event = 'signing_approved'").get(own).author, 1);
   await request('/api/leads/' + id, { cookie: partner, status: 404 });
   await request('/api/documents/audit', { cookie: partner, status: 403 });
   await request('/api/leads', { bearer: env.HANDA_AGENT_TOKEN, status: 401 });
@@ -168,6 +186,7 @@ test('D1 onboarding reads chunked PDFs and rolls back invite consumption on subm
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM onboarding_submissions').get().n, 0);
   sqlite.exec('DROP TRIGGER reject_fixture');
   const { body: receipt } = await post('/api/onboarding/submit', { ...input, pdf: signed });
+  await post('/api/onboarding/prepare', input, 404);
   await post('/api/onboarding/submit', { ...input, pdf: signed }, 404);
   const { id } = sqlite.prepare('SELECT id FROM onboarding_submissions').get();
   const { body: evidence } = await request('/api/documents/submissions/' + id, { cookie });
@@ -179,6 +198,10 @@ test('D1 onboarding reads chunked PDFs and rolls back invite consumption on subm
   for (const event of ['uploaded', 'opened', 'prepared', 'submitted', 'used', 'downloaded']) assert.ok(audit.some(item => item.event === event));
   assert.ok(audit.some(item => item.event === 'opened' && item.actor === null && item.actor_invite === item.subject_id));
   assert.ok(audit.some(item => item.event === 'downloaded' && item.actor === 1));
+  const submission = '/api/documents/submissions/' + id;
+  await request(submission, { method: 'PATCH', cookie, data: { decision: 'approve', verified: true, confirmContent: true } });
+  await request(submission, { method: 'PATCH', cookie, data: { decision: 'activate' } });
+  assert.equal(sqlite.prepare("SELECT actor FROM document_audit WHERE event = 'activated' AND subject = 'submission'").get().actor, 1);
   assert.throws(() => sqlite.exec('DELETE FROM document_audit'), /append-only/);
   assert.throws(() => sqlite.exec('UPDATE document_audit SET actor = NULL'), /append-only/);
 });
@@ -221,7 +244,8 @@ test('snapshot SQL updates seeds without cascading, loads dependent rows and pre
     document_versions: [{ id: 7, kind: 'playbook', label: 'fixture', pdf: large, sha256: 'hash', created_at: '2020-01-01', created_by: 1 }],
     onboarding_invites: [{ id: 9, code_hash: 'fixture', created_by: 1, created_at: '2020-01-01', expires_at: '2050-01-01', gov_agreement: 7 }],
   };
-  const sql = generateD1Sql(snapshot, { document_versions: 20 });
+  assert.throws(() => sqlite.exec(generateD1Sql(snapshot)), /clean_target_required/);
+  const sql = generateD1Sql(snapshot, { document_versions: 20 }, { cleanTarget: false });
   assert.doesNotMatch(sql, /INSERT OR REPLACE|PRAGMA foreign_keys\s*=\s*OFF/i);
   assert.ok(sql.split('\n').every(line => Buffer.byteLength(line) < 100_000));
   sqlite.exec(sql);
@@ -231,5 +255,31 @@ test('snapshot SQL updates seeds without cascading, loads dependent rows and pre
   assert.equal(sqlite.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get('document_versions').seq, 20);
   assert.equal(await readDocumentValue(openD1(DB), sqlite.prepare('SELECT pdf FROM document_versions').get().pdf), large);
   assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(), []);
-  assert.throws(() => sqlite.exec(generateD1Sql({ onboarding_invites: [{ ...snapshot.onboarding_invites[0], id: 10, code_hash: 'other', gov_agreement: 999 }] })), /FOREIGN KEY/);
+  assert.throws(() => sqlite.exec(generateD1Sql({ onboarding_invites: [{ ...snapshot.onboarding_invites[0], id: 10, code_hash: 'other', gov_agreement: 999 }] }, {}, { cleanTarget: false })), /FOREIGN KEY/);
+});
+
+test('snapshot import refuses nonempty targets and re-imports', t => {
+  const { sqlite } = fixture(t);
+  const sql = generateD1Sql({ users: [{ id: 1, name: 'Imported', role: 'admin' }] });
+  sqlite.exec(sql);
+  assert.equal(sqlite.prepare('SELECT name FROM users WHERE id = 1').get().name, 'Imported');
+  assert.throws(() => sqlite.exec(sql), /d1_import_guard.id/);
+});
+
+test('D1 rights backfill resumes across independent app instances', async t => {
+  const { sqlite, DB } = fixture(t);
+  const read = task => task(openD1(DB));
+  for (const artist of ['First', 'Second', 'Third']) {
+    sqlite.prepare(`INSERT INTO leads (name, artist, email, phone, country, genre, distributor, publisher, links, source, rep, notes, stage)
+      VALUES (?, ?, '', '', 'BR', '', '', '', '', 'fixture', 1, '', 'new')`).run(artist + ' Private', artist);
+  }
+  const musicbrainz = { available: true, async rightsLookup() { return []; } };
+  const instance = () => createRightsBackfill({ read, musicbrainz, verification: { chargeBackfillRequests: async () => true }, persistent: true });
+  const { data: preview } = await instance()('preview', {});
+  assert.deepEqual([preview.processed, preview.done], [2, false]);
+  assert.equal((await instance()('apply', { runId: preview.runId, backupConfirmed: true })).status, 409);
+  const { data: resumed } = await instance()('preview', { runId: preview.runId });
+  assert.deepEqual([resumed.processed, resumed.done], [3, true]);
+  assert.equal((await instance()('apply', { runId: preview.runId, backupConfirmed: true })).data.processed, 2);
+  assert.equal((await instance()('apply', { runId: preview.runId, backupConfirmed: true })).data.done, true);
 });

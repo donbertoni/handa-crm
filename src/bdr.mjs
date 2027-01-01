@@ -145,6 +145,8 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
   const records = bdrRecords(input);
   const identities = await bdrIdentities(db);
   const items = [];
+  const writes = [];
+  const insert = db.prepare('INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, ?, ?, ?, ?)');
   for (const [index, raw] of records.entries()) {
     let candidate;
     try { candidate = bdrCandidate(raw, markets); }
@@ -165,11 +167,13 @@ export async function ingestBdr(db, input, markets, { version, weights }, runId 
     const id = randomUUID(), at = new Date().toISOString();
     const evaluation = { ...assessment(scoringResult(scoringSignal(candidate, undefined, evidence), weights)),
       version, formulaVersion: icpFormulaVersion, weights, at };
-    await db.prepare('INSERT INTO bdr_candidates (id, run_id, country, payload, evaluation, created) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, runId, candidate.country, JSON.stringify(candidate), JSON.stringify(evaluation), at);
+    const params = [id, runId, candidate.country, JSON.stringify(candidate), JSON.stringify(evaluation), at];
+    if (db.dialect === 'd1') writes.push(insert.raw(...params));
+    else await insert.run(...params);
     identities.push(bdrIdentity({ ...candidate, id }));
     items.push({ row: index + 1, status: 'queued', id });
   }
+  if (writes.length) await db.batch(writes);
   return { runId, items, ...Object.fromEntries(['queued', 'duplicate', 'invalid'].map(status => [status, items.filter(item => item.status === status).length])) };
 }
 

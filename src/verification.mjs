@@ -329,10 +329,12 @@ export function createVerification({ read, write, adapters, currentWeights, with
             WHERE kind = ? AND target = ? AND source = ?`).get(kind, job.target, source);
           if (saved?.status === 'running' && saved.next_at > nowISO) return { skipped: 'running' };
           if (saved?.last_run >= since && ['verified', 'unavailable', 'ambiguous', 'not_applicable'].includes(saved.status)) return { status: saved.status };
-          await db.prepare(`INSERT INTO verification_jobs (kind, target, source, status, next_at, claim)
+          const claim = await db.prepare(`INSERT INTO verification_jobs (kind, target, source, status, next_at, claim)
             VALUES (?, ?, ?, 'running', ?, ?) ON CONFLICT (kind, target, source)
-            DO UPDATE SET status = excluded.status, next_at = excluded.next_at, claim = excluded.claim`)
-            .run(kind, job.target, source, iso(time + hour), job.claim);
+            DO UPDATE SET status = excluded.status, next_at = excluded.next_at, claim = excluded.claim
+            WHERE verification_jobs.status <> 'running' OR verification_jobs.next_at <= ?`)
+            .run(kind, job.target, source, iso(time + hour), job.claim, nowISO);
+          if (claim.changes !== 1) return { skipped: 'running' };
           return { job, subject, profile: await discoveryPayload(db, job), useMusicBrainz: sources.includes('musicbrainz') };
         }
         for (const source of sources) {
@@ -349,8 +351,10 @@ export function createVerification({ read, write, adapters, currentWeights, with
           ORDER BY next_at, kind, target, source LIMIT 1`).get(...sources, ...dueAt(time));
         if (!job) return null;
         const claim = randomUUID();
-        await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
-          WHERE kind = ? AND target = ? AND source = ?`).run(iso(now() + hour), claim, job.kind, job.target, job.source);
+        const updated = await db.prepare(`UPDATE verification_jobs SET status = 'running', next_at = ?, claim = ?
+          WHERE kind = ? AND target = ? AND source = ? AND ${due} AND ${targetExists}`)
+          .run(iso(now() + hour), claim, job.kind, job.target, job.source, ...dueAt(time));
+        if (updated.changes !== 1) return null;
         return { job: { ...job, claim }, subject: await findTarget(db, job), profile: await discoveryPayload(db, job),
           useMusicBrainz: sources.includes('musicbrainz') };
       });
