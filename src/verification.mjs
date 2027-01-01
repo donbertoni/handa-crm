@@ -110,6 +110,15 @@ export async function getVerification(db, kind, target, history = false) {
 export async function getVerifications(db, kind, targets, history = false) {
   const result = new Map(targets.map(target => [String(target), { jobs: [], evidence: [] }]));
   if (!result.size) return result;
+  if (db.dialect === 'd1' && result.size > 99) {
+    const keys = [...result.keys()];
+    for (let i = 0; i < keys.length; i += 99) {
+      for (const [target, value] of await getVerifications(db, kind, keys.slice(i, i + 99), history)) {
+        result.set(target, value);
+      }
+    }
+    return result;
+  }
   const where = `WHERE kind = ? AND target IN (${[...result.keys()].map(() => '?').join(',')})`;
   const params = [kind, ...result.keys()];
   const jobs = await db.prepare(`SELECT target, source, status, error, last_run FROM verification_jobs ${where} ORDER BY target, source`).all(...params);

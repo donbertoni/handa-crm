@@ -527,11 +527,11 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   const { id: unsigned } = await request('leads', admin, 201, { ...company, name: 'Unsigned label', stage: 'prospecting' });
   await request('leads/' + unsigned + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const { lead: preview } = await request('leads/' + unsigned, first, 200);
-  assert.equal(preview.partner_commission_pct, 600);
+  assert.equal(preview.partner_commission_pct, undefined);
   const signing = 'leads/' + unsigned + '/signing';
   assert.deepEqual((await request(signing, gestor, 200)).split.map(({ role, rate }) => [role, rate]),
     [['partner', 600], ['manager', 400]]);
-  assert.deepEqual((await request(signing, first, 200)).split, [{ role: 'partner', rate: 600 }]);
+  assert.deepEqual(await request(signing, first, 200), { artist: 'Unsigned label', hasCommission: true, split: [] });
   await request(signing, second, 404);
   await request('leads/' + unsigned + '/split', admin, 200, { deal_fee_pct: 2300, deal_partner_pct: 900 }, 'PATCH');
   const custom = await request(signing, gestor, 200);
@@ -568,7 +568,7 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
     [[600, 2000], [650, 1900]]);
   const { lead: partner, recoveries } = await request('leads/' + id, first, 200);
-  assert.equal(partner.partner_commission_pct, 650);
+  assert.equal(partner.partner_commission_pct, undefined);
   assert.equal(partner.deal_fee_pct, undefined);
   assert.equal(partner.split_approved_by, undefined);
   assert.ok(recoveries.every(row => !Object.hasOwn(row, 'fee_pct')));

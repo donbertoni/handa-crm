@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { PDFDocument } from 'pdf-lib';
+import worker from '../worker.mjs';
+import { openD1 } from '../src/d1.mjs';
+import { hashPassword } from '../src/auth.mjs';
+import { generateD1Sql } from '../scripts/migrate-pg-to-d1.mjs';
+import { readDocumentValue } from '../src/document-chunks.mjs';
+import { getVerifications } from '../src/verification.mjs';
+import { contentTranslations } from '../src/content-translations.mjs';
+
+const schema = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
+const password = 'synthetic fixture password';
+
+function fixture(t) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  sqlite.exec(schema);
+  const queries = [];
+  const DB = {
+    prepare(sql) {
+      return { bind(...values) {
+        if (values.length > 100) throw new Error('D1 bind limit exceeded');
+        queries.push(sql);
+        const stmt = sqlite.prepare(sql);
+        return {
+          async first() { return stmt.get(...values) ?? null; },
+          async all() { return { results: stmt.all(...values) }; },
+          async run() {
+            if (/^\s*SELECT\b/i.test(sql) || sql.includes('RETURNING')) return this.all();
+            const { changes, lastInsertRowid } = stmt.run(...values);
+            return { meta: { changes, last_row_id: lastInsertRowid }, results: [] };
+          },
+        };
+      } };
+    },
+    async batch(stmts) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const results = [];
+        for (const stmt of stmts) results.push(await stmt.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  const env = { DB, INITIAL_MANAGER_EMAIL: 'admin@example.test', INITIAL_MANAGER_PASSWORD: password,
+    HANDA_AGENT_TOKEN: 'synthetic-agent-fixture', ASSETS: { fetch: req => Response.json(new URL(req.url).pathname) } };
+  const pending = [];
+  const ctx = { waitUntil: promise => pending.push(promise) };
+  const drain = async () => { while (pending.length) await Promise.all(pending.splice(0)); };
+  const request = async (path, { method = 'GET', data, cookie, bearer, status = 200 } = {}) => {
+    const response = await worker.fetch(new Request('https://crm.example.test' + path, { method,
+      headers: { ...(data && { 'content-type': 'application/json' }), ...(cookie && { cookie }),
+        ...(bearer && { authorization: 'Bearer ' + bearer }) },
+      body: data && JSON.stringify(data),
+    }), env, ctx);
+    const body = await response.json();
+    assert.equal(response.status, status, path + ': ' + JSON.stringify(body).slice(0, 300));
+    return { body, headers: response.headers, cookie: response.headers.get('set-cookie')?.split(';')[0] };
+  };
+  return { sqlite, DB, queries, env, ctx, pending, drain, request };
+}
+
+test('D1 schema, adapter and Worker preserve routing and isolate external partners', async t => {
+  const { sqlite, DB, queries, env, ctx, pending, drain, request } = fixture(t);
+  assert.match(schema, /id INTEGER PRIMARY KEY AUTOINCREMENT/);
+  const db = openD1(DB);
+  assert.equal(db.dialect, 'd1');
+  assert.equal(await db.prepare('SELECT 1 WHERE 0').get(), undefined);
+  assert.deepEqual(await db.prepare('SELECT 1 WHERE 0').all(), []);
+  const targets = Array.from({ length: 105 }, (_, n) => 'candidate-' + n);
+  const verification = await getVerifications(db, 'bdr', targets);
+  assert.deepEqual([...verification.keys()], targets);
+  assert.deepEqual(verification.get(targets.at(-1)), { jobs: [], evidence: [] });
+  const strategy = targets.map(title => ({ title }));
+  const scheduled = [];
+  const withD1 = task => task(db);
+  const translations = contentTranslations(withD1, withD1, async () => [], task => scheduled.push(task));
+  await translations.localize('/api/strategy', [], 'es');
+  assert.equal(scheduled.length, 0);
+  await translations.localize('/api/strategy', strategy, 'es');
+  assert.equal(scheduled.length, 1);
+  await scheduled[0]();
+  const { lastInsertRowid, changes } = await db.prepare('INSERT INTO users (name, role, email, password_hash, active, must_change) VALUES (?, ?, ?, ?, 1, 0)')
+    .run('Partner', 'partner', 'partner@example.test', hashPassword(password));
+  assert.equal(lastInsertRowid, 2);
+  assert.equal(changes, 1);
+  assert.deepEqual((await request('/healthz')).body, { ok: true });
+  const staticAsset = await request('/onboarding');
+  assert.equal(staticAsset.body, '/onboarding.html');
+  assert.match(staticAsset.headers.get('content-security-policy'), /frame-src blob:/);
+  const login = await request('/api/login', { method: 'POST', data: { email: env.INITIAL_MANAGER_EMAIL, password } });
+  assert.equal(login.body.user.must_change, 1);
+  assert.match(login.headers.get('set-cookie'), /; Secure/);
+  const { cookie: admin } = await request('/api/change-password', { method: 'POST', cookie: login.cookie, data: { password: password + ' new' } });
+  const { cookie: partner } = await request('/api/login', { method: 'POST', data: { email: 'partner@example.test', password } });
+  const { body: { id } } = await request('/api/leads', { method: 'POST', cookie: admin, status: 201, data: { name: 'Internal', country: 'BR', rep: 1 } });
+  const { body: { id: own } } = await request('/api/leads', { method: 'POST', cookie: admin, status: 201, data: { name: 'Own', country: 'BR', rep: 2 } });
+  const recovery = sqlite.prepare("INSERT INTO recoveries (lead, rep, amount, status, rate) VALUES (?, ?, 10000, 'expected', 1000)");
+  recovery.run(id, 1);
+  recovery.run(own, 2);
+  const { body: { leads, recoveries, ...profile } } = await request('/api/bootstrap', { cookie: partner });
+  assert.deepEqual(leads.map(row => row.id), [own]);
+  assert.equal(profile.latam_rates, undefined);
+  assert.equal(recoveries.length, 1);
+  assert.equal(recoveries[0].commission, 1000);
+  for (const key of ['amount', 'rate', 'split', 'fee_pct', 'rep']) assert.equal(Object.hasOwn(recoveries[0], key), false);
+  assert.equal((await request('/api/bootstrap', { cookie: admin })).body.latam_rates.crm_partner, 600);
+  await request('/api/leads/' + id, { cookie: partner, status: 404 });
+  await request('/api/documents/audit', { cookie: partner, status: 403 });
+  await request('/api/leads', { bearer: env.HANDA_AGENT_TOKEN, status: 401 });
+  for (const route of ['tick', 'discovery']) {
+    await request('/api/agent/' + route, { method: 'POST', status: 401 });
+    await request('/api/agent/' + route, { method: 'POST', bearer: env.HANDA_AGENT_TOKEN, status: 202 });
+    await drain();
+  }
+  for (const [cron, expected] of [['17 * * * *', /sdr_drafts/], ['43 6 * * *', /bdr_discovery_runs/]]) {
+    queries.length = 0;
+    worker.scheduled({ cron }, env, ctx);
+    assert.ok(pending.length > 0);
+    await drain();
+    assert.ok(queries.some(query => expected.test(query)));
+  }
+  worker.scheduled({ cron: 'unknown' }, env, ctx);
+  assert.equal(pending.length, 0);
+});
+
+async function pdfFixture(size = 0) {
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText('Synthetic PDF');
+  if (size) pdf.context.assign(pdf.context.nextRef(), pdf.context.stream(Buffer.alloc(size, 65)));
+  return pdf.saveAsBase64({ useObjectStreams: false });
+}
+
+test('D1 onboarding reads chunked PDFs and rolls back invite consumption on submission failure', async t => {
+  const { request, sqlite, env } = fixture(t);
+  const { cookie: temporary } = await request('/api/login', { method: 'POST', data: { email: env.INITIAL_MANAGER_EMAIL, password } });
+  const { cookie } = await request('/api/change-password', { method: 'POST', cookie: temporary, data: { password: password + ' new' } });
+  const large = await pdfFixture(1_600_000);
+  const post = (path, data, status) => request(path, { method: 'POST', cookie, data, status });
+  const { body: agreement } = await post('/api/documents/versions', { kind: 'partner_agreement', label: 'Agreement', pdf: large });
+  const { body: playbook } = await post('/api/documents/versions', { kind: 'playbook', label: 'Playbook', pdf: await pdfFixture() });
+  assert.match(sqlite.prepare('SELECT pdf FROM document_versions WHERE id = ?').get(agreement.id).pdf, /^chunked:/);
+  assert.ok(sqlite.prepare('SELECT MAX(length(data)) AS len FROM document_chunks').get().len <= 500_000);
+  assert.equal((await request('/api/documents/versions/' + agreement.id, { cookie })).body.pdf, large);
+  assert.equal((await request('/api/documents/versions/' + agreement.id, { status: 401 })).body.pdf, undefined);
+  const { body: { code } } = await post('/api/documents/invites', { days: 1 });
+  assert.equal((await post('/api/onboarding/open', { code })).body.agreement.pdf, large);
+  const input = { code, agreement: agreement.id, playbook: playbook.id, name: 'Test Partner', cpf: '529.982.247-25',
+    email: 'new@example.test', phone: '+55 00 00000-0000', accepted: true, method: 'gov' };
+  const { body: prepared } = await post('/api/onboarding/prepare', input);
+  assert.equal((await PDFDocument.load(Buffer.from(prepared.pdf, 'base64'))).getPageCount(), 2);
+  const signed = Buffer.concat([Buffer.from(prepared.pdf, 'base64'), Buffer.from('\n% synthetic signature fixture')]).toString('base64');
+  sqlite.exec("CREATE TRIGGER reject_fixture BEFORE INSERT ON onboarding_submissions BEGIN SELECT RAISE(ABORT, 'fixture error'); END;");
+  await post('/api/onboarding/submit', { ...input, pdf: signed }, 500);
+  assert.equal(sqlite.prepare('SELECT used_at FROM onboarding_invites').get().used_at, null);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM onboarding_submissions').get().n, 0);
+  sqlite.exec('DROP TRIGGER reject_fixture');
+  const { body: receipt } = await post('/api/onboarding/submit', { ...input, pdf: signed });
+  await post('/api/onboarding/submit', { ...input, pdf: signed }, 404);
+  const { id } = sqlite.prepare('SELECT id FROM onboarding_submissions').get();
+  const { body: evidence } = await request('/api/documents/submissions/' + id, { cookie });
+  assert.equal(evidence.pdf, signed);
+  assert.equal(evidence.receipt.hash, receipt.receipt);
+  assert.equal(evidence.receipt.contentMatches, true);
+  assert.equal((await request('/api/documents/submissions/' + id + '/prepared', { cookie })).body.pdf, prepared.pdf);
+  const audit = (await request('/api/documents/audit', { cookie })).body;
+  for (const event of ['uploaded', 'prepared', 'submitted', 'used', 'downloaded']) assert.ok(audit.some(item => item.event === event));
+});
+
+test('snapshot SQL updates seeds without cascading, loads dependent rows and preserves large documents', async t => {
+  const { sqlite, DB } = fixture(t);
+  const large = 'abc'.repeat(710_000);
+  sqlite.exec("INSERT INTO sessions VALUES ('fixture', 1, 0)");
+  const snapshot = { users: [{ id: 1, name: "João's fixture", role: 'admin' }],
+    settings: [{ id: 1, rate: 55 }],
+    document_versions: [{ id: 7, kind: 'playbook', label: 'fixture', pdf: large, sha256: 'hash', created_at: '2020-01-01', created_by: 1 }],
+    onboarding_invites: [{ id: 9, code_hash: 'fixture', created_by: 1, created_at: '2020-01-01', expires_at: '2050-01-01', gov_agreement: 7 }],
+  };
+  const sql = generateD1Sql(snapshot, { document_versions: 20 });
+  assert.doesNotMatch(sql, /INSERT OR REPLACE|PRAGMA foreign_keys\s*=\s*OFF/i);
+  assert.ok(sql.split('\n').every(line => Buffer.byteLength(line) < 100_000));
+  sqlite.exec(sql);
+  sqlite.exec(sql);
+  assert.equal(sqlite.prepare('SELECT name FROM users WHERE id = 1').get().name, snapshot.users[0].name);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
+  assert.equal(sqlite.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get('document_versions').seq, 20);
+  assert.equal(await readDocumentValue(openD1(DB), sqlite.prepare('SELECT pdf FROM document_versions').get().pdf), large);
+  assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.throws(() => sqlite.exec(generateD1Sql({ onboarding_invites: [{ ...snapshot.onboarding_invites[0], id: 10, code_hash: 'other', gov_agreement: 999 }] })), /FOREIGN KEY/);
+});

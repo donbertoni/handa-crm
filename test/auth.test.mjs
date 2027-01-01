@@ -82,7 +82,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.equal((await req('settings', { cookie: gestor.cookie })).data.rate, 1000);
   await req('settings', { cookie: gestor.cookie, method: 'PUT', data: { rate: 1200 } });
   assert.equal((await req('settings', { cookie: manager.cookie })).data.rate, 1200);
-  assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.rate, 1200);
+  assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.rate, undefined);
   await req('reports', { cookie: rep.cookie, status: 403 });
   assert.equal((await req('reports', { cookie: gestor.cookie })).data.conversion.length, 9);
   const csvFile = Buffer.from('\uFEFFNome artístico;E-mail;Tier\nÁgua Viva;water@example.test;B\nAgua Viva;water@example.test;A\nInválido;invalid;A').toString('base64');
@@ -133,7 +133,7 @@ test('credenciais iniciais privadas, sessões reais e administração somente pe
   assert.equal(signed.commission_rep, repId);
   assert.equal(signed.approved_by, gestorAccount.data.user.id);
   assert.ok(signed.signed_at);
-  assert.equal((await req('leads/' + signed.id, { cookie: rep.cookie })).data.lead.commission_owner_name, created.data.user.name);
+  assert.equal((await req('leads/' + signed.id, { cookie: rep.cookie })).data.lead.commission_owner_name, undefined);
   await req('leads/' + signed.id, { cookie: manager.cookie, method: 'PATCH', data: { rep: 1 } });
   assert.equal((await req('bootstrap', { cookie: rep.cookie })).data.signedContracts[0].artist, 'Novo contrato');
   await req('leads/' + signed.id, { cookie: rep.cookie, status: 404 });

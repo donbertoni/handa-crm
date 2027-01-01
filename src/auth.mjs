@@ -34,9 +34,9 @@ export function hashPassword(password) {
   return salt + ':' + scryptSync(password, salt, 64).toString('hex');
 }
 
-const fallbackSalt = randomBytes(16).toString('hex');
+let fallbackSalt;
 async function verifyPassword(password, stored) {
-  const [salt, hash] = stored ? stored.split(':') : [fallbackSalt, '00'.repeat(64)];
+  const [salt, hash] = stored ? stored.split(':') : [fallbackSalt ??= randomBytes(16).toString('hex'), '00'.repeat(64)];
   const key = await derive(password, salt, 64);
   return timingSafeEqual(key, Buffer.from(hash, 'hex')) && Boolean(stored);
 }
@@ -85,6 +85,21 @@ export function createLogin(trustProxy) {
     const ok = await verifyPassword(password, before?.password_hash);
     if (!ok) throw new HttpError(401, 'E-mail ou senha inválidos.');
     return withDatabase(async db => {
+      if (db.dialect === 'd1') {
+        const token = randomBytes(32).toString('base64url');
+        const expiresAt = Date.now() + lifetime;
+        const [, result, profile] = await db.batch([
+          db.prepare('DELETE FROM sessions WHERE expires_at <= ?').raw(Date.now()),
+          db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at)
+            SELECT ?, id, ? FROM users WHERE id = ? AND active = 1 AND password_hash = ? RETURNING user_id`)
+            .raw(digest(token), expiresAt, before.id, before.password_hash),
+          db.prepare('SELECT ' + publicFields + ' FROM users WHERE id = ?').raw(before.id),
+        ]);
+        if (!result.results.length) throw new HttpError(401, 'E-mail ou senha inválidos.');
+        accounts.clear(accountKey);
+        sources.undo(ip);
+        return { user: profile.results[0], cookie: sessionCookie(req, token, lifetime / 1000, trustProxy) };
+      }
       const after = await db.prepare('SELECT id FROM users WHERE id = ? AND active = 1 AND password_hash = ?').get(before.id, before.password_hash);
       if (!after) throw new HttpError(401, 'E-mail ou senha inválidos.');
       await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());

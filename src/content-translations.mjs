@@ -46,7 +46,7 @@ export async function purgeUnusedTranslations(db, texts) {
   for (const text of new Set(texts)) await deleteUnusedTranslation(db, text);
 }
 
-export function contentTranslations(read, write, translateBatch) {
+export function contentTranslations(read, write, translateBatch, schedule = task => setImmediate(() => void task())) {
   const queue = new Map();
   let working = false;
   async function drain() {
@@ -144,8 +144,9 @@ export function contentTranslations(read, write, translateBatch) {
       const cache = await read(async db => {
         const found = new Map();
         const hashes = [...texts.keys()];
-        for (let i = 0; i < hashes.length; i += 100) {
-          const part = hashes.slice(i, i + 100);
+        const limit = db.dialect === 'd1' ? 99 : 100;
+        for (let i = 0; i < hashes.length; i += limit) {
+          const part = hashes.slice(i, i + limit);
           const entries = await db.prepare(`SELECT content_hash, translated FROM content_translations
             WHERE locale = ? AND content_hash IN (${part.map(() => '?').join(',')})`).all(locale, ...part);
           for (const entry of entries) found.set(entry.content_hash, entry.translated);
@@ -164,7 +165,7 @@ export function contentTranslations(read, write, translateBatch) {
           if (!queue.has(queueKey)) queue.set(queueKey, { key: queueKey, hash: digest, locale, text: row[key] });
         }
       }
-      setImmediate(() => void drain());
+      if (queue.size) schedule(drain);
     },
   };
 }

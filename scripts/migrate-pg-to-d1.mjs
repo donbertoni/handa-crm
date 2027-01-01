@@ -1,0 +1,134 @@
+import { createHash } from 'node:crypto';
+import { open, unlink } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { openPostgres } from '../src/postgres.mjs';
+import { splitDocument } from '../src/document-chunks.mjs';
+import { tables as snapshotTables } from './migrate-sqlite-to-pg.mjs';
+
+const { users, settings, leads, ...dependentTables } = snapshotTables;
+const tables = {
+  users, settings, leads,
+  ...dependentTables,
+  bdr_discovery_pending: [...dependentTables.bdr_discovery_pending, 'next_attempt'],
+  artist_research_runs: ['lead', 'query_key', 'source', 'status', 'items', 'applied', 'next_attempt'],
+  gemini_quota: ['bucket', 'state'],
+  gemini_deferred_scores: ['kind', 'target', 'next_attempt'],
+  imports: ['name', 'fingerprint'],
+};
+const autoIds = ['users', 'leads', 'activity', 'recoveries', 'icp_proposals', 'document_versions', 'onboarding_invites', 'onboarding_submissions'];
+const documentFields = { document_versions: 'pdf', onboarding_invites: 'gov_pdf', onboarding_submissions: 'pdf' };
+const quote = name => '"' + name.replaceAll('"', '""') + '"';
+const literal = value => {
+  if (value == null) return 'NULL';
+  if (Number.isSafeInteger(value)) return String(value);
+  if (typeof value === 'string') {
+    return value.includes('\0') ? "CAST(X'" + Buffer.from(value).toString('hex') + "' AS TEXT)" : "'" + value.replaceAll("'", "''") + "'";
+  }
+  throw new TypeError('Tipo não suportado no snapshot PostgreSQL.');
+};
+
+function orderedRows(table, rows) {
+  if (table !== 'sdr_drafts') return rows;
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const ordered = new Set();
+  const pending = new Set();
+  const next = row => {
+    if (ordered.has(row)) return;
+    if (pending.has(row)) throw new Error('Ciclo encontrado em sdr_drafts.');
+    pending.add(row);
+    if (row.parent != null && byId.has(row.parent)) next(byId.get(row.parent));
+    pending.delete(row);
+    ordered.add(row);
+  };
+  rows.forEach(next);
+  return [...ordered];
+}
+
+export function generateD1Sql(snapshotData, sequences = {}) {
+  const sql = [];
+  const chunks = new Set();
+  const staged = new Set();
+  const sqlValue = value => {
+    const quoted = literal(value);
+    if (Buffer.byteLength(quoted) < 900) return quoted;
+    const hex = Buffer.from(value).toString('hex');
+    const id = 'import:' + createHash('sha256').update(value).digest('hex');
+    if (!staged.has(id)) {
+      staged.add(id);
+      for (let i = 0; i < hex.length; i += 80_000) {
+        sql.push(`INSERT OR IGNORE INTO document_chunks VALUES (${literal(id)}, ${i / 80_000}, '${hex.slice(i, i + 80_000)}');`);
+      }
+    }
+    return `(SELECT cast(unhex(group_concat(data, '')) AS TEXT) FROM (SELECT data FROM document_chunks WHERE ref_id = ${literal(id)} ORDER BY chunk_index))`;
+  };
+  for (const [table, columns] of Object.entries(tables)) {
+    const upsert = table === 'users' || table === 'settings';
+    for (const row of orderedRows(table, snapshotData[table] ?? [])) {
+      const columnsToWrite = columns.filter(column => Object.hasOwn(row, column));
+      if (!columnsToWrite.length) throw new Error('Linha do snapshot sem colunas: ' + table);
+      const values = columnsToWrite.map(column => {
+        if (documentFields[table] !== column) return sqlValue(row[column]);
+        const { value, chunks: parts } = splitDocument(row[column]);
+        if (parts.length && !chunks.has(parts[0][0])) {
+          chunks.add(parts[0][0]);
+          for (const part of parts) sql.push(`INSERT OR IGNORE INTO document_chunks VALUES (${part.map(sqlValue).join(', ')});`);
+        }
+        return sqlValue(value);
+      });
+      const updates = columnsToWrite.filter(column => column !== 'id').map(column => `${quote(column)} = excluded.${quote(column)}`);
+      const conflict = upsert ? ' ON CONFLICT("id") DO ' + (updates.length ? 'UPDATE SET ' + updates.join(', ') : 'NOTHING') : '';
+      sql.push(`INSERT ${upsert ? '' : 'OR IGNORE '}INTO ${quote(table)} (${columnsToWrite.map(quote).join(', ')}) VALUES (${values.join(', ')})${conflict};`);
+    }
+  }
+  for (const table of autoIds) {
+    const sequence = sequences[table] ?? 0;
+    if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error('Sequência PostgreSQL inválida: ' + table);
+    sql.push(`INSERT INTO sqlite_sequence (name, seq) SELECT '${table}', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '${table}');`);
+    sql.push(`UPDATE sqlite_sequence SET seq = MAX(seq, ${sequence}, COALESCE((SELECT MAX(id) FROM ${quote(table)}), 0)) WHERE name = '${table}';`);
+  }
+  sql.push("UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE((SELECT MAX(id) FROM document_audit), 0)) WHERE name = 'document_audit';");
+  if (staged.size) {
+    for (const id of staged) sql.push(`DELETE FROM document_chunks WHERE ref_id = ${literal(id)};`);
+  }
+  return sql.join('\n') + '\n';
+}
+
+async function run() {
+  const { values } = parseArgs({ options: { 'database-url': { type: 'string' }, out: { type: 'string' }, 'dry-run': { type: 'boolean' } } });
+  const url = values['database-url'] ?? process.env.DATABASE_URL ?? process.env.SUPABASE_DB_URL;
+  if (!url || (!values['dry-run'] && !values.out)) throw new Error('Informe --database-url (ou DATABASE_URL/SUPABASE_DB_URL) e --out ou --dry-run.');
+  const store = await openPostgres(url, { readOnly: true });
+  try {
+    const { data, sequences } = await store.withConnection(async db => {
+      const data = {};
+      for (const [table, columns] of Object.entries(tables)) {
+        data[table] = await db.prepare('SELECT ' + columns.map(quote).join(', ') + ' FROM ' + quote(table)).all();
+      }
+      const sequences = {};
+      for (const table of autoIds) {
+        const row = await db.prepare('SELECT pg_sequence_last_value(pg_get_serial_sequence(?, ?)::regclass) AS value').get(table, 'id');
+        sequences[table] = row.value ?? 0;
+      }
+      return { data, sequences };
+    });
+    if (!values['dry-run']) {
+      const sql = generateD1Sql(data, sequences);
+      const file = await open(values.out, 'wx', 0o600);
+      try { await file.writeFile(sql); }
+      catch (error) { await file.close(); await unlink(values.out); throw error; }
+      finally { await file.close(); }
+    }
+    console.log(JSON.stringify(Object.fromEntries(Object.entries(data).map(([table, rows]) => [table, rows.length])), null, 2));
+  } finally {
+    await store.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { await run(); }
+  catch (error) {
+    console.error('Falha na exportação PostgreSQL → D1:', error.code ?? (error instanceof TypeError ? error.name : error.message));
+    process.exitCode = 1;
+  }
+}

@@ -272,7 +272,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
       action === 'edit' ? { subject: input.subject ?? row.subject, body: input.body ?? row.body } : null);
     return { id: row.id };
   }
-  async function tick() {
+  async function tick(limit = 5) {
     if (running) return;
     running = true;
     try {
@@ -280,7 +280,7 @@ export function createSdr({ read, write, generate, collect, spendPersonal, now =
         const { sdr_followup_days: days } = await config(db);
         const { total } = await db.prepare(`SELECT COUNT(*) AS total FROM sdr_drafts
           WHERE kind = 'follow_up' AND created_by IS NULL AND created_at >= ?`).get(dayStart());
-        const remaining = Math.min(5, await dailyTarget(db) - Number(total));
+        const remaining = Math.min(limit, await dailyTarget(db) - Number(total));
         if (remaining <= 0) return [];
         return db.prepare(`SELECT d.id, d.lead FROM sdr_drafts d WHERE d.status = 'sent' AND d.kind = 'first_contact' AND d.sent_at <= ?
           AND NOT EXISTS (SELECT 1 FROM sdr_drafts n WHERE n.lead = d.lead AND (n.kind = 'reply' OR (n.parent = d.id AND n.kind = 'follow_up')))

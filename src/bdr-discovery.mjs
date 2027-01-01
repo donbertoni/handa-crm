@@ -282,7 +282,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
     return status;
   }
 
-  async function tick() {
+  async function tick(limit = Infinity) {
     if (running) return false;
     running = true;
     try {
@@ -321,7 +321,7 @@ export function createBdrDiscovery({ read, write, adapters, verification, enable
         AND genre <> '' ORDER BY icp_score DESC, id`).all());
       const batch = await write(async db => {
         const runs = [];
-        for (const country of ordered) {
+        for (const country of ordered.slice(0, limit)) {
           const id = randomUUID();
           const quotaRetry = quotaMarkets.has(country) && Boolean(byCountry.get(country));
           const retry = byCountry.get(country)?.status === 'error';

@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapManager, changeInitialPassword, createLogin, HttpError, logout, manageUsers, readSession } from './src/auth.mjs';
-import { getRecoveries, legacyStageFor, openDb, viewLead, viewRecovery } from './src/db.mjs';
+import { getRecoveries, legacyStageFor, viewLead, viewRecovery } from './src/db-helpers.mjs';
 import { audienceFields, canReview, enrichmentFields, hasSignedContract, latamMarkets, marketCode, parseUSD, publicUrl, saoPauloDay, socialFields, stages, statuses, tiers } from './src/domain.mjs';
 import { clientIp, counters } from './src/request.mjs';
 import { buildPartnerPerformance, buildPerformance, buildReport } from './src/reports.mjs';
@@ -158,6 +158,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   const manager = user.role === 'admin';
   const reviewer = canReview(user.role);
   const teamLead = user.role === 'team_lead';
+  const hidePartnerCommission = user.role === 'partner';
   const localLead = row => user.market && marketCode(row.country) === user.market;
   const signingAction = path.match(/^\/api\/leads\/([1-9]\d*)\/signing$/);
   const settingsWrite = (method === 'PATCH' || method === 'PUT') && path === '/api/settings';
@@ -421,7 +422,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const columns = fields ? fields.map(field => 'l.' + field).join(', ') : 'l.*';
     const pending = scope === 'approvals' ? " AND l.signing_status = 'pending'" : '';
     const leadRows = async () => {
-      const alias = !reviewer && (!scope || scope === 'pipeline') ? ', u.name AS commission_owner_name' : '';
+      const alias = !reviewer && !hidePartnerCommission && (!scope || scope === 'pipeline') ? ', u.name AS commission_owner_name' : '';
       const join = alias ? ' LEFT JOIN users u ON u.id = l.commission_rep' : '';
       return (await db.prepare(`SELECT ${columns}${alias} FROM leads l${join}
         WHERE ${reviewer || teamLead ? '1 = 1' : 'l.rep = ?'}${pending} ORDER BY l.updated DESC, l.id DESC`)
@@ -443,7 +444,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           .map(({ artist, signed_at }) => ({ artist, signed_at })) : [] } : {}),
       ...(readWallet ? { recoveries: recoveries.map(row => viewRecovery(row, user)), commissionTotals } : {}),
       ...((reviewer && (!scope || scope === 'dashboard') || manager && scope === 'settings') ? { agentGoals: await dailyAgentGoals(db) } : {}),
-      ...await rates(),
+      ...(!hidePartnerCommission && await rates()),
     };
   }
   if (is('GET', 'partner/performance')) {
@@ -557,7 +558,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
       artist: lead.artist || lead.name,
       ...(reviewer ? { rep: lead.rep, origin: lead.origin, handa_route: lead.handa_route, segment: lead.segment, deal_fee_pct: lead.deal_fee_pct,
         deal_partner_pct: lead.deal_partner_pct, fee: terms?.fee ?? 2000 } : {}),
-      split: reviewer ? split : split.filter(slice => slice.user === user.id).map(({ role, rate }) => ({ role, rate })),
+      ...(hidePartnerCommission
+        ? { hasCommission: split.some(slice => slice.user === user.id && slice.rate > 0), split: [] }
+        : { split: reviewer ? split : split.filter(slice => slice.user === user.id).map(({ role, rate }) => ({ role, rate })) }),
     };
   }
   if (signingAction && method === 'PATCH' && Number.isSafeInteger(Number(signingAction[1]))) {
@@ -660,11 +663,11 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     return {
       artist_agent: artistAgent(stored),
       ...(old.segment === 'b2c' && { artist_players: artistPlayers(stored, verification.evidence) }),
-      lead: { ...viewLead(stored, reviewer), ...(!reviewer && old.segment === 'b2b' &&
+      lead: { ...viewLead(stored, reviewer), ...(!reviewer && !hidePartnerCommission && old.segment === 'b2b' &&
         (old.commission_rep ?? old.rep) === user.id ? { partner_commission_pct: customTerms(stored) ?
           receiptTerms(stored, await rates()).partner :
           (await receiptSplit(stored, user.id, await rates())).find(slice => slice.user === user.id)?.rate ?? 0 } : {}),
-        ...(!reviewer && old.commission_rep ? {
+        ...(!reviewer && !hidePartnerCommission && old.commission_rep ? {
         commission_owner_name: (await db.prepare('SELECT name FROM users WHERE id = ?').get(old.commission_rep))?.name,
       } : {}) },
       activity: await db.prepare('SELECT a.*, u.name AS "authorName" FROM activity a JOIN users u ON u.id = a.author WHERE lead = ? ORDER BY a.id DESC').all(old.id),
@@ -998,27 +1001,34 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
   missing();
 }
 
-export function createApp(store, {
-  trustProxy = process.env.TRUST_PROXY === '1',
-  maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 102400),
+function createApplication(store, {
+  env = process.env,
+  trustProxy = env.TRUST_PROXY === '1',
+  maxBodyBytes = Number(env.MAX_BODY_BYTES ?? 102400),
   gemini,
   fireflies = createFireflies(),
-  firefliesKey = process.env.HANDA_FIREFLIES_ENCRYPTION_KEY,
+  firefliesKey = env.HANDA_FIREFLIES_ENCRYPTION_KEY ?? env.FIREFLIES_ENCRYPTION_KEY,
   extractPlaybookText = extractPlaybook,
-  verificationAdapters = { ...createVerificationSources(), wikidataArtist: createWikidataArtist() },
-  agentToken = process.env.HANDA_AGENT_TOKEN,
+  verificationAdapters = { ...createVerificationSources({ env }), wikidataArtist: createWikidataArtist() },
+  agentToken = env.HANDA_AGENT_TOKEN,
   verificationInterval = 15000,
   discoveryInterval = 300000,
   sdrInterval = 300000,
   collectPublicContacts = createPublicContactCollector(),
+  serveAsset,
+  loadFont,
+  defer = () => {},
+  bounded = false,
+  requestLimits,
 } = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('MAX_BODY_BYTES deve ser um inteiro positivo.');
-  const login = createLogin(trustProxy);
-  const apiRequests = counters(5 * 60 * 1000);
-  const inviteRequests = counters(5 * 60 * 1000);
+  const login = requestLimits?.login ?? createLogin(trustProxy);
+  const apiRequests = requestLimits?.api ?? counters(5 * 60 * 1000);
+  const inviteRequests = requestLimits?.invite ?? counters(5 * 60 * 1000);
   let sqliteQueue = Promise.resolve();
   function withDatabase(work, write) {
     if (store.withConnection) return store.withConnection(work, write);
+    if (store.dialect === 'd1') return work(store);
     const result = sqliteQueue.then(() => work(store));
     sqliteQueue = result.catch(() => {});
     return result;
@@ -1026,13 +1036,14 @@ export function createApp(store, {
   const encryption = firefliesEncryption(firefliesKey);
   const write = fn => withDatabase(db => transaction(db, () => fn(db)), true);
   if (gemini === undefined) gemini = createLlm({
-    gemini: { ...geminiOptions(), quota: createGeminiQuota(write) },
-    groq: { key: process.env.GROQ_API_KEY, model: process.env.GROQ_MODEL },
-    openRouter: { key: process.env.OPENROUTER_API_KEY, model: process.env.OPENROUTER_MODEL },
+    gemini: { ...geminiOptions(env), quota: createGeminiQuota(write) },
+    groq: { key: env.GROQ_API_KEY, model: env.GROQ_MODEL },
+    openRouter: { key: env.OPENROUTER_API_KEY, model: env.OPENROUTER_MODEL },
   });
-  const translations = contentTranslations(withDatabase, write, gemini?.translate);
+  const translations = contentTranslations(withDatabase, write, gemini?.translate,
+    store.dialect === 'd1' ? task => defer(task()) : undefined);
   const cleanup = createCleanup({ write, fireflies, encryption });
-  const runCleanup = () => void cleanup().catch(error => console.error('Falha interna: Fireflies cleanup:', error.code ?? error.name));
+  const runCleanup = () => defer(cleanup().catch(error => console.error('Falha interna: Fireflies cleanup:', error.code ?? error.name)));
   async function saveMeeting(user, id, input) {
     if (input.consent !== true) bad('Confirme que informou o artista sobre a gravação.');
     const importing = input.source === 'fireflies';
@@ -1094,21 +1105,21 @@ export function createApp(store, {
     youtubeBio: verificationAdapters.youtube?.available && verificationAdapters.youtube.artistAgentBio
       ? (lead, day) => verificationAdapters.youtube.artistAgentBio(lead,
         (source, units) => verification.spend(source, units, undefined, 0, false, day)) : undefined });
-  const runSdr = () => void sdr.tick().catch(error => console.error('Falha interna: SDR:', error.code ?? error.name));
+  const runSdr = () => defer(sdr.tick(bounded ? 1 : undefined).catch(error => console.error('Falha interna: SDR:', error.code ?? error.name)));
   let verifying = false;
   const runVerification = () => {
     if (verifying) return;
     verifying = true;
-    void researchArtistAgents().catch(error => console.error('Falha interna: artist agent:', error.code ?? error.name))
+    defer(researchArtistAgents().catch(error => console.error('Falha interna: artist agent:', error.code ?? error.name))
       .then(() => verification.tick()).catch(error => console.error('Falha interna: verification:', error.code ?? error.name))
-      .finally(() => { verifying = false; });
+      .finally(() => { verifying = false; }));
   };
   let retryingArtistResearch = false;
   const retryArtistResearch = () => {
     if (retryingArtistResearch) return;
     retryingArtistResearch = true;
-    void artistResearch.retryDue().catch(error => console.error('Falha interna: artist research:', error.code ?? error.name))
-      .finally(() => { retryingArtistResearch = false; });
+    defer(artistResearch.retryDue().catch(error => console.error('Falha interna: artist research:', error.code ?? error.name))
+      .finally(() => { retryingArtistResearch = false; }));
   };
   const pendingScores = new Set();
   let scoring = false, activeScore = null, failedScores = 0, proposing = false, assessing = false;
@@ -1127,7 +1138,7 @@ export function createApp(store, {
     currentWeights, enabledMarkets, evaluate, model: gemini?.model, queueBdr });
   const discovery = createBdrDiscovery({ read: withDatabase, write, adapters: verificationAdapters, verification,
     currentWeights, enabledMarkets, evaluate: gemini ? evaluate : null });
-  const runDiscovery = () => void discovery.tick().catch(error => console.error('Falha interna: discovery:', error.code ?? error.name));
+  const runDiscovery = () => defer(discovery.tick(bounded ? 1 : undefined).catch(error => console.error('Falha interna: discovery:', error.code ?? error.name)));
   const deferScore = (kind, id, error) => write(db => db.prepare(`INSERT INTO gemini_deferred_scores (kind, target, next_attempt)
     VALUES (?, ?, ?) ON CONFLICT (kind, target) DO UPDATE SET next_attempt = excluded.next_attempt`)
     .run(kind, String(id), error.nextAttempt));
@@ -1138,12 +1149,12 @@ export function createApp(store, {
     bdrRequested = true;
     if (bdrScoring) return;
     bdrScoring = true;
-    void (async () => {
+    defer((async () => {
       while (bdrRequested) {
         bdrRequested = false;
         const rows = await withDatabase(db => db.prepare(`SELECT id, payload, evaluation FROM bdr_candidates
           WHERE model IS NULL AND status = 'pending' AND NOT EXISTS (SELECT 1 FROM gemini_deferred_scores d
-          WHERE d.kind = 'bdr' AND d.target = bdr_candidates.id AND d.next_attempt > ?) ORDER BY created, id`).all(Date.now()));
+          WHERE d.kind = 'bdr' AND d.target = bdr_candidates.id AND d.next_attempt > ?) ORDER BY created, id${bounded ? ' LIMIT 1' : ''}`).all(Date.now()));
         for (const row of rows) {
           try {
             const old = JSON.parse(row.evaluation);
@@ -1166,7 +1177,7 @@ export function createApp(store, {
         }
       }
     })().catch(error => console.error('Falha interna: BDR queue:', error.code ?? error.name))
-      .finally(() => { bdrScoring = false; if (bdrRequested) queueBdr(); });
+      .finally(() => { bdrScoring = false; if (bdrRequested) queueBdr(); }));
   }
   function queueScores(ids) {
     if (!gemini || !ids.size) return;
@@ -1174,7 +1185,7 @@ export function createApp(store, {
     if (scoring) return;
     scoring = true;
     failedScores = 0;
-    void (async () => {
+    defer((async () => {
       while (pendingScores.size) {
         const id = pendingScores.values().next().value;
         pendingScores.delete(id);
@@ -1207,7 +1218,7 @@ export function createApp(store, {
           failedScores++;
         } finally { activeScore = null; }
       }
-    })().finally(() => { scoring = false; if (pendingScores.size) queueScores(pendingScores); });
+    })().finally(() => { scoring = false; if (pendingScores.size) queueScores(pendingScores); }));
   }
   async function icpRoute(user, method, path, input) {
     const explanation = path.match(/^\/api\/icp\/explain\/([1-9]\d*)$/);
@@ -1308,12 +1319,12 @@ export function createApp(store, {
     }
     missing();
   }
-  const staticRoot = process.env.HANDA_BUILD_DIR
-    ? resolve(process.env.HANDA_BUILD_DIR)
+  const staticRoot = serveAsset ? null : env.HANDA_BUILD_DIR
+    ? resolve(env.HANDA_BUILD_DIR)
     : new URL('./dist/', import.meta.url);
   const staticFile = name => typeof staticRoot === 'string' ? resolve(staticRoot, name) : new URL(name, staticRoot);
   let assetVersion;
-  const server = createServer(async (req, res) => {
+  const handle = async (req, res) => {
     let locale = preferredLocale(req.headers['accept-language']);
     let operation;
     for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
@@ -1398,7 +1409,8 @@ export function createApp(store, {
         if (onboarding && method === 'POST') {
           if (inviteRequests.count(ip, Date.now()) >= 25) throw new HttpError(429, 'Muitas solicitações. Aguarde alguns minutos e tente novamente.');
           const input = await body(req, onboarding[1] === 'submit' ? Math.ceil(maxDocumentBytes / 3) * 4 + 4096 : maxBodyBytes);
-          const work = db => publicOnboarding(db, onboarding[1], input, { ip, agent: String(req.headers['user-agent'] ?? '').slice(0, 250) });
+          const fontData = onboarding[1] === 'open' || (onboarding[1] === 'submit' && input.method === 'gov') ? undefined : await loadFont?.();
+          const work = db => publicOnboarding(db, onboarding[1], input, { ip, fontData, agent: String(req.headers['user-agent'] ?? '').slice(0, 250) });
           return send(200, await withDatabase(db => onboarding[1] === 'open' ? work(db) : transaction(db, () => work(db)), onboarding[1] !== 'open'));
         }
         if (path === '/api/documents' || path.startsWith('/api/documents/')) {
@@ -1413,7 +1425,8 @@ export function createApp(store, {
             if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
             locale = session.user.locale ?? locale;
             if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
-            return method === 'GET' ? documentRoute(db, session.user, method, path, input)
+            return method === 'GET' ? documentRoute(db, session.user, method, path, input,
+              path.endsWith('/prepared') ? await loadFont?.() : undefined)
               : transaction(db, () => documentRoute(db, session.user, method, path, input));
           }, method !== 'GET'));
         }
@@ -1548,6 +1561,11 @@ export function createApp(store, {
       const file = publicFiles.get(path);
       if (!file || (method !== 'GET' && method !== 'HEAD')) missing();
       if (path === '/onboarding') res.setHeader('Content-Security-Policy', securityHeaders['Content-Security-Policy'] + '; frame-src blob:');
+      if (serveAsset) {
+        const asset = await serveAsset(req, file[0]);
+        res.writeHead(asset.status, Object.fromEntries(asset.headers));
+        return res.end(method === 'HEAD' ? undefined : asset.body);
+      }
       const bytes = await readFile(staticFile(file[0]));
       const etag = '"' + createHash('sha256').update(bytes).digest('base64url') + '"';
       let immutable = false;
@@ -1575,24 +1593,34 @@ export function createApp(store, {
       const values = error.field ? { field: translate(locale, error.field) } : {};
       send(error.status ?? 500, { error: translate(locale, key, values), code: errorCode(key), ...error.details });
     }
-  });
-  if (gemini) server.once('listening', () => {
+  };
+  const initialize = () => {
     queueBdr();
     withDatabase(db => db.prepare(`SELECT id FROM leads WHERE is_demo = 0 AND icp_reasons IS NOT NULL
       AND icp_formula_version IS DISTINCT FROM ? ORDER BY id`).all(icpFormulaVersion))
       .then(rows => queueScores(new Set(rows.map(row => row.id))))
       .catch(error => console.error('Falha interna: ICP formula upgrade:', error.code ?? error.name));
-  });
-  if (gemini && verificationInterval > 0) {
-    const retryScores = async () => {
+  };
+  const retryScores = async () => {
       const due = await withDatabase(db => db.prepare(`SELECT d.kind, d.target FROM gemini_deferred_scores d WHERE d.next_attempt <= ?
         AND ((d.kind = 'lead' AND EXISTS (SELECT 1 FROM leads l WHERE CAST(l.id AS TEXT) = d.target))
-          OR (d.kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates b WHERE b.id = d.target AND b.status = 'pending' AND b.model IS NULL)))`)
+          OR (d.kind = 'bdr' AND EXISTS (SELECT 1 FROM bdr_candidates b WHERE b.id = d.target AND b.status = 'pending' AND b.model IS NULL)))
+        ${bounded ? 'ORDER BY d.next_attempt LIMIT 1' : ''}`)
         .all(Date.now()));
       if (due.some(row => row.kind === 'bdr')) queueBdr();
       queueScores(new Set(due.filter(row => row.kind === 'lead').map(row => Number(row.target))));
-    };
-    const retry = () => void retryScores().catch(error => console.error('Falha interna: ICP retry:', error.code ?? error.name));
+  };
+  const retry = () => defer(retryScores().catch(error => console.error('Falha interna: ICP retry:', error.code ?? error.name)));
+  const runHourly = () => {
+    runVerification();
+    retryArtistResearch();
+    runSdr();
+    if (gemini) retry();
+    if (encryption) runCleanup();
+  };
+  return { handle, runHourly, runDiscovery, installTimers(server) {
+  if (gemini) server.once('listening', initialize);
+  if (gemini && verificationInterval > 0) {
     let timer;
     server.once('listening', () => { timer = setInterval(retry, verificationInterval); timer.unref(); retry(); });
     server.once('close', () => clearInterval(timer));
@@ -1622,10 +1650,46 @@ export function createApp(store, {
     server.once('listening', () => { timer = setInterval(runDiscovery, discoveryInterval); timer.unref(); runDiscovery(); });
     server.once('close', () => clearInterval(timer));
   }
+  } };
+}
+
+export function createApp(store, options) {
+  const app = createApplication(store, options);
+  const server = createServer(app.handle);
+  app.installTimers(server);
   return server;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+export function createWorkerApp(store, options) {
+  const app = createApplication(store, options);
+  return {
+    runHourly: app.runHourly,
+    runDiscovery: app.runDiscovery,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const req = {
+        url: request.url, method: request.method, headers: Object.fromEntries(request.headers),
+        socket: { encrypted: url.protocol === 'https:', remoteAddress: request.headers.get('cf-connecting-ip') },
+        async *iterator() {
+          if (request.body) for await (const chunk of request.body) yield Buffer.from(chunk);
+        },
+      };
+      const headers = new Headers();
+      let status, value;
+      await app.handle(req, {
+        setHeader: (name, header) => headers.set(name, header),
+        writeHead(code, extra) {
+          status = code;
+          for (const [name, header] of Object.entries(extra)) if (name.toLowerCase() !== 'connection') headers.set(name, header);
+        },
+        end(body) { value = body; },
+      });
+      return new Response(request.method === 'HEAD' || [204, 205, 304].includes(status) ? null : value, { status, headers });
+    },
+  };
+}
+
+if (process.argv?.[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? '127.0.0.1';
   let store;
@@ -1639,6 +1703,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       throw error;
     }
   } else {
+    const sqliteModule = './src/db.mjs';
+    const { openDb } = await import(sqliteModule);
     const dbPath = resolve(process.env.HANDA_DB ?? resolve(homedir(), 'handa-data/handa.db'));
     store = openDb(dbPath);
     const credentials = bootstrapManager(store, process.env.HANDA_INITIAL_CREDENTIALS ?? dbPath + '.initial-credentials.txt', process.env.HANDA_MANAGER_EMAIL);

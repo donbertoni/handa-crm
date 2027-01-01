@@ -30,9 +30,10 @@ export const redactTranscript = transcript => transcript
   .replace(/(?<!\d)\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}(?!\d)/gu, '[CPF]')
   .replace(/(?<!\p{N})\+?\(?\d[\s().-]*(?:\d[\s().-]*){7,14}\d(?!\p{N})/gu, '[phone]');
 
-export async function extractPlaybook(pdf) {
+export async function extractPlaybook(pdf, { worker = false } = {}) {
+  if (worker) globalThis.pdfjsWorker ??= await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const job = getDocument({ data: Uint8Array.from(Buffer.from(pdf, 'base64')), isEvalSupported: false, useSystemFonts: true });
+  const job = getDocument({ data: Uint8Array.from(Buffer.from(pdf, 'base64')), isEvalSupported: false, useSystemFonts: !worker });
   try {
     const doc = await job.promise;
     let text = '';

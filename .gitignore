@@ -4,4 +4,6 @@ dist/
 *.db-shm
 *.db-wal
 .env*
+.dev.vars*
+.wrangler/
 *.log

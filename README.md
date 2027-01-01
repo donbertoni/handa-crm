@@ -196,6 +196,28 @@ Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para 
 
 No primeiro início, o servidor gera as credenciais para João Bertoni em um arquivo privado ao lado do banco (por padrão, `~/handa-data/handa.db.initial-credentials.txt`). Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Se o arquivo já existir, as credenciais do novo banco vão para um arquivo com sufixo aleatório, sem sobrescrever o anterior. O servidor informa apenas o caminho. Não envie o arquivo por um canal público.
 
+### Cloudflare Workers + D1 (local)
+
+```sh
+npm ci
+npm run build
+npm run cf:migrate:local
+npm run cf:dev
+```
+
+Use `.dev.vars` (ignorado pelo Git) para `INITIAL_MANAGER_EMAIL` e `INITIAL_MANAGER_PASSWORD` no primeiro login de um banco novo; remova-os após trocar a senha. Configure as integrações com Worker secrets no ambiente remoto (`HANDA_AGENT_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `YOUTUBE_API_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `HANDA_FIREFLIES_ENCRYPTION_KEY`). O token do agente não dá acesso aos leads.
+
+Para ensaiar a migração, use credenciais de leitura fornecidas pelo ambiente, um destino novo e um diretório privado para o SQL:
+
+```sh
+npm run migrate:pg-to-d1 -- --dry-run
+npm run migrate:pg-to-d1 -- --out /caminho/privado/handa-transfer.sql
+npx wrangler d1 execute handa-crm --local --file=/caminho/privado/handa-transfer.sql
+npm run cf:dry-run
+```
+
+O SQL contém dados pessoais, PDFs e hashes de senha: nunca versione, compartilhe ou registre o conteúdo. Não importa sessões ativas; os usuários devem entrar novamente. Não importe em um destino que já recebeu usuários ou atividade. Antes do corte, interrompa gravações no banco de origem, gere um novo snapshot, compare as contagens por tabela e valide documentos, login, permissões e os cron triggers em staging. Somente use um ID D1 real e a opção `--remote` após aprovação. Mantenha o Render até validar a operação.
+
 ## Como usar
 
 - Entre como João Bertoni para ver toda a operação e abrir **Usuários**. Crie uma conta de representante com um e-mail próprio; o representante deve trocar a senha temporária no primeiro acesso.
