@@ -26,7 +26,7 @@ import { artistAgent, createArtistAgentResearch, sourcedArtistAgent } from './sr
 import { artistPlayers, createArtistPlayerResearch, detachArtistPlayerEvidence, saveArtistPlayers } from './src/artist-players.mjs';
 import { createBdrDiscovery, maxDiscoveryCap } from './src/bdr-discovery.mjs';
 import { createRightsBackfill } from './src/rights-backfill.mjs';
-import { createCleanup, createFireflies, externalId, extractPlaybook, firefliesConfig, firefliesEncryption, latestInstruction, meetingTranscript, redactTranscript } from './src/meetings.mjs';
+import { createCleanup, createFireflies, externalId, firefliesConfig, firefliesEncryption, latestInstruction, meetingRubric, meetingTranscript, redactTranscript } from './src/meetings.mjs';
 import { addVerificationEvidence, agentTokenMatches, createVerification, evidenceOwners, getVerification, getVerifications,
   leadVerificationOwners, saveLeadVerificationOwners, verificationFields } from './src/verification.mjs';
 import { createVerificationSources, linkedMusicBrainz, verificationSources } from './src/verification-sources.mjs';
@@ -430,7 +430,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     };
     const recoveries = readWallet ? await getRecoveries(db, user) : [];
     const commissionTotals = Object.fromEntries(statuses.map(([status]) => [status, 0]));
-    for (const row of recoveries) commissionTotals[row.status] += row.commission;
+    for (const row of recoveries) commissionTotals[row.status] += row.ownCommission ?? row.commission;
     return {
       user,
       markets: await enabledMarkets(db),
@@ -444,7 +444,7 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
           .map(({ artist, signed_at }) => ({ artist, signed_at })) : [] } : {}),
       ...(readWallet ? { recoveries: recoveries.map(row => viewRecovery(row, user)), commissionTotals } : {}),
       ...((reviewer && (!scope || scope === 'dashboard') || manager && scope === 'settings') ? { agentGoals: await dailyAgentGoals(db) } : {}),
-      ...(!hidePartnerCommission && await rates()),
+      ...(reviewer && await rates()),
     };
   }
   if (is('GET', 'partner/performance')) {
@@ -1008,7 +1008,6 @@ function createApplication(store, {
   gemini,
   fireflies = createFireflies(),
   firefliesKey = env.HANDA_FIREFLIES_ENCRYPTION_KEY ?? env.FIREFLIES_ENCRYPTION_KEY,
-  extractPlaybookText = extractPlaybook,
   verificationAdapters = { ...createVerificationSources({ env }), wikidataArtist: createWikidataArtist() },
   agentToken = env.HANDA_AGENT_TOKEN,
   verificationInterval = 15000,
@@ -1074,8 +1073,7 @@ function createApplication(store, {
     const transcript = meetingTranscript(value);
     let analysis;
     try {
-      const playbook = await extractPlaybookText(document.pdf);
-      analysis = await gemini.audit(redactTranscript(transcript), playbook, instruction.instruction);
+      analysis = await gemini.audit(redactTranscript(transcript), meetingRubric, instruction.instruction);
     } catch { throw new HttpError(503, 'Não foi possível analisar a reunião. A origem foi preservada.'); }
     const meeting = randomUUID(), now = new Date().toISOString();
     await write(async db => {
@@ -1384,16 +1382,11 @@ function createApplication(store, {
         }
         const backfill = method === 'POST' && path.match(/^\/api\/agent\/rights-backfill\/(preview|apply)$/);
         if (backfill) {
-          if (!agentTokenMatches(agentToken, bearer)) {
-            const session = await withDatabase(db => readSession(db, req));
-            if (!session) {
-              res.setHeader('WWW-Authenticate', 'Bearer');
-              throw new HttpError(401, 'Token do agente ausente ou inválido.');
-            }
-            locale = session.user.locale ?? locale;
-            if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
-            if (session.user.role !== 'admin') forbid();
-          }
+          const session = await withDatabase(db => readSession(db, req));
+          if (!session) throw new HttpError(401, 'Entre para acessar o CRM.');
+          locale = session.user.locale ?? locale;
+          if (session.user.must_change) throw new HttpError(403, 'Defina uma nova senha para continuar.');
+          if (session.user.role !== 'admin') forbid();
           if (contentType !== 'application/json') throw new HttpError(415, 'Envie os dados em formato JSON.');
           const input = await body(req, Math.min(1024, maxBodyBytes));
           const { status, data } = await rightsBackfill(backfill[1], input);

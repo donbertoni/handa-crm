@@ -12,12 +12,14 @@ import { getVerifications } from '../src/verification.mjs';
 import { contentTranslations } from '../src/content-translations.mjs';
 
 const schema = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
+const auditSchema = readFileSync(new URL('../migrations/0002_document_audit.sql', import.meta.url), 'utf8');
 const password = 'synthetic fixture password';
 
 function fixture(t) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   sqlite.exec(schema);
+  sqlite.exec(auditSchema);
   const queries = [];
   const DB = {
     prepare(sql) {
@@ -115,6 +117,9 @@ test('D1 schema, adapter and Worker preserve routing and isolate external partne
   await request('/api/leads/' + id, { cookie: partner, status: 404 });
   await request('/api/documents/audit', { cookie: partner, status: 403 });
   await request('/api/leads', { bearer: env.HANDA_AGENT_TOKEN, status: 401 });
+  for (const action of ['preview', 'apply']) {
+    await request('/api/agent/rights-backfill/' + action, { method: 'POST', data: {}, bearer: env.HANDA_AGENT_TOKEN, status: 401 });
+  }
   for (const route of ['tick', 'discovery']) {
     await request('/api/agent/' + route, { method: 'POST', status: 401 });
     await request('/api/agent/' + route, { method: 'POST', bearer: env.HANDA_AGENT_TOKEN, status: 202 });
@@ -171,7 +176,40 @@ test('D1 onboarding reads chunked PDFs and rolls back invite consumption on subm
   assert.equal(evidence.receipt.contentMatches, true);
   assert.equal((await request('/api/documents/submissions/' + id + '/prepared', { cookie })).body.pdf, prepared.pdf);
   const audit = (await request('/api/documents/audit', { cookie })).body;
-  for (const event of ['uploaded', 'prepared', 'submitted', 'used', 'downloaded']) assert.ok(audit.some(item => item.event === event));
+  for (const event of ['uploaded', 'opened', 'prepared', 'submitted', 'used', 'downloaded']) assert.ok(audit.some(item => item.event === event));
+  assert.ok(audit.some(item => item.event === 'opened' && item.actor === null && item.actor_invite === item.subject_id));
+  assert.ok(audit.some(item => item.event === 'downloaded' && item.actor === 1));
+  assert.throws(() => sqlite.exec('DELETE FROM document_audit'), /append-only/);
+  assert.throws(() => sqlite.exec('UPDATE document_audit SET actor = NULL'), /append-only/);
+});
+
+test('Worker keeps PDFs in private R2 and attributes invite revocation', async t => {
+  const { request, sqlite, env } = fixture(t);
+  const objects = new Map();
+  env.DOCS_BUCKET = {
+    async put(key, bytes) { objects.set(key, Uint8Array.from(bytes)); },
+    async get(key) { return objects.has(key) ? { arrayBuffer: async () => objects.get(key).buffer } : null; },
+  };
+  const { cookie: temporary } = await request('/api/login', { method: 'POST', data: { email: env.INITIAL_MANAGER_EMAIL, password } });
+  const { cookie } = await request('/api/change-password', { method: 'POST', cookie: temporary, data: { password: password + ' new' } });
+  const pdf = await pdfFixture();
+  const { body: { id } } = await request('/api/documents/versions', { method: 'POST', cookie, data: { kind: 'partner_agreement', label: 'Private', pdf } });
+  const { pdf: marker } = sqlite.prepare('SELECT pdf FROM document_versions WHERE id = ?').get(id);
+  assert.match(marker, /^r2:pdf\/[0-9a-f]{64}$/);
+  assert.equal(Buffer.from(objects.get(marker.slice(3))).toString('base64'), pdf);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM document_chunks').get().count, 0);
+  const path = '/api/documents/versions/' + id;
+  await request(path, { status: 401 });
+  assert.equal((await request(path, { cookie })).body.pdf, pdf);
+  objects.delete(marker.slice(3));
+  await request(path, { cookie, status: 500 });
+  const { body: { code } } = await request('/api/documents/invites', { method: 'POST', cookie, data: { days: 1 } });
+  const invite = sqlite.prepare('SELECT id FROM onboarding_invites').get().id;
+  await request('/api/documents/invites/' + invite, { method: 'DELETE', cookie });
+  await request('/api/onboarding/open', { method: 'POST', data: { code }, status: 404 });
+  assert.equal(sqlite.prepare('SELECT revoked_by FROM onboarding_invites').get().revoked_by, 1);
+  const audit = (await request('/api/documents/audit', { cookie })).body;
+  assert.ok(audit.some(item => item.event === 'revoked' && item.subject_id === invite && item.actor === 1));
 });
 
 test('snapshot SQL updates seeds without cascading, loads dependent rows and preserves large documents', async t => {

@@ -1,8 +1,9 @@
 import { hashPassword, normalizeEmail } from './auth.mjs';
 
-export function openD1(d1) {
+export function openD1(d1, documents) {
   return {
     dialect: 'd1',
+    documents,
     inTransaction: true,
     batch: statements => d1.batch(statements),
     prepare(sql) {

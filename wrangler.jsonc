@@ -9,6 +9,8 @@
     "database_id": "REPLACE_WITH_D1_DATABASE_ID",
     "migrations_dir": "migrations"
   }],
+  // Optional: provision a private bucket (disable public access), then uncomment:
+  // "r2_buckets": [{ "binding": "DOCS_BUCKET", "bucket_name": "REPLACE_WITH_PRIVATE_BUCKET" }],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

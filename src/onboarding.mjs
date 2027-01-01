@@ -56,12 +56,12 @@ async function hydratePdf(db, row) {
   return row?.pdf ? { ...row, pdf: await readDocumentValue(db, row.pdf) } : row;
 }
 const latest = async (db, kind, withPdf = false) => hydratePdf(db, await db.prepare(`SELECT ${columns}${withPdf ? ', pdf' : ''} FROM document_versions WHERE kind = ? ${newest} LIMIT 1`).get(kind));
-export const activePlaybook = db => latest(db, 'playbook', true);
+export const activePlaybook = db => latest(db, 'playbook');
 const document = async (db, id) => hydratePdf(db, await db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id));
 const submissionFields = 'id, agreement, playbook, name, email, method, submitted_at, status, reason, reviewed_at, account';
-const auditDocument = async (db, subject, id, event, actor) => {
-  if (db.dialect === 'd1') await db.prepare('INSERT INTO document_audit (subject, subject_id, event, actor) VALUES (?, ?, ?, ?)')
-    .run(subject, id, event, actor);
+const auditDocument = async (db, subject, id, event, actor, invite = null) => {
+  if (db.dialect === 'd1') await db.prepare('INSERT INTO document_audit (subject, subject_id, event, actor, actor_invite) VALUES (?, ?, ?, ?, ?)')
+    .run(subject, id, event, actor, invite);
 };
 
 const maxTemplatePages = 100;
@@ -83,7 +83,7 @@ export async function saveDocument(db, { kind, label, pdf }, actor = null) {
   const hash = sha(bytes);
   const current = actor == null ? null : await latest(db, kind);
   const activated = current ? new Date(Math.max(Date.now(), Date.parse(current.activated_at ?? current.created_at) + 1)).toISOString() : now();
-  const { value, writes } = documentWrites(db, pdf);
+  const { value, writes } = await documentWrites(db, pdf);
   const stmt = db.prepare(`INSERT INTO document_versions (kind,label,pdf,sha256,created_at,created_by,activated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, sha256) ${actor == null ? 'DO NOTHING' : 'DO UPDATE SET activated_at = excluded.activated_at'} RETURNING ${columns}`);
   const params = [kind, label, value, hash, now(), actor, activated];
@@ -162,7 +162,10 @@ export async function publicOnboarding(db, action, input, context) {
   if (!invite) throw new HttpError(404, 'Convite inválido ou indisponível.');
   const playbook = await latest(db, 'playbook', true);
   const agreement = await latest(db, 'partner_agreement', true);
-  if (action === 'open') return { playbook: playbook ?? null, agreement: agreement ?? null };
+  if (action === 'open') {
+    await auditDocument(db, 'invite', invite.id, 'opened', null, invite.id);
+    return { playbook: playbook ?? null, agreement: agreement ?? null };
+  }
   if (!agreement || !playbook || input.agreement !== agreement.id || input.playbook !== playbook.id) {
     throw new HttpError(409, 'Abra o convite novamente para ver os documentos atuais.');
   }
@@ -172,7 +175,7 @@ export async function publicOnboarding(db, action, input, context) {
   if (action === 'prepare') {
     const bytes = await filledPdf(agreement, person, reference, undefined, undefined, context.fontData);
     const pdf = bytes.toString('base64');
-    const { value, writes } = documentWrites(db, pdf);
+    const { value, writes } = await documentWrites(db, pdf);
     const update = db.prepare('UPDATE onboarding_invites SET gov_hash = ?, gov_agreement = ?, gov_details_hash = ?, gov_pdf = ? WHERE id = ?');
     const params = [sha(bytes), agreement.id, personHash, value, invite.id];
     if (writes.length) await db.batch([...writes, update.raw(...params)]);
@@ -210,7 +213,7 @@ export async function publicOnboarding(db, action, input, context) {
   const eligible = 'id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?';
   const consume = db.prepare(`UPDATE onboarding_invites SET used_at = ? WHERE ${eligible} RETURNING id`);
   const fields = 'invite, agreement, playbook, name, cpf, email, phone, method, pdf, pdf_hash, receipt, signature, submitted_at';
-  const { value, writes } = documentWrites(db, bytes.toString('base64'));
+  const { value, writes } = await documentWrites(db, bytes.toString('base64'));
   const values = [invite.id, agreement.id, playbook.id, person.name, person.cpf, person.email, person.phone, input.method,
     value, pdfHash, JSON.stringify(receipt), signature?.toString('base64') ?? null, at];
   const placeholders = values.map(() => '?').join(', ');
@@ -232,7 +235,7 @@ export async function documentRoute(db, user, method, path, input, fontData) {
   if (method === 'GET' && path === '/api/documents/audit') {
     if (!review) denied();
     if (db.dialect !== 'd1') missing();
-    return db.prepare('SELECT id, subject, subject_id, event, actor, at FROM document_audit ORDER BY id DESC LIMIT 500').all();
+    return db.prepare('SELECT id, subject, subject_id, event, actor, actor_invite, at FROM document_audit ORDER BY id DESC LIMIT 500').all();
   }
   if (method === 'GET' && path === '/api/documents') {
     const own = await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions WHERE account = ? ORDER BY id DESC`).all(user.id);
@@ -265,11 +268,11 @@ export async function documentRoute(db, user, method, path, input, fontData) {
   if (match && method === 'GET') {
     const id = parseId(Number(match[2]));
     if (match[1] === 'versions') {
-      const item = await document(db, id);
+      const item = await db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id);
       if (!item || (!review && item.kind === 'partner_agreement' &&
           !await db.prepare('SELECT 1 FROM onboarding_submissions WHERE account = ? AND agreement = ?').get(user.id, id))) missing();
       await auditDocument(db, 'version', id, 'downloaded', user.id);
-      return item;
+      return hydratePdf(db, item);
     }
     const row = await db.prepare('SELECT account, pdf, pdf_hash, receipt FROM onboarding_submissions WHERE id = ?').get(id);
     if (!row || (!review && row.account !== user.id)) missing();
@@ -289,10 +292,13 @@ export async function documentRoute(db, user, method, path, input, fontData) {
   }
   match = path.match(/^\/api\/documents\/invites\/(\d+)$/);
   if (method === 'DELETE' && match) {
-    const record = await db.prepare('UPDATE onboarding_invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL RETURNING id')
-      .get(now(), parseId(Number(match[1])));
+    const id = parseId(Number(match[1]));
+    const record = db.dialect === 'd1'
+      ? await db.prepare('UPDATE onboarding_invites SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL RETURNING id')
+        .get(now(), user.id, id)
+      : await db.prepare('UPDATE onboarding_invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL RETURNING id')
+        .get(now(), id);
     if (!record) missing();
-    await auditDocument(db, 'invite', record.id, 'revoked', user.id);
     return {};
   }
   match = path.match(/^\/api\/documents\/submissions\/(\d+)$/);

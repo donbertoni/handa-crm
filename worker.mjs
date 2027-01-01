@@ -3,18 +3,16 @@ import { bootstrapD1, openD1 } from './src/d1.mjs';
 import { createPublicContactCollector, readPublicPage } from './src/public-contacts.mjs';
 import { createLogin } from './src/auth.mjs';
 import { counters } from './src/request.mjs';
-import { extractPlaybook } from './src/meetings.mjs';
 
 const requestLimits = { login: createLogin(false), api: counters(5 * 60 * 1000), invite: counters(5 * 60 * 1000) };
 
 function application(env, ctx) {
-  const store = openD1(env.DB);
+  const store = openD1(env.DB, env.DOCS_BUCKET);
   return { store, app: createWorkerApp(store, {
     env,
     trustProxy: false,
     requestLimits,
     bounded: true,
-    extractPlaybookText: pdf => extractPlaybook(pdf, { worker: true }),
     defer: promise => ctx.waitUntil(promise),
     collectPublicContacts: createPublicContactCollector({ fetchPage: readPublicPage }),
     serveAsset(req, name) {

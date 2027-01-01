@@ -207,6 +207,8 @@ npm run cf:dev
 
 Use `.dev.vars` (ignorado pelo Git) para `INITIAL_MANAGER_EMAIL` e `INITIAL_MANAGER_PASSWORD` no primeiro login de um banco novo; remova-os após trocar a senha. Configure as integrações com Worker secrets no ambiente remoto (`HANDA_AGENT_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `YOUTUBE_API_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `HANDA_FIREFLIES_ENCRYPTION_KEY`). O token do agente não dá acesso aos leads.
 
+Veja `.env.example` para as variáveis disponíveis. Para guardar novos PDFs no R2, crie um bucket sem acesso público e ative o binding `DOCS_BUCKET` em `wrangler.jsonc`. Mantenha o binding enquanto existirem documentos no bucket. Sem binding, novos PDFs usam o D1; PDFs que já estão no D1 continuam legíveis.
+
 Para ensaiar a migração, use credenciais de leitura fornecidas pelo ambiente, um destino novo e um diretório privado para o SQL:
 
 ```sh
@@ -245,7 +247,7 @@ Só após uma prévia completa e um novo backup privado com modo `600`, execute 
 
 A exceção da descoberta exige um vínculo de aprovação no histórico do lead atual. Aprovações anteriores sem esse vínculo não autorizam a busca por nomes iguais.
 
-No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/rights-backfill/apply` com JSON e sessão de Admin ou `Authorization: Bearer $HANDA_AGENT_TOKEN`. Envie `{}` à prévia para iniciar. Reenvie `{"runId":"…"}` até `done: true`; cada resposta traz o progresso acumulado. A prévia não altera leads nem evidências; só registra as requisições na mesma cota diária usada pelo verificador recorrente. Se houver HTTP 503 do MusicBrainz (`stopped: "musicbrainz_503"`) ou esgotamento da cota, pare sem aplicar. O verificador recorrente permanece ativo.
+No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/rights-backfill/apply` com JSON e sessão de Admin. Envie `{}` à prévia para iniciar. Reenvie `{"runId":"…"}` até `done: true`; cada resposta traz o progresso acumulado. A prévia não altera leads nem evidências; só registra as requisições na mesma cota diária usada pelo verificador recorrente. Se houver HTTP 503 do MusicBrainz (`stopped: "musicbrainz_503"`) ou esgotamento da cota, pare sem aplicar. O verificador recorrente permanece ativo.
 
 Só depois da prévia completa e de um novo backup privado com modo `600`, envie `{"runId":"…","backupConfirmed":true}` à aplicação em lotes até `done: true`. A aplicação salva os resultados da prévia sem consultar novamente o provedor ou consumir cota. Leads alterados ou já verificados desde a prévia não recebem evidência antiga. O progresso fica em memória: há uma prévia por processo e dia UTC, e a aplicação exige a mesma instância. O MusicBrainz recebe `HandaCRM/<versão do pacote> (<contato>)`, com o contato informado no `MUSICBRAINZ_USER_AGENT` ou a página pública de issues do projeto.
 
