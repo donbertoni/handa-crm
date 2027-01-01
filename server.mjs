@@ -263,9 +263,8 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     if (!terms || typeof terms !== 'object' || Array.isArray(terms) || Object.entries(terms).some(([key, value]) =>
       !Object.hasOwn(signingTermWriters, key) || !value || typeof value !== 'object' || Array.isArray(value))) bad('Operação inválida.');
   };
-  const approveD1Signing = async (stored, terms = {}) => {
+  const resolveD1SigningTerms = async (stored, terms) => {
     validateSigningTerms(terms);
-    const at = timestamp();
     let next = { ...stored };
     const origin = terms.origin ? validateOrigin(terms.origin.origin) : stored.origin;
     if (origin === 'handa') next.origin = origin;
@@ -275,14 +274,37 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     }
     next.origin = origin;
     if (terms.split) next = await validateDealSplit(next, terms.split);
+    return next;
+  };
+  const signingSnapshot = `id = ? AND signing_status IS NOT DISTINCT FROM ? AND workflow_stage IS NOT DISTINCT FROM ?
+    AND signing_requested_at IS NOT DISTINCT FROM ? AND updated = ? AND origin IS NOT DISTINCT FROM ?
+    AND handa_route IS NOT DISTINCT FROM ? AND rep = ? AND deal_fee_pct IS NOT DISTINCT FROM ? AND deal_partner_pct IS NOT DISTINCT FROM ?
+    AND split_approved_by IS NOT DISTINCT FROM ? AND split_approved_at IS NOT DISTINCT FROM ?`;
+  const signingSnapshotValues = lead => [lead.id, lead.signing_status, lead.workflow_stage, lead.signing_requested_at, lead.updated,
+    lead.origin, lead.handa_route, lead.rep, lead.deal_fee_pct, lead.deal_partner_pct, lead.split_approved_by, lead.split_approved_at];
+  const signingTermEvents = (terms, next) => [
+    ...(terms['handa-route'] ? [[next.handa_route === 'handoff' ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.']] : []),
+    ...(terms.split ? [['Divisão comercial aprovada.']] : []),
+  ];
+  const batchSigning = async (lead, set, params, events) => {
+    const activity = db.prepare(`INSERT INTO activity (lead, author, body, event, partner_id, requested_at)
+      SELECT ?, ?, column1, column2, column3, column4 FROM (VALUES ${events.map(() => '(?, ?, ?, ?)').join(', ')})
+      WHERE changes() = 1`);
+    const [result] = await db.batch([
+      db.prepare(`UPDATE leads SET ${set}, updated = ? WHERE ${signingSnapshot}`).raw(...params, timestamp(), ...signingSnapshotValues(lead)),
+      activity.raw(lead.id, user.id, ...events.flatMap(([body, event = null, partner = null, requested = null]) =>
+        [body, event, partner, requested])),
+    ]);
+    if (result.meta.changes !== 1) throw new HttpError(409, 'Os termos ou o estado da assinatura foram alterados.');
+  };
+  const approveD1Signing = async (stored, terms = {}) => {
+    const at = timestamp();
+    const next = await resolveD1SigningTerms(stored, terms);
     const revision = randomUUID();
     const update = db.prepare(`UPDATE leads SET origin = ?, handa_route = ?, rep = ?, deal_fee_pct = ?, deal_partner_pct = ?,
       split_approved_by = ?, split_approved_at = ?, stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
       signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, commission_role = ?, updated = ?, icp_pending_revision = ?
-      WHERE id = ? AND signing_status = 'pending' AND workflow_stage = 'splits_confirmed' AND signing_requested_at IS NOT DISTINCT FROM ?
-      AND updated = ? AND origin IS NOT DISTINCT FROM ? AND handa_route IS NOT DISTINCT FROM ? AND rep = ?
-      AND deal_fee_pct IS NOT DISTINCT FROM ? AND deal_partner_pct IS NOT DISTINCT FROM ?
-      AND split_approved_by IS NOT DISTINCT FROM ? AND split_approved_at IS NOT DISTINCT FROM ?`);
+      WHERE ${signingSnapshot}`);
     const activity = db.prepare(`INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at)
       SELECT id, ?, ?, ?, ?, ?, ?, ? FROM leads WHERE id = ? AND icp_pending_revision = ?`);
     const audit = (body, event = null, from = null, to = null, partner = null, requested = null) =>
@@ -290,17 +312,23 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const [result] = await db.batch([
       update.raw(next.origin, next.handa_route, next.rep, next.deal_fee_pct, next.deal_partner_pct,
         terms.split ? user.id : next.split_approved_by, terms.split ? at : next.split_approved_at,
-        at, user.id, next.rep, await commissionRole(next.rep), at, revision, stored.id, stored.signing_requested_at,
-        stored.updated, stored.origin, stored.handa_route, stored.rep, stored.deal_fee_pct, stored.deal_partner_pct,
-        stored.split_approved_by, stored.split_approved_at),
-      ...(terms['handa-route'] ? [audit(next.handa_route === 'handoff' ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.')] : []),
-      ...(terms.split ? [audit('Divisão comercial aprovada.')] : []),
+        at, user.id, next.rep, await commissionRole(next.rep), at, revision, ...signingSnapshotValues(stored)),
+      ...signingTermEvents(terms, next).map(([body]) => audit(body)),
       audit('Assinatura aprovada.', 'signing_approved', 'splits_confirmed', 'signed', next.rep, stored.signing_requested_at),
     ]);
     if (result.meta.changes !== 1) throw new HttpError(409, 'Não há assinatura pendente para este lead.');
     scoreIds.add(stored.id);
   };
   const saveSigningTerms = async (lead, terms) => {
+    if (db.dialect === 'd1') {
+      const next = await resolveD1SigningTerms(lead, terms);
+      const events = signingTermEvents(terms, next);
+      if (terms.origin) events.unshift(['Origem do lead atualizada.']);
+      if (events.length) await batchSigning(lead, `origin = ?, handa_route = ?, rep = ?, deal_fee_pct = ?, deal_partner_pct = ?,
+        split_approved_by = ?, split_approved_at = ?`, [next.origin, next.handa_route, next.rep, next.deal_fee_pct, next.deal_partner_pct,
+        terms.split ? user.id : next.split_approved_by, terms.split ? timestamp() : next.split_approved_at], events);
+      return next;
+    }
     validateSigningTerms(terms);
     if (terms.origin) validateOrigin(terms.origin.origin);
     if (terms.split) await validateDealSplit(lead, terms.split);
@@ -630,9 +658,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         if (lead.stage !== 'splits_confirmed' || lead.signing_status === 'pending') {
           throw new HttpError(409, 'Confirme os splits antes de enviar para assinatura.');
         }
-        await db.prepare("UPDATE leads SET signing_status = 'pending', signing_requested_at = ?, signing_reason = NULL, updated = ? WHERE id = ?")
-          .run(timestamp(), timestamp(), lead.id);
-        await log(lead.id, 'Contrato enviado para assinatura.', 'signing_requested', null, null, lead.rep);
+        if (db.dialect === 'd1') {
+          await batchSigning(stored, "signing_status = 'pending', signing_requested_at = ?, signing_reason = NULL", [timestamp()],
+            [['Contrato enviado para assinatura.', 'signing_requested', lead.rep]]);
+        } else {
+          await db.prepare("UPDATE leads SET signing_status = 'pending', signing_requested_at = ?, signing_reason = NULL, updated = ? WHERE id = ?")
+            .run(timestamp(), timestamp(), lead.id);
+          await log(lead.id, 'Contrato enviado para assinatura.', 'signing_requested', null, null, lead.rep);
+        }
       } else {
         if (!reviewer) forbid();
         if (!['approve', 'reject'].includes(input.decision)) bad('Decisão de assinatura inválida.');
@@ -654,9 +687,14 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
         } else {
           const reason = str(input.reason ?? '', 'Motivo da rejeição', 500);
           if (!reason) bad('Informe o motivo da rejeição.');
-          await db.prepare("UPDATE leads SET signing_status = 'rejected', signing_reason = ?, updated = ? WHERE id = ?")
-            .run(reason, timestamp(), lead.id);
-          await log(lead.id, 'Assinatura rejeitada: ' + reason, 'signing_rejected', null, null, lead.rep, lead.signing_requested_at);
+          if (db.dialect === 'd1') {
+            await batchSigning(stored, "signing_status = 'rejected', signing_reason = ?", [reason],
+              [['Assinatura rejeitada: ' + reason, 'signing_rejected', lead.rep, lead.signing_requested_at]]);
+          } else {
+            await db.prepare("UPDATE leads SET signing_status = 'rejected', signing_reason = ?, updated = ? WHERE id = ?")
+              .run(reason, timestamp(), lead.id);
+            await log(lead.id, 'Assinatura rejeitada: ' + reason, 'signing_rejected', null, null, lead.rep, lead.signing_requested_at);
+          }
         }
       }
       if (lead.signing_reason) await purgeUnusedTranslations(db, [lead.signing_reason]);

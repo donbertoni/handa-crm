@@ -87,8 +87,15 @@ export async function saveDocument(db, { kind, label, pdf }, actor = null) {
   const stmt = db.prepare(`INSERT INTO document_versions (kind,label,pdf,sha256,created_at,created_by,activated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, sha256) ${actor == null ? 'DO NOTHING' : 'DO UPDATE SET activated_at = excluded.activated_at'} RETURNING ${columns}`);
   const params = [kind, label, value, hash, now(), actor, activated];
-  const saved = writes.length ? (await db.batch([...writes, stmt.raw(...params)])).at(-1).results[0] : await stmt.get(...params);
-  if (actor != null && saved) await auditDocument(db, 'version', saved.id, 'activated', actor);
+  let saved;
+  if (db.dialect === 'd1' && (writes.length || actor != null)) {
+    const audit = actor == null ? [] : [db.prepare(`INSERT INTO document_audit (subject, subject_id, event, actor)
+      SELECT 'version', id, 'activated', ? FROM document_versions WHERE kind = ? AND sha256 = ?`).raw(actor, kind, hash)];
+    const results = await db.batch([...writes, stmt.raw(...params), ...audit]);
+    saved = results[writes.length].results[0];
+  } else {
+    saved = await stmt.get(...params);
+  }
   return saved ?? db.prepare(`SELECT ${columns} FROM document_versions WHERE kind = ? AND sha256 = ?`).get(kind, hash);
 }
 

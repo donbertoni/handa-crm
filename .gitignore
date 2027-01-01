@@ -9,3 +9,5 @@ dist/
 .dev.vars*
 .wrangler/
 *.log
+handa-transfer.sql
+handa-transfer.sql.manifest.json

@@ -6,7 +6,7 @@ import { PDFDocument } from 'pdf-lib';
 import worker from '../worker.mjs';
 import { openD1 } from '../src/d1.mjs';
 import { hashPassword } from '../src/auth.mjs';
-import { generateD1Sql } from '../scripts/migrate-pg-to-d1.mjs';
+import { generateD1Sql, reconcileD1, snapshotManifest } from '../scripts/migrate-pg-to-d1.mjs';
 import { readDocumentValue } from '../src/document-chunks.mjs';
 import { getVerifications } from '../src/verification.mjs';
 import { contentTranslations } from '../src/content-translations.mjs';
@@ -142,6 +142,30 @@ test('D1 schema, adapter and Worker preserve routing and isolate external partne
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activity WHERE lead = ? AND event = 'signing_approved'").get(own).n, 0);
   await request(signing, { method: 'POST', cookie: admin, status: 201, data: { decision: 'approve' } });
   assert.equal(sqlite.prepare("SELECT author FROM activity WHERE lead = ? AND event = 'signing_approved'").get(own).author, 1);
+  sqlite.prepare("UPDATE leads SET workflow_stage = 'splits_confirmed', signing_status = NULL WHERE id = ?").run(own);
+  const state = () => ({ ...sqlite.prepare('SELECT deal_partner_pct, signing_status FROM leads WHERE id = ?').get(own) });
+  const actions = [
+    [{ method: 'PATCH', cookie: admin, data: { origin: { origin: 'partner' }, split: { deal_partner_pct: 300 } } },
+      { deal_partner_pct: 300, signing_status: null }, ['Origem do lead atualizada.', 'Divisão comercial aprovada.']],
+    [{ method: 'POST', cookie: partner, data: { decision: 'request' }, status: 201 },
+      { deal_partner_pct: 300, signing_status: 'pending' }, ['Contrato enviado para assinatura.']],
+    [{ method: 'POST', cookie: admin, data: { decision: 'reject', reason: 'Fixture' }, status: 201 },
+      { deal_partner_pct: 300, signing_status: 'rejected' }, ['Assinatura rejeitada: Fixture']],
+  ];
+  const events = () => sqlite.prepare('SELECT body FROM activity WHERE lead = ? ORDER BY id').all(own).map(row => row.body);
+  await request(signing, { method: 'PATCH', cookie: admin, data: {} });
+  for (const [options, expected, added] of actions) {
+    const before = state();
+    const history = events();
+    sqlite.exec(`CREATE TRIGGER reject_activity BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT, 'fixture audit fault'); END;`);
+    await request(signing, { ...options, status: 500 });
+    assert.deepEqual(state(), before);
+    assert.deepEqual(events(), history);
+    sqlite.exec('DROP TRIGGER reject_activity');
+    await request(signing, options);
+    assert.deepEqual(state(), expected);
+    assert.deepEqual(events(), [...history, ...added]);
+  }
   await request('/api/leads/' + id, { cookie: partner, status: 404 });
   await request('/api/documents/audit', { cookie: partner, status: 403 });
   await request('/api/leads', { bearer: env.HANDA_AGENT_TOKEN, status: 401 });
@@ -228,6 +252,20 @@ test('Worker keeps PDFs in private R2 and attributes invite revocation', async t
   const pdf = await pdfFixture();
   const { body: { id } } = await request('/api/documents/versions', { method: 'POST', cookie, data: { kind: 'partner_agreement', label: 'Private', pdf } });
   const { pdf: marker } = sqlite.prepare('SELECT pdf FROM document_versions WHERE id = ?').get(id);
+  const upload = data => request('/api/documents/versions', { method: 'POST', cookie, ...data });
+  const active = () => sqlite.prepare('SELECT activated_at FROM document_versions WHERE id = ?').get(id).activated_at;
+  const first = active();
+  const activated = () => sqlite.prepare("SELECT actor FROM document_audit WHERE subject = 'version' AND subject_id = ? AND event = 'activated' ORDER BY id").all(id).map(row => row.actor);
+  assert.deepEqual(activated(), [1]);
+  sqlite.exec(`CREATE TRIGGER reject_activation BEFORE INSERT ON document_audit WHEN NEW.event = 'activated'
+    BEGIN SELECT RAISE(ABORT, 'fixture audit fault'); END;`);
+  await upload({ data: { kind: 'partner_agreement', label: 'Reactivated', pdf }, status: 500 });
+  assert.equal(active(), first);
+  assert.deepEqual(activated(), [1]);
+  sqlite.exec('DROP TRIGGER reject_activation');
+  assert.equal((await upload({ data: { kind: 'partner_agreement', label: 'Reactivated', pdf } })).body.id, id);
+  assert.ok(active() > first);
+  assert.deepEqual(activated(), [1, 1]);
   assert.match(marker, /^r2:pdf\/[0-9a-f]{64}$/);
   assert.equal(Buffer.from(objects.get(marker.slice(3))).toString('base64'), pdf);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM document_chunks').get().count, 0);
@@ -256,9 +294,8 @@ test('snapshot SQL updates seeds without cascading, loads dependent rows and pre
   };
   assert.throws(() => sqlite.exec(generateD1Sql(snapshot)), /clean_target_required/);
   const sql = generateD1Sql(snapshot, { document_versions: 20 }, { cleanTarget: false });
-  assert.doesNotMatch(sql, /INSERT OR REPLACE|PRAGMA foreign_keys\s*=\s*OFF/i);
+  assert.doesNotMatch(sql, /INSERT OR (?:IGNORE|REPLACE)|PRAGMA foreign_keys\s*=\s*OFF/i);
   assert.ok(sql.split('\n').every(line => Buffer.byteLength(line) < 100_000));
-  sqlite.exec(sql);
   sqlite.exec(sql);
   assert.equal(sqlite.prepare('SELECT name FROM users WHERE id = 1').get().name, snapshot.users[0].name);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
@@ -266,6 +303,35 @@ test('snapshot SQL updates seeds without cascading, loads dependent rows and pre
   assert.equal(await readDocumentValue(openD1(DB), sqlite.prepare('SELECT pdf FROM document_versions').get().pdf), large);
   assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(), []);
   assert.throws(() => sqlite.exec(generateD1Sql({ onboarding_invites: [{ ...snapshot.onboarding_invites[0], id: 10, code_hash: 'other', gov_agreement: 999 }] }, {}, { cleanTarget: false })), /FOREIGN KEY/);
+});
+
+test('snapshot reconciliation checks logical PDF contents, counts and row fingerprints', async t => {
+  const { sqlite, DB } = fixture(t);
+  const pdf = 'abc'.repeat(170_000);
+  const snapshot = {
+    users: sqlite.prepare('SELECT * FROM users').all(),
+    settings: sqlite.prepare('SELECT * FROM settings').all(),
+    document_versions: [{ id: 7, kind: 'playbook', label: 'fixture', pdf, sha256: 'fixture hash',
+      created_at: '2020-01-01', created_by: 1, activated_at: null }],
+  };
+  const manifest = snapshotManifest(snapshot);
+  sqlite.exec(generateD1Sql(snapshot));
+  const db = openD1(DB);
+  assert.equal(await reconcileD1(db, manifest), Object.keys(manifest).length);
+  sqlite.exec("UPDATE document_versions SET label = 'changed' WHERE id = 7");
+  await assert.rejects(reconcileD1(db, manifest), /document_versions \(origem: 1, destino: 1; SHA-256 divergente\)/);
+  sqlite.exec('DELETE FROM document_versions WHERE id = 7');
+  await assert.rejects(reconcileD1(db, manifest), /document_versions \(origem: 1, destino: 0; SHA-256 divergente\)/);
+});
+
+test('snapshot import fails on conflicting payment references', t => {
+  const { sqlite } = fixture(t);
+  const lead = { name: 'Fixture', artist: '', email: '', phone: '', country: 'BR', genre: '', distributor: '', publisher: '',
+    links: '', source: '', rep: 1, notes: '', stage: 'new' };
+  const recovery = { rep: 1, amount: 100, status: 'paid', rate: 1000, payment_reference: 'fixture' };
+  const snapshot = { users: [{ id: 1, name: 'Fixture', role: 'admin' }], leads: [{ ...lead, id: 1 }, { ...lead, id: 2 }],
+    recoveries: [{ ...recovery, lead: 1 }, { ...recovery, lead: 2 }] };
+  assert.throws(() => sqlite.exec(generateD1Sql(snapshot)), /UNIQUE constraint failed: recoveries.payment_reference/);
 });
 
 test('snapshot import refuses nonempty targets and re-imports', t => {

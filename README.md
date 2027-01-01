@@ -215,10 +215,12 @@ Para ensaiar a migração, use credenciais de leitura fornecidas pelo ambiente, 
 npm run migrate:pg-to-d1 -- --dry-run
 npm run migrate:pg-to-d1 -- --out /caminho/privado/handa-transfer.sql
 npx wrangler d1 execute handa-crm --local --file=/caminho/privado/handa-transfer.sql
+npx wrangler d1 export handa-crm --local --output=/caminho/privado/destino.sql
+npm run migrate:pg-to-d1 -- --verify-dump /caminho/privado/destino.sql --manifest /caminho/privado/handa-transfer.sql.manifest.json
 npm run cf:dry-run
 ```
 
-O SQL contém dados pessoais, PDFs e hashes de senha: nunca versione, compartilhe ou registre o conteúdo. Não importa sessões ativas; os usuários devem entrar novamente. Não importe em um destino que já recebeu usuários ou atividade. Antes do corte, interrompa gravações no banco de origem, gere um novo snapshot, compare as contagens por tabela e valide documentos, login, permissões e os cron triggers em staging. Somente use um ID D1 real e a opção `--remote` após aprovação. Mantenha o Render até validar a operação.
+Os arquivos são privados: o SQL e o dump contêm dados pessoais, PDFs e hashes de senha. Gere o dump em um diretório com acesso restrito (use `umask 077`) e nunca versione, compartilhe ou registre o conteúdo. O manifesto é gerado junto com o SQL, a partir do mesmo snapshot; a verificação confere contagens e SHA-256 por tabela, reconstruindo PDFs do D1. Mantenha o destino sem gravações entre a importação e a verificação. Em caso de falha, não reutilize um destino parcialmente importado. Não importa sessões ativas; os usuários devem entrar novamente. Antes do corte, interrompa gravações no banco de origem, gere e verifique um novo snapshot e valide documentos, login, permissões e os cron triggers em staging. Somente use um ID D1 real e a opção `--remote` após aprovação. Mantenha o Render até validar a operação.
 
 ## Como usar
 
