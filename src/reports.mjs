@@ -1,5 +1,5 @@
 import { crmDateMillis, hasSignedContract, marketCode, saoPauloDate as day, saoPauloDay, stages } from './domain.mjs';
-import { viewLead } from './db.mjs';
+import { viewLead } from './db-helpers.mjs';
 
 const ordered = stages.map(([key]) => key);
 const forward = ordered.slice(0, -1);

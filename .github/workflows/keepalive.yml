@@ -13,4 +13,6 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Check deployed CRM
-        run: curl -fsS --retry 1 --retry-max-time 65 --connect-timeout 10 --max-time 55 https://handa-crm.onrender.com/healthz
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://handa-crm.onrender.com' }}
+        run: curl -fsS --retry 1 --retry-max-time 65 --connect-timeout 10 --max-time 55 -- "${APP_URL%/}/healthz"

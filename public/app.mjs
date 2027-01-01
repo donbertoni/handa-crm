@@ -340,15 +340,15 @@ function wallet() {
   const commissionNote = t("Nos contratos padrão, 80% ficam com o artista, 10% com Kosi e Matt e 10% compõem o pool LatAm. Recebimentos anteriores mantêm sua divisão original.");
   const commissionCell = row => `<b>${money(row.commission)}</b>${row.split?.length ?
     row.split.map(slice => `<small>${roleLabel(slice.role)}${manager ? ' · ' + e(repName(slice.user)) : ''} · ${number.format(slice.rate / 100)}% · ${money(slice.commission)}</small>`).join('') :
-    `<small>${number.format(row.rate / 100)}%</small>`}`;
+    row.rate == null ? '' : `<small>${number.format(row.rate / 100)}%</small>`}`;
   const columns = [t("Artista"), ...(manager ? [t("Comissão de")] : []), t("Valor recuperado / previsto"), t("Comissão"),
     t("Data em que a Handa recebeu"), t("Previsão de pagamento"), t("Status"), t("Pagamento da comissão"), ...(admin ? [t("Ações")] : [])];
   const rowCells = row => row.limited ? [
-    `<b>${e(row.artist)}</b>`, money(row.amount), commissionCell(row),
+    `<b>${e(row.artist)}</b>`, row.amount == null ? '—' : money(row.amount), commissionCell(row),
     row.recovered ? date(row.recovered) : '—', row.due ? date(row.due) : '—', row.status ? statusBadge(row.status) : '—',
     row.paid_on ? date(row.paid_on) : '—',
   ] : [
-    `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [row.split ? e(t("Pool LatAm")) : e(repName(row.rep))] : []), money(row.amount),
+    `<b>${e(row.artist || row.name)}</b>`, ...(manager ? [row.split ? e(t("Pool LatAm")) : e(repName(row.rep))] : []), row.amount == null ? '—' : money(row.amount),
     commissionCell(row),
     date(row.recovered), date(row.due), statusBadge(row.status),
     row.status === 'paid' ? (row.paid_on ? date(row.paid_on) : t("Data não registrada")) +
@@ -1467,11 +1467,11 @@ async function showSigning(id, mode = 'review', stage = '', drafts = {}) {
     mode === 'request' ? t("Enviar para assinatura") : null;
   showDialog(mode === 'correct' ? t("Corrigir comissão") : t("Remuneração na assinatura"), `<div class="form-content">
     <h3>${e(terms.artist)}</h3>
-    <p>${t("Percentuais sobre os royalties recuperados. Recebimentos anteriores não mudam.")}</p>
+    ${terms.hasCommission == null ? `<p>${t("Percentuais sobre os royalties recuperados. Recebimentos anteriores não mudam.")}</p>` : ''}
     ${terms.fee == null ? '' : `<p>${t("Taxa da Handa (%)")} · ${percent(terms.fee)}</p>`}
     ${terms.split.length ? `<ul>${terms.split.map(slice =>
       `<li>${e(roleLabel(slice.role))}${slice.user == null ? '' : ' · ' + e(repName(slice.user))} · ${percent(slice.rate)}</li>`).join('')}</ul>` :
-      `<p>${t("Nenhuma comissão para o seu perfil neste contrato.")}</p>`}
+      terms.hasCommission ? '' : `<p>${t("Nenhuma comissão para o seu perfil neste contrato.")}</p>`}
     ${isManager() && terms.origin === 'handa' ? `<form data-form="handa-route" ${params} ${saved({ route: terms.handa_route ?? '', partner })} class="form-grid">
       ${select('route', t("Canal Handa"), [...(!terms.handa_route ? [['', t("Taxa padrão anterior")]] : []),
         ['direct', t("Handa direto (0% Partner)")], ['handoff', t("Encaminhar ao Partner")]], terms.handa_route ?? '', 'required')}

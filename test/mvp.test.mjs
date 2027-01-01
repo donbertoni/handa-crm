@@ -43,7 +43,7 @@ async function setup(t, options = {}) {
   return { db, request, admin, gestor, first, second, base: 'http://127.0.0.1:' + server.address().port };
 }
 
-test('Render rights backfill accepts Admin or agent auth, shares preview quota, and applies only reviewed evidence', async t => {
+test('Render rights backfill requires an Admin session, shares preview quota, and applies only reviewed evidence', async t => {
   const token = 'fixture-rights-agent';
   const calls = [];
   const musicbrainz = { available: true, async rightsLookup(lead, spend) {
@@ -66,6 +66,7 @@ test('Render rights backfill accepts Admin or agent auth, shares preview quota, 
     await request(route + mode, gestor, 403, {});
     await request(route + mode, first, 403, {});
     await agent(mode, {}, 401, 'wrong');
+    await agent(mode, {}, 401);
   }
   const ids = [];
   for (const name of ['First', 'Second', 'Third']) {
@@ -81,19 +82,19 @@ test('Render rights backfill accepts Admin or agent auth, shares preview quota, 
   const batch = await request(route + 'preview', admin, 200, {});
   assert.deepEqual([batch.eligible, batch.processed, batch.done, batch.requests], [3, 2, false, 2]);
   assert.equal(used(), 2);
-  assert.equal((await agent('apply', { runId: batch.runId, backupConfirmed: true }, 409)).error, 'clean_preview_required');
-  const preview = await agent('preview', { runId: batch.runId }, 200);
+  assert.equal((await request(route + 'apply', admin, 409, { runId: batch.runId, backupConfirmed: true })).error, 'clean_preview_required');
+  const preview = await request(route + 'preview', admin, 200, { runId: batch.runId });
   assert.deepEqual([preview.processed, preview.done, preview.ipiFound, preview.isniFound, preview.worksMissingIswc], [3, true, 3, 3, 3]);
   assert.deepEqual(state(), before);
   assert.equal(used(), 3);
   const verifier = createVerification({ adapters: { musicbrainz }, read: fn => fn(db), write: fn => fn(db) });
   assert.equal(await verifier.spend('musicbrainz', 1), false);
-  assert.equal((await agent('apply', { runId: batch.runId }, 409)).error, 'backup_confirmation_required');
+  assert.equal((await request(route + 'apply', admin, 409, { runId: batch.runId })).error, 'backup_confirmation_required');
   db.prepare("UPDATE agent_sources SET enabled = 0 WHERE source = 'musicbrainz'").run();
   db.prepare('UPDATE leads SET artist = ? WHERE id = ?').run('New Stage', ids[2]);
   const beforeApply = state()[0];
   const apply = { runId: batch.runId, backupConfirmed: true };
-  assert.equal((await agent('apply', apply, 200)).done, false);
+  assert.equal((await request(route + 'apply', admin, 200, apply)).done, false);
   const done = await request(route + 'apply', admin, 200, apply);
   assert.deepEqual([done.done, done.verified, done.changedOrVerified, done.ipiFound, done.worksMissingIswc], [true, 2, 1, 2, 2]);
   assert.deepEqual(done.top10.map(row => row.id), ids.slice(0, 2));
@@ -358,9 +359,14 @@ test('Country Team Leads are scoped and new receipts snapshot the LatAm pool', a
   const filteredReport = await request('reports?partner=3', gestor, 200);
   assert.ok(filteredReport.recoveries.some(row => row.id === inserted[crm]));
   assert.equal(filteredReport.partners[0].commission, 140000);
-  assert.deepEqual(teamWallet.recoveries.map(row => row.rate).sort((a, b) => a - b), [50, 100, 700]);
+  assert.deepEqual(teamWallet.recoveries.map(row => row.rate).sort((a, b) => a - b), [700, 700, 850, 875]);
+  for (const field of ['rate', 'latam_rates', 'handa_fee_pct', 'handa_supplied_pct']) {
+    assert.equal(Object.hasOwn(teamWallet, field), false);
+    assert.equal(Object.hasOwn(staffWallet, field), true);
+  }
   assert.equal(teamWallet.commissionTotals.pending, 85000);
-  assert.ok(teamWallet.recoveries.every(row => row.due === '2024-03-01' && row.split.every(slice => slice.user === team.id)));
+  assert.ok(teamWallet.recoveries.filter(row => row.split).every(row =>
+    row.due === '2024-03-01' && row.split.every(slice => [3, team.id].includes(slice.user))));
   const partnerSession = await request('login', null, 200, { email: 'first@example.test', password: 'long fixture password' });
   assert.ok((await request('bootstrap?scope=wallet', partnerSession, 200)).recoveries.every(row => row.split?.every(slice => slice.user === 3) ?? true));
   assert.equal((await request('bootstrap?scope=wallet', second, 200)).recoveries.length, 2);
@@ -527,11 +533,11 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   const { id: unsigned } = await request('leads', admin, 201, { ...company, name: 'Unsigned label', stage: 'prospecting' });
   await request('leads/' + unsigned + '/handa-route', gestor, 200, { route: 'handoff', partner: 3 }, 'PATCH');
   const { lead: preview } = await request('leads/' + unsigned, first, 200);
-  assert.equal(preview.partner_commission_pct, 600);
+  assert.equal(preview.partner_commission_pct, undefined);
   const signing = 'leads/' + unsigned + '/signing';
   assert.deepEqual((await request(signing, gestor, 200)).split.map(({ role, rate }) => [role, rate]),
     [['partner', 600], ['manager', 400]]);
-  assert.deepEqual((await request(signing, first, 200)).split, [{ role: 'partner', rate: 600 }]);
+  assert.deepEqual(await request(signing, first, 200), { artist: 'Unsigned label', hasCommission: true, split: [] });
   await request(signing, second, 404);
   await request('leads/' + unsigned + '/split', admin, 200, { deal_fee_pct: 2300, deal_partner_pct: 900 }, 'PATCH');
   const custom = await request(signing, gestor, 200);
@@ -568,7 +574,7 @@ test('B2B lead validation, split approval, receipt snapshots and segment analyti
   assert.deepEqual(db.prepare('SELECT rate, fee_pct FROM recoveries WHERE lead = ? ORDER BY id').all(id).map(row => [row.rate, row.fee_pct]),
     [[600, 2000], [650, 1900]]);
   const { lead: partner, recoveries } = await request('leads/' + id, first, 200);
-  assert.equal(partner.partner_commission_pct, 650);
+  assert.equal(partner.partner_commission_pct, undefined);
   assert.equal(partner.deal_fee_pct, undefined);
   assert.equal(partner.split_approved_by, undefined);
   assert.ok(recoveries.every(row => !Object.hasOwn(row, 'fee_pct')));
@@ -1379,6 +1385,7 @@ test('Fireflies cleanup only runs after the local meeting and audit commit; fail
       assert.doesNotMatch(redacted, /example|o'neil|quoted name|99123|789/);
       assert.match(redacted, /\[email\] \[email\]/);
       assert.match(policy, /Do not guarantee/);
+      assert.doesNotMatch(policy, /PRIVATE PLAYBOOK FIXTURE/);
       if (auditFails) throw new Error('model unavailable');
       return view;
     } },
@@ -1386,7 +1393,7 @@ test('Fireflies cleanup only runs after the local meeting and audit commit; fail
   store = db;
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
-  pdf.addPage().drawText('Do not guarantee amounts.', { font });
+  pdf.addPage().drawText('Do not guarantee amounts. PRIVATE PLAYBOOK FIXTURE', { font });
   await request('documents/versions', admin, 200, { kind: 'playbook', label: 'Test policy', pdf: await pdf.saveAsBase64() });
   const { id } = await request('leads', first, 201, { name: 'Meeting test', country: 'BR' });
   await request('leads/' + id + '/meetings', second, 404);

@@ -109,7 +109,10 @@ function adapter(client) {
     prepare(sql) {
       let i = 0;
       const text = sql.replace(/\?/g, () => '$' + ++i);
-      const run = (...values) => client.query({ text, values, types });
+      const run = async (...values) => {
+        const result = await client.query({ text, values, types });
+        return Object.assign(result, { changes: result.rowCount });
+      };
       return {
         run,
         get: async (...values) => (await run(...values)).rows[0],

@@ -196,6 +196,32 @@ Acesse http://localhost:3000. Use `PORT` para alterar a porta e `HANDA_DB` para 
 
 No primeiro início, o servidor gera as credenciais para João Bertoni em um arquivo privado ao lado do banco (por padrão, `~/handa-data/handa.db.initial-credentials.txt`). Entre com o e-mail e a senha temporária desse arquivo e escolha uma senha pessoal. Para definir outro e-mail inicial ou caminho para o arquivo, use `HANDA_MANAGER_EMAIL` e `HANDA_INITIAL_CREDENTIALS` antes do primeiro início. Se o arquivo já existir, as credenciais do novo banco vão para um arquivo com sufixo aleatório, sem sobrescrever o anterior. O servidor informa apenas o caminho. Não envie o arquivo por um canal público.
 
+### Cloudflare Workers + D1 (local)
+
+```sh
+npm ci
+npm run build
+npm run cf:migrate:local
+npm run cf:dev
+```
+
+Use `.dev.vars` (ignorado pelo Git) para `INITIAL_MANAGER_EMAIL` e `INITIAL_MANAGER_PASSWORD` no primeiro login de um banco novo; remova-os após trocar a senha. Configure as integrações com Worker secrets no ambiente remoto (`HANDA_AGENT_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `YOUTUBE_API_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `HANDA_FIREFLIES_ENCRYPTION_KEY`). O token do agente não dá acesso aos leads.
+
+Veja `.env.example` para as variáveis disponíveis. Para guardar novos PDFs no R2, crie um bucket sem acesso público e ative o binding `DOCS_BUCKET` em `wrangler.jsonc`. Mantenha o binding enquanto existirem documentos no bucket. Sem binding, novos PDFs usam o D1; PDFs que já estão no D1 continuam legíveis.
+
+Para ensaiar a migração, use credenciais de leitura fornecidas pelo ambiente, um destino novo e um diretório privado para o SQL:
+
+```sh
+npm run migrate:pg-to-d1 -- --dry-run
+npm run migrate:pg-to-d1 -- --out /caminho/privado/handa-transfer.sql
+npx wrangler d1 execute handa-crm --local --file=/caminho/privado/handa-transfer.sql
+npx wrangler d1 export handa-crm --local --output=/caminho/privado/destino.sql
+npm run migrate:pg-to-d1 -- --verify-dump /caminho/privado/destino.sql --manifest /caminho/privado/handa-transfer.sql.manifest.json
+npm run cf:dry-run
+```
+
+Os arquivos são privados: o SQL e o dump contêm dados pessoais, PDFs e hashes de senha. Gere o dump em um diretório com acesso restrito (use `umask 077`) e nunca versione, compartilhe ou registre o conteúdo. O manifesto é gerado junto com o SQL, a partir do mesmo snapshot; a verificação confere contagens e SHA-256 por tabela, reconstruindo PDFs do D1. Mantenha o destino sem gravações entre a importação e a verificação. Em caso de falha, não reutilize um destino parcialmente importado. Não importa sessões ativas; os usuários devem entrar novamente. Antes do corte, interrompa gravações no banco de origem, gere e verifique um novo snapshot e valide documentos, login, permissões e os cron triggers em staging. Somente use um ID D1 real e a opção `--remote` após aprovação. Mantenha o Render até validar a operação.
+
 ## Como usar
 
 - Entre como João Bertoni para ver toda a operação e abrir **Usuários**. Crie uma conta de representante com um e-mail próprio; o representante deve trocar a senha temporária no primeiro acesso.
@@ -223,7 +249,7 @@ Só após uma prévia completa e um novo backup privado com modo `600`, execute 
 
 A exceção da descoberta exige um vínculo de aprovação no histórico do lead atual. Aprovações anteriores sem esse vínculo não autorizam a busca por nomes iguais.
 
-No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/rights-backfill/apply` com JSON e sessão de Admin ou `Authorization: Bearer $HANDA_AGENT_TOKEN`. Envie `{}` à prévia para iniciar. Reenvie `{"runId":"…"}` até `done: true`; cada resposta traz o progresso acumulado. A prévia não altera leads nem evidências; só registra as requisições na mesma cota diária usada pelo verificador recorrente. Se houver HTTP 503 do MusicBrainz (`stopped: "musicbrainz_503"`) ou esgotamento da cota, pare sem aplicar. O verificador recorrente permanece ativo.
+No Render, use `POST /api/agent/rights-backfill/preview` e `POST /api/agent/rights-backfill/apply` com JSON e sessão de Admin. Envie `{}` à prévia para iniciar. Reenvie `{"runId":"…"}` até `done: true`; cada resposta traz o progresso acumulado. A prévia não altera leads nem evidências; só registra as requisições na mesma cota diária usada pelo verificador recorrente. Se houver HTTP 503 do MusicBrainz (`stopped: "musicbrainz_503"`) ou esgotamento da cota, pare sem aplicar. O verificador recorrente permanece ativo.
 
 Só depois da prévia completa e de um novo backup privado com modo `600`, envie `{"runId":"…","backupConfirmed":true}` à aplicação em lotes até `done: true`. A aplicação salva os resultados da prévia sem consultar novamente o provedor ou consumir cota. Leads alterados ou já verificados desde a prévia não recebem evidência antiga. O progresso fica em memória: há uma prévia por processo e dia UTC, e a aplicação exige a mesma instância. O MusicBrainz recebe `HandaCRM/<versão do pacote> (<contato>)`, com o contato informado no `MUSICBRAINZ_USER_AGENT` ou a página pública de issues do projeto.
 

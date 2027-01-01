@@ -3,5 +3,11 @@ dist/
 *.db
 *.db-shm
 *.db-wal
+*.db.initial-credentials.txt
 .env*
+!.env.example
+.dev.vars*
+.wrangler/
 *.log
+handa-transfer.sql
+handa-transfer.sql.manifest.json

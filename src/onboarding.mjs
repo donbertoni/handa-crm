@@ -2,8 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument } from 'pdf-lib';
-import { HttpError, manageUsers, normalizeEmail } from './auth.mjs';
+import { hashPassword, HttpError, manageUsers, normalizeEmail } from './auth.mjs';
 import { canReview } from './domain.mjs';
+import { documentWrites, readDocumentValue } from './document-chunks.mjs';
 
 export const documentTypes = ['partner_agreement', 'playbook', 'artist_contract_template'];
 export const maxDocumentBytes = 5 * 1024 * 1024;
@@ -51,10 +52,17 @@ const base64 = (value, max) => {
 const type = kind => documentTypes.includes(kind) ? kind : invalid();
 const columns = 'id, kind, label, sha256, created_at, activated_at';
 const newest = 'ORDER BY COALESCE(activated_at, created_at) DESC, id DESC';
-const latest = (db, kind, withPdf = false) => db.prepare(`SELECT ${columns}${withPdf ? ', pdf' : ''} FROM document_versions WHERE kind = ? ${newest} LIMIT 1`).get(kind);
-export const activePlaybook = db => latest(db, 'playbook', true);
-const document = (db, id) => db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id);
+async function hydratePdf(db, row) {
+  return row?.pdf ? { ...row, pdf: await readDocumentValue(db, row.pdf) } : row;
+}
+const latest = async (db, kind, withPdf = false) => hydratePdf(db, await db.prepare(`SELECT ${columns}${withPdf ? ', pdf' : ''} FROM document_versions WHERE kind = ? ${newest} LIMIT 1`).get(kind));
+export const activePlaybook = db => latest(db, 'playbook');
+const document = async (db, id) => hydratePdf(db, await db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id));
 const submissionFields = 'id, agreement, playbook, name, email, method, submitted_at, status, reason, reviewed_at, account';
+const auditDocument = async (db, subject, id, event, actor, invite = null) => {
+  if (db.dialect === 'd1') await db.prepare('INSERT INTO document_audit (subject, subject_id, event, actor, actor_invite) VALUES (?, ?, ?, ?, ?)')
+    .run(subject, id, event, actor, invite);
+};
 
 const maxTemplatePages = 100;
 const govExtraPages = 5;
@@ -75,9 +83,19 @@ export async function saveDocument(db, { kind, label, pdf }, actor = null) {
   const hash = sha(bytes);
   const current = actor == null ? null : await latest(db, kind);
   const activated = current ? new Date(Math.max(Date.now(), Date.parse(current.activated_at ?? current.created_at) + 1)).toISOString() : now();
-  const saved = await db.prepare(`INSERT INTO document_versions (kind,label,pdf,sha256,created_at,created_by,activated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, sha256) ${actor == null ? 'DO NOTHING' : 'DO UPDATE SET activated_at = excluded.activated_at'} RETURNING ${columns}`)
-    .get(kind, label, pdf, hash, now(), actor, activated);
+  const { value, writes } = await documentWrites(db, pdf);
+  const stmt = db.prepare(`INSERT INTO document_versions (kind,label,pdf,sha256,created_at,created_by,activated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, sha256) ${actor == null ? 'DO NOTHING' : 'DO UPDATE SET activated_at = excluded.activated_at'} RETURNING ${columns}`);
+  const params = [kind, label, value, hash, now(), actor, activated];
+  let saved;
+  if (db.dialect === 'd1' && (writes.length || actor != null)) {
+    const audit = actor == null ? [] : [db.prepare(`INSERT INTO document_audit (subject, subject_id, event, actor)
+      SELECT 'version', id, 'activated', ? FROM document_versions WHERE kind = ? AND sha256 = ?`).raw(actor, kind, hash)];
+    const results = await db.batch([...writes, stmt.raw(...params), ...audit]);
+    saved = results[writes.length].results[0];
+  } else {
+    saved = await stmt.get(...params);
+  }
   return saved ?? db.prepare(`SELECT ${columns} FROM document_versions WHERE kind = ? AND sha256 = ?`).get(kind, hash);
 }
 
@@ -102,10 +120,10 @@ const signatureBytes = value => {
   return png;
 };
 
-async function filledPdf(agreement, person, reference, receipt, signature) {
+async function filledPdf(agreement, person, reference, receipt, signature, fontData) {
   const pdf = await readPdf(Buffer.from(agreement.pdf, 'base64'));
   pdf.registerFontkit(fontkit);
-  const font = await pdf.embedFont(await (notoSans ??= readFile(new URL('./NotoSans.ttf', import.meta.url))), { subset: true });
+  const font = await pdf.embedFont(fontData ?? await (notoSans ??= readFile(new URL('./NotoSans.ttf', import.meta.url))), { subset: true });
   const [width, height] = [595, 842];
   const page = pdf.addPage([width, height]);
   const size = 11;
@@ -151,7 +169,10 @@ export async function publicOnboarding(db, action, input, context) {
   if (!invite) throw new HttpError(404, 'Convite inválido ou indisponível.');
   const playbook = await latest(db, 'playbook', true);
   const agreement = await latest(db, 'partner_agreement', true);
-  if (action === 'open') return { playbook: playbook ?? null, agreement: agreement ?? null };
+  if (action === 'open') {
+    await auditDocument(db, 'invite', invite.id, 'opened', null, invite.id);
+    return { playbook: playbook ?? null, agreement: agreement ?? null };
+  }
   if (!agreement || !playbook || input.agreement !== agreement.id || input.playbook !== playbook.id) {
     throw new HttpError(409, 'Abra o convite novamente para ver os documentos atuais.');
   }
@@ -159,10 +180,14 @@ export async function publicOnboarding(db, action, input, context) {
   const personHash = sha(JSON.stringify(person));
   const reference = sha('submission:' + code).slice(0, 24);
   if (action === 'prepare') {
-    const bytes = await filledPdf(agreement, person, reference);
+    const bytes = await filledPdf(agreement, person, reference, undefined, undefined, context.fontData);
     const pdf = bytes.toString('base64');
-    await db.prepare('UPDATE onboarding_invites SET gov_hash = ?, gov_agreement = ?, gov_details_hash = ?, gov_pdf = ? WHERE id = ?')
-      .run(sha(bytes), agreement.id, personHash, pdf, invite.id);
+    const { value, writes } = await documentWrites(db, pdf);
+    const update = db.prepare(`UPDATE onboarding_invites SET gov_hash = ?, gov_agreement = ?, gov_details_hash = ?, gov_pdf = ?
+      WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? RETURNING id`);
+    const params = [sha(bytes), agreement.id, personHash, value, invite.id, now()];
+    const prepared = writes.length ? (await db.batch([...writes, update.raw(...params)])).at(-1).results[0] : await update.get(...params);
+    if (!prepared) throw new HttpError(404, 'Convite inválido ou indisponível.');
     return { pdf, reference };
   }
   if (action !== 'submit' || !['native', 'gov'].includes(input.method) || input.accepted !== true) invalid();
@@ -174,13 +199,13 @@ export async function publicOnboarding(db, action, input, context) {
     signature = signatureBytes(input.signature);
     receipt.signatureSha256 = sha(signature);
     receipt.hash = sha(JSON.stringify(receipt));
-    bytes = await filledPdf(agreement, person, reference, receipt, signature);
+    bytes = await filledPdf(agreement, person, reference, receipt, signature, context.fontData);
   } else {
     if (invite.gov_agreement !== agreement.id || invite.gov_details_hash !== personHash || !invite.gov_pdf) {
       throw new HttpError(409, 'Baixe novamente o contrato preenchido.');
     }
     bytes = base64(input.pdf, maxDocumentBytes);
-    const preparedBytes = Buffer.from(invite.gov_pdf, 'base64');
+    const preparedBytes = Buffer.from(await readDocumentValue(db, invite.gov_pdf), 'base64');
     const preparedPdf = await readPdf(preparedBytes, maxTemplatePages + 1);
     await readPdf(bytes, preparedPdf.getPageCount() + govExtraPages);
     if (sha(bytes) === invite.gov_hash) throw new HttpError(400, 'Envie o PDF assinado.');
@@ -193,18 +218,35 @@ export async function publicOnboarding(db, action, input, context) {
     receipt.hash = sha(JSON.stringify(receipt));
   }
   const pdfHash = sha(bytes);
-  const used = await db.prepare(`UPDATE onboarding_invites SET used_at = ?
-    WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? RETURNING id`).get(at, invite.id, at);
-  if (!used) throw new HttpError(404, 'Convite inválido ou indisponível.');
-  await db.prepare(`INSERT INTO onboarding_submissions (invite, agreement, playbook, name, cpf, email, phone, method,
-    pdf, pdf_hash, receipt, signature, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(invite.id, agreement.id, playbook.id, person.name, person.cpf, person.email, person.phone, input.method,
-      bytes.toString('base64'), pdfHash, JSON.stringify(receipt), signature?.toString('base64') ?? null, at);
+  const eligible = 'id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?' +
+    (input.method === 'gov' ? ' AND gov_hash = ? AND gov_details_hash = ? AND gov_agreement = ?' : '');
+  const inviteParams = [invite.id, at, ...(input.method === 'gov' ? [invite.gov_hash, personHash, agreement.id] : [])];
+  const consume = db.prepare(`UPDATE onboarding_invites SET used_at = ? WHERE ${eligible} RETURNING id`);
+  const fields = 'invite, agreement, playbook, name, cpf, email, phone, method, pdf, pdf_hash, receipt, signature, submitted_at';
+  const { value, writes } = await documentWrites(db, bytes.toString('base64'));
+  const values = [invite.id, agreement.id, playbook.id, person.name, person.cpf, person.email, person.phone, input.method,
+    value, pdfHash, JSON.stringify(receipt), signature?.toString('base64') ?? null, at];
+  const placeholders = values.map(() => '?').join(', ');
+  if (db.dialect === 'd1') {
+    const insert = db.prepare(`INSERT INTO onboarding_submissions (${fields})
+      SELECT ${placeholders} FROM onboarding_invites WHERE ${eligible} RETURNING id`);
+    const [saved] = await db.batch([insert.raw(...values, ...inviteParams), consume.raw(at, ...inviteParams), ...writes]);
+    if (!saved.results.length) throw new HttpError(404, 'Convite inválido ou indisponível.');
+  } else {
+    const used = await consume.get(at, ...inviteParams);
+    if (!used) throw new HttpError(404, 'Convite inválido ou indisponível.');
+    await db.prepare(`INSERT INTO onboarding_submissions (${fields}) VALUES (${placeholders})`).run(...values);
+  }
   return { receipt: receipt.hash, pdfSha256: pdfHash, reference };
 }
 
-export async function documentRoute(db, user, method, path, input) {
+export async function documentRoute(db, user, method, path, input, fontData) {
   const review = canReview(user.role);
+  if (method === 'GET' && path === '/api/documents/audit') {
+    if (!review) denied();
+    if (db.dialect !== 'd1') missing();
+    return db.prepare('SELECT id, subject, subject_id, event, actor, actor_invite, at FROM document_audit ORDER BY id DESC LIMIT 500').all();
+  }
   if (method === 'GET' && path === '/api/documents') {
     const own = await db.prepare(`SELECT ${submissionFields} FROM onboarding_submissions WHERE account = ? ORDER BY id DESC`).all(user.id);
     const versions = review ? await db.prepare(`SELECT ${columns} FROM document_versions ${newest}`).all() :
@@ -226,23 +268,26 @@ export async function documentRoute(db, user, method, path, input) {
       FROM onboarding_submissions s JOIN onboarding_invites i ON i.id = s.invite
       WHERE s.id = ? AND s.method = 'gov'`).get(parseId(Number(match[1])));
     if (!row) missing();
-    if (row.pdf) return { pdf: row.pdf };
+    await auditDocument(db, 'submission', Number(match[1]), 'prepared_downloaded', user.id);
+    if (row.pdf) return { pdf: await readDocumentValue(db, row.pdf) };
     const agreement = await document(db, row.agreement);
     const reference = JSON.parse(row.receipt).reference ?? String(Number(match[1]));
-    return { pdf: (await filledPdf(agreement, row, reference)).toString('base64') };
+    return { pdf: (await filledPdf(agreement, row, reference, undefined, undefined, fontData)).toString('base64') };
   }
   match = path.match(/^\/api\/documents\/(versions|submissions)\/(\d+)$/);
   if (match && method === 'GET') {
     const id = parseId(Number(match[2]));
     if (match[1] === 'versions') {
-      const item = await document(db, id);
+      const item = await db.prepare(`SELECT ${columns}, pdf FROM document_versions WHERE id = ?`).get(id);
       if (!item || (!review && item.kind === 'partner_agreement' &&
           !await db.prepare('SELECT 1 FROM onboarding_submissions WHERE account = ? AND agreement = ?').get(user.id, id))) missing();
-      return item;
+      await auditDocument(db, 'version', id, 'downloaded', user.id);
+      return hydratePdf(db, item);
     }
     const row = await db.prepare('SELECT account, pdf, pdf_hash, receipt FROM onboarding_submissions WHERE id = ?').get(id);
     if (!row || (!review && row.account !== user.id)) missing();
-    return { pdf: row.pdf, pdfSha256: row.pdf_hash, receipt: JSON.parse(row.receipt) };
+    await auditDocument(db, 'submission', id, 'downloaded', user.id);
+    return { pdf: await readDocumentValue(db, row.pdf), pdfSha256: row.pdf_hash, receipt: JSON.parse(row.receipt) };
   }
   if (!review) denied();
   if (method === 'POST' && path === '/api/documents/versions') return saveDocument(db, input, user.id);
@@ -257,8 +302,12 @@ export async function documentRoute(db, user, method, path, input) {
   }
   match = path.match(/^\/api\/documents\/invites\/(\d+)$/);
   if (method === 'DELETE' && match) {
-    const record = await db.prepare('UPDATE onboarding_invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL RETURNING id')
-      .get(now(), parseId(Number(match[1])));
+    const id = parseId(Number(match[1]));
+    const record = db.dialect === 'd1'
+      ? await db.prepare('UPDATE onboarding_invites SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL RETURNING id')
+        .get(now(), user.id, id)
+      : await db.prepare('UPDATE onboarding_invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL RETURNING id')
+        .get(now(), id);
     if (!record) missing();
     return {};
   }
@@ -270,6 +319,22 @@ export async function documentRoute(db, user, method, path, input) {
     if (input.decision === 'activate' && row.status === 'approved' && !row.account) {
       if (user.role !== 'admin') denied();
       const existing = await db.prepare('SELECT id, role, active FROM users WHERE email = ?').get(row.email);
+      if (db.dialect === 'd1') {
+        const password = randomBytes(18).toString('base64url');
+        const hash = hashPassword(password);
+        const [updated] = await db.batch([
+          db.prepare(`INSERT INTO users (name, email, role, active, password_hash, must_change)
+            SELECT name, email, 'partner', 1, ?, 1 FROM onboarding_submissions WHERE id = ? AND status = 'approved' AND account IS NULL
+            ON CONFLICT (email) DO UPDATE SET active = 1, name = excluded.name, password_hash = excluded.password_hash, must_change = 1
+            WHERE users.role = 'partner' AND users.active = 0`).raw(hash, id),
+          db.prepare('DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = ? AND password_hash = ?)').raw(row.email, hash),
+          db.prepare(`UPDATE onboarding_submissions SET account = (SELECT id FROM users WHERE email = ? AND password_hash = ?), activated_by = ?
+            WHERE id = ? AND account IS NULL AND EXISTS (SELECT 1 FROM users WHERE email = ? AND password_hash = ?)`)
+            .raw(row.email, hash, user.id, id, row.email, hash),
+        ]);
+        if (updated.meta.changes !== 1) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');
+        return { temporaryPassword: password };
+      }
       let account;
       if (existing) {
         if (existing.role !== 'partner' || existing.active) throw new HttpError(409, 'Já existe um usuário com esse e-mail.');

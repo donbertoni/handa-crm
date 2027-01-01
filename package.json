@@ -9,7 +9,11 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "node server.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "cf:dev": "wrangler dev",
+    "cf:dry-run": "wrangler deploy --dry-run",
+    "cf:migrate:local": "wrangler d1 migrations apply handa-crm --local",
+    "migrate:pg-to-d1": "node scripts/migrate-pg-to-d1.mjs"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "1.1.1",
@@ -19,5 +23,8 @@
     "pg": "8.23.1",
     "read-excel-file": "9.3.25",
     "saxen": "11.2.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
   }
 }

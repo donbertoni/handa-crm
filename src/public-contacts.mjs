@@ -49,6 +49,27 @@ async function read(url) {
   });
 }
 
+export async function readPublicPage(url, fetchPage = fetch) {
+  if (!webPage(url.href)) return null;
+  const signal = AbortSignal.timeout(6000);
+  const address = await lookup(url.hostname, { family: 4 });
+  if (!address || privateIPs.check(address.address) || signal.aborted) return null;
+  const response = await fetchPage(url, { signal, redirect: 'manual',
+    headers: { 'User-Agent': agent + '/1.0 (public professional contacts)' } });
+  if (response.status !== 200 || Number(response.headers.get('content-length')) > maxPageBytes) {
+    await response.body?.cancel();
+    return { status: response.status };
+  }
+  const decoder = new TextDecoder();
+  const chunks = [];
+  let size = 0;
+  if (response.body) for await (const chunk of response.body) {
+    if ((size += chunk.byteLength) > maxPageBytes) return null;
+    chunks.push(decoder.decode(chunk, { stream: true }));
+  }
+  return { status: 200, body: chunks.join('') + decoder.decode() };
+}
+
 function matchesRobotsRule(rule, path) {
   const end = rule.endsWith('$');
   const fragments = (end ? rule.slice(0, -1) : rule).split('*');

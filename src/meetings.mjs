@@ -30,22 +30,7 @@ export const redactTranscript = transcript => transcript
   .replace(/(?<!\d)\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}(?!\d)/gu, '[CPF]')
   .replace(/(?<!\p{N})\+?\(?\d[\s().-]*(?:\d[\s().-]*){7,14}\d(?!\p{N})/gu, '[phone]');
 
-export async function extractPlaybook(pdf) {
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const job = getDocument({ data: Uint8Array.from(Buffer.from(pdf, 'base64')), isEvalSupported: false, useSystemFonts: true });
-  try {
-    const doc = await job.promise;
-    let text = '';
-    for (let n = 1; n <= doc.numPages; n++) {
-      const page = await doc.getPage(n);
-      const content = await page.getTextContent();
-      text += content.items.map(item => item.str ?? '').join(' ') + '\n';
-      if (text.length > 150000) throw new Error('Playbook limit');
-    }
-    if (!text.trim()) throw new Error('Empty Playbook');
-    return text;
-  } finally { await job.destroy(); }
-}
+export const meetingRubric = 'Do not guarantee amounts, results, or timing. Do not disclose internal commissions or pressure the artist. Explain next steps and record consent.';
 
 export function firefliesEncryption(key) {
   const bytes = typeof key === 'string' ? Buffer.from(key, 'base64') : Buffer.alloc(0);
