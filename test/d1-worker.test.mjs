@@ -130,6 +130,16 @@ test('D1 schema, adapter and Worker preserve routing and isolate external partne
     data: { decision: 'approve', terms: { origin: { origin: 'partner' }, split: { deal_fee_pct: 200, deal_partner_pct: 300 } } } });
   assert.deepEqual({ ...sqlite.prepare('SELECT origin, signing_status FROM leads WHERE id = ?').get(own) },
     { origin: 'handa', signing_status: 'pending' });
+  const batch = DB.batch;
+  DB.batch = async statements => {
+    DB.batch = batch;
+    sqlite.prepare('UPDATE leads SET deal_partner_pct = ? WHERE id = ?').run(250, own);
+    return batch(statements);
+  };
+  await request(signing, { method: 'POST', cookie: admin, status: 409, data: { decision: 'approve' } });
+  assert.deepEqual({ ...sqlite.prepare('SELECT deal_partner_pct, signing_status FROM leads WHERE id = ?').get(own) },
+    { deal_partner_pct: 250, signing_status: 'pending' });
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activity WHERE lead = ? AND event = 'signing_approved'").get(own).n, 0);
   await request(signing, { method: 'POST', cookie: admin, status: 201, data: { decision: 'approve' } });
   assert.equal(sqlite.prepare("SELECT author FROM activity WHERE lead = ? AND event = 'signing_approved'").get(own).author, 1);
   await request('/api/leads/' + id, { cookie: partner, status: 404 });

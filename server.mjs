@@ -279,7 +279,10 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const update = db.prepare(`UPDATE leads SET origin = ?, handa_route = ?, rep = ?, deal_fee_pct = ?, deal_partner_pct = ?,
       split_approved_by = ?, split_approved_at = ?, stage = 'signed', workflow_stage = 'signed', signing_status = 'approved',
       signed_at = ?, approved_by = ?, signing_reason = NULL, commission_rep = ?, commission_role = ?, updated = ?, icp_pending_revision = ?
-      WHERE id = ? AND signing_status = 'pending' AND workflow_stage = 'splits_confirmed' AND signing_requested_at IS NOT DISTINCT FROM ?`);
+      WHERE id = ? AND signing_status = 'pending' AND workflow_stage = 'splits_confirmed' AND signing_requested_at IS NOT DISTINCT FROM ?
+      AND updated = ? AND origin IS NOT DISTINCT FROM ? AND handa_route IS NOT DISTINCT FROM ? AND rep = ?
+      AND deal_fee_pct IS NOT DISTINCT FROM ? AND deal_partner_pct IS NOT DISTINCT FROM ?
+      AND split_approved_by IS NOT DISTINCT FROM ? AND split_approved_at IS NOT DISTINCT FROM ?`);
     const activity = db.prepare(`INSERT INTO activity (lead, author, body, event, from_stage, to_stage, partner_id, requested_at)
       SELECT id, ?, ?, ?, ?, ?, ?, ? FROM leads WHERE id = ? AND icp_pending_revision = ?`);
     const audit = (body, event = null, from = null, to = null, partner = null, requested = null) =>
@@ -287,7 +290,9 @@ async function api(db, user, method, path, input, locale, { validateOnly = false
     const [result] = await db.batch([
       update.raw(next.origin, next.handa_route, next.rep, next.deal_fee_pct, next.deal_partner_pct,
         terms.split ? user.id : next.split_approved_by, terms.split ? at : next.split_approved_at,
-        at, user.id, next.rep, await commissionRole(next.rep), at, revision, stored.id, stored.signing_requested_at),
+        at, user.id, next.rep, await commissionRole(next.rep), at, revision, stored.id, stored.signing_requested_at,
+        stored.updated, stored.origin, stored.handa_route, stored.rep, stored.deal_fee_pct, stored.deal_partner_pct,
+        stored.split_approved_by, stored.split_approved_at),
       ...(terms['handa-route'] ? [audit(next.handa_route === 'handoff' ? 'Lead Handa encaminhado ao Partner.' : 'Canal Handa direto selecionado.')] : []),
       ...(terms.split ? [audit('Divisão comercial aprovada.')] : []),
       audit('Assinatura aprovada.', 'signing_approved', 'splits_confirmed', 'signed', next.rep, stored.signing_requested_at),
